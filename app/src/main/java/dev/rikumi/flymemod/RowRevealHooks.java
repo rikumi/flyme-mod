@@ -34,6 +34,7 @@ final class RowRevealHooks {
     private final Consumer<Context> settings;
     private final BiConsumer<String, Throwable> log;
     private final BooleanSupplier enabled;
+    private java.util.function.Predicate<Object> secondaryOwner = ignored -> false;
     private final Field separateController, fullController, miniController, controllerView;
     private final Field separateHeader, separateStatusBar, combinedHeader, combinedStatusBar;
     private final Field miniNetwork, miniSliders, nativeScale;
@@ -54,6 +55,7 @@ final class RowRevealHooks {
     private final ThreadLocal<Boolean> writingReveal = new ThreadLocal<>();
     private final Field centerTracking, centerClosed, centerY, centerPointer, centerContext, centerFraction;
     private final Field panelY, panelPointer, panelClosed, panelView, panelFraction;
+    private final Field panelTouchOwner;
     private final Method panelTracking, centerAlpha, panelAlpha, centerCollapseTranslation;
     private static final long CONTENT_DURATION_MS = 300L;
 
@@ -67,6 +69,7 @@ final class RowRevealHooks {
         panelY = field(shade, "mInitialExpandY"); panelPointer = field(shade, "mTrackingPointer");
         panelClosed = field(shade, "mPanelClosedOnDown"); panelView = field(shade, "mView");
         panelFraction = field(shade, "mExpandedFraction");
+        panelTouchOwner = field(loader.loadClass(SHADE + "$TouchHandler"), "this$0");
         panelTracking = shade.getDeclaredMethod("isTracking"); panelTracking.setAccessible(true);
         centerAlpha = center.getDeclaredMethod("setAnimationAlpha", float.class);
         centerCollapseTranslation = center.getDeclaredMethod("setCollapseAnimationTranslationY", float.class);
@@ -174,8 +177,15 @@ final class RowRevealHooks {
             finally { if (previous == null) touch.remove(); else touch.set(previous); }
         }, View.class, MotionEvent.class);
         installer.hook(SHADE + "$TouchHandler", "handleTouch", chain -> {
-            MotionEvent previous = touch.get(); touch.set((MotionEvent) chain.getArg(0));
-            try { return chain.proceed(); }
+            MotionEvent event = (MotionEvent) chain.getArg(0);
+            MotionEvent previous = touch.get(); touch.set(event);
+            try {
+                Object result = chain.proceed();
+                // Geometry hooks may consume updateHeightAnimation. Observe the physical
+                // stream after native routing/rebasing so reversal can always reveal QS again.
+                updateGestureReveal(panelTouchOwner.get(chain.getThisObject()), event, false);
+                return result;
+            }
             finally { if (previous == null) touch.remove(); else touch.set(previous); }
         }, MotionEvent.class);
         for (String name : new String[]{CENTER, SHADE}) {
@@ -204,17 +214,7 @@ final class RowRevealHooks {
                 Object owner = chain.getThisObject();
                 Reveal reveal = reveals.get(owner);
                 MotionEvent event = touch.get();
-                if (active(owner, separate) && reveal != null && reveal.gesture && event != null
-                        && event.getActionMasked() == MotionEvent.ACTION_MOVE) {
-                    int index = event.findPointerIndex((separate ? centerPointer : panelPointer).getInt(owner));
-                    if (index >= 0) {
-                        float drag = event.getY(index) - (separate ? centerY : panelY).getFloat(owner);
-                        Context context = context(owner, separate);
-
-                        request(owner, reveal, RevealBoundary.visible(drag / context.getResources()
-                                .getDisplayMetrics().density, reveal.opening), separate);
-                    }
-                }
+                updateGestureReveal(owner, event, separate);
                 Object result = chain.proceed();
                 if (reveal != null && reveal.settling) {
                     float fraction = (separate ? centerFraction : panelFraction).getFloat(owner);
@@ -226,7 +226,8 @@ final class RowRevealHooks {
             installer.hook(name, "onTrackingStopped", chain -> {
                 Object owner = chain.getThisObject();
                 Reveal reveal = reveals.get(owner);
-                if (active(owner, separate) && reveal != null && reveal.gesture) {
+                if (active(owner, separate) && reveal != null && reveal.gesture
+                        && (separate || !secondaryOwner.test(owner))) {
                     request(owner, reveal, (Boolean) chain.getArg(0), separate);
                     reveal.gesture = false;
                 }
@@ -419,6 +420,26 @@ final class RowRevealHooks {
     }
     private Context context(Object owner, boolean separate) throws IllegalAccessException {
         return separate ? (Context) centerContext.get(owner) : ((View) panelView.get(owner)).getContext();
+    }
+    void setSecondaryOwner(java.util.function.Predicate<Object> owner) { secondaryOwner = owner; }
+
+    private void updateGestureReveal(Object owner, MotionEvent event, boolean separate)
+            throws ReflectiveOperationException {
+        if (event == null || event.getActionMasked() != MotionEvent.ACTION_MOVE || !active(owner, separate)) return;
+        Reveal reveal = reveals.get(owner);
+        if (!separate && secondaryOwner.test(owner)) {
+            reveal = reveals.computeIfAbsent(owner, ignored -> new Reveal());
+            request(owner, reveal, true, false);
+            return;
+        }
+        if (reveal == null || !reveal.gesture) return;
+        boolean tracking = separate ? centerTracking.getBoolean(owner) : (Boolean) panelTracking.invoke(owner);
+        if (!tracking) return;
+        int index = event.findPointerIndex((separate ? centerPointer : panelPointer).getInt(owner));
+        if (index < 0) return;
+        float drag = event.getY(index) - (separate ? centerY : panelY).getFloat(owner);
+        request(owner, reveal, RevealBoundary.visible(drag / context(owner, separate).getResources()
+                .getDisplayMetrics().density, reveal.opening), separate);
     }
     private boolean active(Object owner, boolean separate) throws ReflectiveOperationException {
         settings.accept(context(owner, separate));
@@ -654,6 +675,7 @@ final class RowRevealHooks {
             try {
                 collectTarget((View) miniNetwork.get(state.miniRoot), state.miniRoot, state);
                 collectTarget((View) miniSliders.get(state.miniRoot), state.miniRoot, state);
+                collectTarget(state.miniRoot.findViewWithTag(CollapsedTileRowHooks.ROW_TAG),state.miniRoot,state);
             } catch (IllegalAccessException impossible) {
                 throw new IllegalStateException(impossible);
             }
@@ -661,6 +683,7 @@ final class RowRevealHooks {
         state.pages.clear();
         Map<View, List<Tile>> pages = new WeakHashMap<>();
         for (Tile tile : state.tiles.values()) {
+            if (tile.view.getVisibility()==View.GONE) continue;
             pages.computeIfAbsent(tile.page, ignored -> new ArrayList<>()).add(tile);
         }
         for (Map.Entry<View, List<Tile>> entry : pages.entrySet()) {

@@ -1,18 +1,11 @@
 package dev.rikumi.flymemod;
 
-import android.animation.Animator;
-import android.animation.AnimatorListenerAdapter;
-import android.animation.ValueAnimator;
 import android.content.Context;
 import android.graphics.Rect;
-import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewTreeObserver;
-import android.view.VelocityTracker;
-import android.view.ViewConfiguration;
 import java.lang.ref.WeakReference;
-import android.view.animation.DecelerateInterpolator;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.Map;
@@ -21,316 +14,189 @@ import java.util.function.BiConsumer;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 
+/** Secondary QS visuals. Native code retains the complete touch and fling lifecycle. */
 final class SecondaryExpansionHooks {
     private static final String QS = "com.android.systemui.shade.QuickSettingsControllerImpl";
     private static final String IMPL = "com.flyme.systemui.qs.MzQSImpl";
+    private static final String GRID = "com.flyme.systemui.controlcenter.qs.UnifiedTileLayout";
     private final Consumer<Context> settings;
     private final BooleanSupplier enabled;
-    private BooleanSupplier slowRebound = () -> false;
-    private Consumer<Object> claimVisuals = ignored -> {};
-    private final BiConsumer<String, Throwable> log;
-    private final Field shade, shadeFraction, root, tileLayout, implShade, spec, cellWidth, gap, alignOffset;
-    private final Field conflictingGesture, trackingPointer, velocityTracker;
+    private final Field root, tileLayout, implShade, spec, cellWidth, cellHeight, gap, verticalGap, alignOffset;
+    private final Field shade, shadeFraction, expansionAnimator, panelQs;
     private final Field[] miniCards;
-    private final Method mode, flow, container, fullyExpanded, tracking, stopTracking, translation, plugin, cancelSpring;
-    private final Method pageAt, pageCount, expansionFraction, handleTouch, customizing;
-    private final Map<View, WeakReference<Object>> touchOwners = new WeakHashMap<>();
-    private final ThreadLocal<Boolean> routingCancel = new ThreadLocal<>();
+    private final Method mode, flow, plugin, expansionFraction, tracking, customizing, notifications;
+    private final Method pageAt, pageCount;
+    private Consumer<Object> claimVisuals = ignored -> {};
+    private final Map<Object, WeakReference<Object>> owners = new WeakHashMap<>();
+    private final Map<Object, Boolean> transitions = new WeakHashMap<>();
     private final Map<View, Pivot> pivots = new WeakHashMap<>();
-    private final Map<Object, Drag> drags = new WeakHashMap<>();
-    private final Map<Object, Boolean> sliderGestures = new WeakHashMap<>();
     private final Map<Object, Panels> panels = new WeakHashMap<>();
     private final Map<View, Panels> miniPanels = new WeakHashMap<>();
 
     SecondaryExpansionHooks(ClassLoader loader, Consumer<Context> settings, BooleanSupplier enabled,
                             BiConsumer<String, Throwable> log) throws ReflectiveOperationException {
-        this.settings = settings; this.enabled = enabled; this.log = log;
+        this.settings = settings; this.enabled = enabled;
         Class<?> qs = loader.loadClass(QS), impl = loader.loadClass(IMPL);
-        shade = qs.getField("mShadeInteractor");
-        shadeFraction = qs.getField("mShadeExpandedFraction");
-        root = impl.getField("mRootView");
-        implShade = impl.getField("mShadeInteractor");
-        container = qs.getMethod("getContainer"); fullyExpanded = qs.getMethod("getFullyExpanded");
-        tracking = qs.getMethod("isTracking"); translation = qs.getMethod("setQSTranslationY", float.class);
-        expansionFraction = qs.getMethod("computeExpansionFraction");
-        handleTouch = qs.getMethod("handleTouch", MotionEvent.class, boolean.class, boolean.class);
-        customizing = qs.getMethod("isCustomizing");
-        stopTracking = qs.getDeclaredMethod("setTracking", boolean.class); stopTracking.setAccessible(true);
-        conflictingGesture = qs.getField("mConflictingExpansionGesture");
-        trackingPointer = qs.getField("mTrackingPointer");
-        velocityTracker = qs.getField("mQsVelocityTracker");
-        plugin = qs.getMethod("getQs");
-        cancelSpring = loader.loadClass("com.android.systemui.plugins.qs.QS").getMethod("cancelQsHeaderAnimator");
+        shade = qs.getField("mShadeInteractor"); shadeFraction = qs.getField("mShadeExpandedFraction");
+        expansionAnimator = qs.getField("mExpansionAnimator");
+        panelQs = loader.loadClass("com.android.systemui.shade.NotificationPanelViewController").getField("mQsController");
+        root = impl.getField("mRootView"); implShade = impl.getField("mShadeInteractor");
+        plugin = qs.getMethod("getQs"); tracking = qs.getMethod("isTracking");
+        expansionFraction = qs.getMethod("computeExpansionFraction"); customizing = qs.getMethod("isCustomizing");
+        notifications = qs.getDeclaredMethod("hasVisibleNotifications"); notifications.setAccessible(true);
         mode = loader.loadClass("com.android.systemui.shade.domain.interactor.ShadeInteractor").getMethod("isExpandToQsEnabled");
         flow = loader.loadClass("kotlinx.coroutines.flow.StateFlow").getMethod("getValue");
-        Class<?> panel = loader.loadClass("com.flyme.systemui.controlcenter.phone.MzQSPanel");
-        tileLayout = panel.getField("mTileLayout");
+        tileLayout = loader.loadClass("com.flyme.systemui.controlcenter.phone.MzQSPanel").getField("mTileLayout");
         Class<?> pages = loader.loadClass("com.flyme.systemui.controlcenter.qs.PagedUnifiedTileLayout");
         pageAt = pages.getMethod("getPageAt", int.class); pageCount = pages.getMethod("getNumPages");
-        Class<?> params = loader.loadClass("com.flyme.systemui.controlcenter.qs.CellLayoutLayoutParams");
-        spec = params.getField("spec");
-        Class<?> grid = loader.loadClass("com.flyme.systemui.controlcenter.qs.UnifiedTileLayout");
-        cellWidth = grid.getField("mCellWidth");
-        gap = grid.getField("mCellMarginHorizontal"); alignOffset = grid.getField("mAlignOffsetX");
+        spec = loader.loadClass("com.flyme.systemui.controlcenter.qs.CellLayoutLayoutParams").getField("spec");
+        Class<?> grid = loader.loadClass(GRID);
+        cellWidth = grid.getField("mCellWidth"); cellHeight = grid.getField("mCellHeight");
+        gap = grid.getField("mCellMarginHorizontal"); verticalGap = grid.getField("mCellMarginVertical");
+        alignOffset = grid.getField("mAlignOffsetX");
         Class<?> mini = loader.loadClass("com.flyme.systemui.controlcenter.phone.MzQQSPanel");
         miniCards = new Field[]{mini.getField("mConnectivityTilesWrapper"), mini.getField("mBrightnessView"), mini.getField("mVolumeView")};
     }
 
-    boolean ownsGesture(Object qs) {
-        Drag drag = drags.get(qs);
-        return enabled.getAsBoolean() && drag != null && (drag.secondary || drag.overpull || drag.animator != null);
+    void setVisualOwner(Consumer<Object> claimVisuals) { this.claimVisuals = claimVisuals; }
+
+    boolean ownsPanel(Object panel) {
+        try { return ownsGesture(panelQs.get(panel)); }
+        catch (ReflectiveOperationException error) { return false; }
     }
 
-    boolean allowsTouch(Object qs) { return ownsGesture(qs); }
+    boolean ownsGesture(Object qs) {
+        try {
+            if (!enabled.getAsBoolean() || qs == null || (Boolean) customizing.invoke(qs)
+                    || !Boolean.TRUE.equals(flow.invoke(mode.invoke(shade.get(qs))))
+                    || !(Boolean) notifications.invoke(qs) || shadeFraction.getFloat(qs) <= .07f) {
+                transitions.remove(qs); return false;
+            }
+            float f = ((Number) expansionFraction.invoke(qs)).floatValue();
+            // A DOWN can set native tracking while QS is still collapsed. Only a real
+            // intermediate expansion or native QS animator can own the secondary visuals.
+            boolean nativeTracking = (Boolean) tracking.invoke(qs);
+            boolean active = nativeTracking && (f > 0f && f < 1f || transitions.containsKey(qs))
+                    || expansionAnimator.get(qs) != null;
+            if (active) transitions.put(qs, true); else transitions.remove(qs);
+            return active;
+        } catch (ReflectiveOperationException error) { return false; }
+    }
 
     void install(SignalHooks.Installer installer) {
-        installer.hook("com.android.systemui.shade.NotificationPanelView", "dispatchTouchEvent", chain -> {
-            View panel = (View) chain.getThisObject();
-            WeakReference<Object> reference = touchOwners.get(panel);
-            Object qs = reference == null ? null : reference.get();
-            MotionEvent event = (MotionEvent) chain.getArg(0);
-            if (qs != null && (Boolean) customizing.invoke(qs)) {
-                clear(qs);
-                return chain.proceed();
-            }
-            if (qs == null || !enabled.getAsBoolean()
-                    || !Boolean.TRUE.equals(flow.invoke(mode.invoke(shade.get(qs))))) return chain.proceed();
-            int action = event.getActionMasked();
-            if (sliderGesture(qs, panel, event)) {
-                try { return chain.proceed(); }
-                finally {
-                    if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) sliderGestures.remove(qs);
-                }
-            }
-            if (action == MotionEvent.ACTION_DOWN) clear(qs);
-            if (action == MotionEvent.ACTION_DOWN && shadeFraction.getFloat(qs) >= .99f && isAllTilesExpanded(qs)) {
-                // Observe DOWN before a clickable tile consumes the rest of the stream.
-                Drag drag = new Drag();
-                drag.fullOnDown = true;
-                drag.startY = event.getY(); drag.startX = event.getX();
-                drags.put(qs, drag);
-            }
-            Drag drag = drags.get(qs);
-            if (drag == null || !drag.fullOnDown) return chain.proceed();
-            float distance = event.getY() - drag.startY;
-            if (action == MotionEvent.ACTION_MOVE && (drag.overpull
-                    || (distance > ViewConfiguration.get(panel.getContext()).getScaledTouchSlop()
-                    && distance > Math.abs(event.getX() - drag.startX)))) {
-                if (!drag.overpull) {
-                    drag.overpull = true;
-                    MotionEvent cancel = MotionEvent.obtain(event);
-                    cancel.setAction(MotionEvent.ACTION_CANCEL);
-                    routingCancel.set(true);
-                    try { chain.proceed(new Object[]{cancel}); }
-                    finally { routingCancel.remove(); cancel.recycle(); }
-                }
-                return handleTouch.invoke(qs, event, false, false);
-            }
-            if (drag.overpull && (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL)) {
-                return handleTouch.invoke(qs, event, false, false);
-            }
+        installer.hook(QS, "setExpansionHeight", chain -> {
+            Object qs = chain.getThisObject(), impl = plugin.invoke(qs);
+            if (impl != null) owners.put(impl, new WeakReference<>(qs));
             return chain.proceed();
-        }, MotionEvent.class);
+        }, float.class);
         installer.hook(IMPL, "setQsExpansion", chain -> {
-            Object result = chain.proceed();
-            Object owner = chain.getThisObject();
-            View view = (View) root.get(owner);
-            if (view == null) return result;
+            Object owner = chain.getThisObject(); View view = (View) root.get(owner);
+            if (view == null) return chain.proceed();
             settings.accept(view.getContext());
             Panels state = panels.get(owner);
-            View full = state != null && state.full.getRootView() == view.getRootView()
-                    ? state.full : find(view, "mz_quick_settings_panel");
-            View mini = state != null && state.mini.getRootView() == view.getRootView()
-                    ? state.mini : find(view, "mz_quick_settings_panel_mini");
-            if (full == null || mini == null) return result;
+            View full = find(view, "mz_quick_settings_panel"), mini = find(view, "mz_quick_settings_panel_mini");
+            if (full == null || mini == null) return chain.proceed();
             boolean active = enabled.getAsBoolean() && Boolean.TRUE.equals(flow.invoke(mode.invoke(implShade.get(owner))));
+            if (state != null && (state.full != full || state.mini != mini)) {
+                restoreClips(state); restoreGeometry(state); miniPanels.remove(state.mini); state = null;
+            }
+            if (state == null && active) {
+                state = new Panels(full, mini, miniCards); panels.put(owner, state); miniPanels.put(mini, state);
+            }
+            WeakReference<Object> ref = owners.get(owner); Object qs = ref == null ? null : ref.get();
+            if (ownsGesture(qs)) claimVisuals.accept(qs);
+            Object result = chain.proceed();
             float f = ((Number) chain.getArg(0)).floatValue();
-            if (Float.isNaN(f)) return result;
-            if (active && (state == null || state.mini != mini || state.full != full)) {
-                if (state != null) restoreClips(state);
-                state = new Panels(full, mini, miniCards);
-                panels.put(owner, state); miniPanels.put(mini, state);
+            if (state == null || !Float.isFinite(f)) return result;
+            refreshCollapsed(state);
+            if (active) alignMini(state);
+            state.fraction = clamp(f);
+            // No notifications means there is no second expansion. Leave that native
+            // fully expanded panel alone, including native touch springs and visibility.
+            boolean visual = active && qs != null && (Boolean) notifications.invoke(qs) && !(Boolean) customizing.invoke(qs);
+            boolean wasActive = state.active; state.active = visual;
+            if (visual || wasActive) render(state);
+            if (!active) {
+                restoreClips(state);
+                restoreGeometry(state);
+                panels.remove(owner); miniPanels.remove(mini);
             }
-            if (state == null) return result;
-            state.fraction = f; state.active = active;
-            if (state.geometryDirty || !active) {
-                state.geometryDirty = false;
-                alignMini(state);
-            }
-            render(state);
-            if (!active) { panels.remove(owner); miniPanels.remove(mini); }
             return result;
         }, float.class, float.class, float.class, float.class);
-        // Re-evaluate after layout, including reordered tiles with unchanged panel bounds.
-        installer.hook("com.flyme.systemui.controlcenter.qs.UnifiedTileLayout", "onLayout", chain -> {
+        installer.hook(GRID, "onLayout", chain -> {
             Object result = chain.proceed();
             for (Pivot pivot : pivots.values()) pivot.calculated = false;
-            for (Panels state : panels.values()) { alignMini(state); render(state); }
-            return result;
-        }, boolean.class, int.class, int.class, int.class, int.class);
-        installer.hook("android.widget.LinearLayout", "onLayout", chain -> {
-            Object result = chain.proceed();
-            Panels state = miniPanels.get(chain.getThisObject());
-            if (state != null) {
-                for (Pivot pivot : pivots.values()) pivot.calculated = false;
-                alignMini(state); render(state);
+            for (Panels state : panels.values()) {
+                if (geometryEnabled(state)) alignMini(state);
+                if (state.active) render(state);
             }
             return result;
         }, boolean.class, int.class, int.class, int.class, int.class);
+        installer.hook("android.widget.LinearLayout", "onMeasure", chain -> {
+            Panels state = miniPanels.get(chain.getThisObject());
+            if (state != null && geometryEnabled(state)) alignMini(state);
+            return chain.proceed();
+        }, int.class, int.class);
         installer.hook("com.flyme.systemui.controlcenter.phone.MzQQSPanel", "onDensityOrFontScaleChanged", chain -> {
             Panels state = miniPanels.get(chain.getThisObject());
             if (state != null) restoreGeometry(state);
             Object result = chain.proceed();
-            if (state != null) {
-                state.capturePadding();
-                state.spacers.clear();
-                alignMini(state); render(state);
-            }
+            if (state != null) { state.capturePadding(); state.spacers.clear(); }
             return result;
         });
-        installer.hook(QS, "handleTouch", chain -> {
-            if (Boolean.TRUE.equals(routingCancel.get())) return chain.proceed();
-            Object qs = chain.getThisObject();
-            if ((Boolean) customizing.invoke(qs)) { clear(qs); return chain.proceed(); }
-            MotionEvent event = (MotionEvent) chain.getArg(0);
-            View view = (View) container.invoke(qs);
-            if (view == null) return chain.proceed();
-            for (View current = view; current != null;
-                 current = current.getParent() instanceof View parent ? parent : null) {
-                if (current.getClass().getName().equals("com.android.systemui.shade.NotificationPanelView")) {
-                    touchOwners.put(current, new WeakReference<>(qs));
-                    break;
-                }
-            }
-            settings.accept(view.getContext());
-            if (!enabled.getAsBoolean() || !Boolean.TRUE.equals(flow.invoke(mode.invoke(shade.get(qs))))) {
-                clear(qs); return chain.proceed();
-            }
-            int action = event.getActionMasked();
-            if (sliderGesture(qs, view, event)) {
-                try { return chain.proceed(); }
-                finally {
-                    if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) sliderGestures.remove(qs);
-                }
-            }
-            if (action == MotionEvent.ACTION_DOWN) {
-                clear(qs);
-
-                if ((Boolean) chain.getArg(1) || shadeFraction.getFloat(qs) <= 0f) return chain.proceed();
-                Drag drag = new Drag();
-                drag.fullOnDown = shadeFraction.getFloat(qs) >= .99f && isAllTilesExpanded(qs);
-
-                if (!drag.fullOnDown && ((Boolean) chain.getArg(1) || shadeFraction.getFloat(qs) < .99f)) {
-                    return chain.proceed();
-                }
-                drag.startY = event.getY(0);
-                drag.startX = event.getX(0);
-                drags.put(qs, drag);
-                if (drag.fullOnDown) {
-                    stopSpring(qs);
-                    translation.invoke(qs, 0f);
-                }
-            }
-            Drag drag = drags.get(qs);
-            if (drag == null) return chain.proceed();
-            if (action == MotionEvent.ACTION_MOVE && !drag.fullOnDown) {
-                if (event.getY(0) < drag.startY) { clear(qs); return chain.proceed(); }
-                drag.secondary = event.getY(0) > drag.startY;
-                if (drag.secondary) claim(qs, drag);
-            }
-            if (action == MotionEvent.ACTION_MOVE && drag.fullOnDown) {
-                float distance = event.getY(0) - drag.startY;
-                if (distance > 0f) {
-                    drag.overpull = true;
-                    claim(qs, drag);
-                    stopSpring(qs);
-                    drag.translation = overpullTranslation(distance);
-                    translation.invoke(qs, drag.translation);
-                    return true;
-                }
-                drag.overpull = false;
-                translation.invoke(qs, 0f);
-            }
-
-            if ((action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) && drag.overpull) {
-                finishTracking(qs);
-                rebound(qs, drag);
-                return true;
-            }
-            Object result = chain.proceed();
-            if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
-                if (drag.secondary) translation.invoke(qs, 0f);
-                drags.remove(qs);
-                return drag.secondary || drag.overpull ? true : result;
-            }
-            return drag.secondary && (Boolean) tracking.invoke(qs) ? true : result;
-        }, MotionEvent.class, boolean.class, boolean.class);
-        installer.hook(QS, "startQsHeaderAnimator", chain -> {
-            Object qs = chain.getThisObject();
-            if ((Boolean) customizing.invoke(qs)) { clear(qs); return chain.proceed(); }
-            Drag drag = drags.get(qs);
-            if (!ownsGesture(qs)) return chain.proceed();
-            stopSpring(qs);
-            translation.invoke(qs, drag.overpull ? drag.translation : 0f);
-            return null;
-        }, float.class);
-        installer.hook("com.android.systemui.shade.NotificationPanelViewController", "onHeightUpdated", chain -> {
-            Object result = chain.proceed();
-            Object panel = chain.getThisObject();
-            if (panel.getClass().getField("mExpandedFraction").getFloat(panel) <= 0f) {
-                Object qs = panel.getClass().getField("mQsController").get(panel);
-                clear(qs);
-                sliderGestures.remove(qs);
+        installer.hook("android.widget.LinearLayout", "onLayout", chain -> {
+            Object result = chain.proceed(); Panels state = miniPanels.get(chain.getThisObject());
+            if (state != null) {
+                refreshCollapsed(state);
+                if (geometryEnabled(state)) alignMini(state);
+                for (Pivot pivot : pivots.values()) pivot.calculated = false;
+                if (state.active) render(state);
             }
             return result;
-        }, float.class);
+        }, boolean.class, int.class, int.class, int.class, int.class);
     }
 
-    private boolean isAllTilesExpanded(Object qs) throws ReflectiveOperationException {
-        return (Boolean) fullyExpanded.invoke(qs)
-                || ((Number) expansionFraction.invoke(qs)).floatValue() >= .99f;
+    private boolean geometryEnabled(Panels state) throws ReflectiveOperationException {
+        return enabled.getAsBoolean() && Boolean.TRUE.equals(flow.invoke(mode.invoke(implShade.get(ownerOf(state)))));
+    }
+
+    int[] expandedGeometry(View mini) {
+        Panels state = miniPanels.get(mini);
+        try {
+            if (state == null || !geometryEnabled(state)) return null;
+            Object layout = tileLayout.get(state.full);
+            Object first = layout == null ? null : pageAt.invoke(layout, 0);
+            if (first == null || cellWidth.getInt(first) <= 0) return null;
+            return new int[]{cellWidth.getInt(first), cellHeight.getInt(first), gap.getInt(first), verticalGap.getInt(first)};
+        } catch (ReflectiveOperationException error) { return null; }
     }
 
     private void alignMini(Panels state) throws ReflectiveOperationException {
-        View mini = state.mini;
-        if (!state.active) {
-            restoreGeometry(state);
-            return;
-        }
+        int[] geometry = expandedGeometry(state.mini);
+        if (geometry == null || state.mini.getWidth() <= 0) return;
         Object layout = tileLayout.get(state.full);
-        ViewGroup first = layout == null ? null : (ViewGroup) pageAt.invoke(layout, 0);
-        if (first == null || first.getWidth() <= 0 || cellWidth.getInt(first) <= 0) { state.geometryDirty = true; return; }
-        int cw = cellWidth.getInt(first), spacing = gap.getInt(first);
-        View common = state.full.getRootView();
+        View first = (View) pageAt.invoke(layout, 0), common = state.full.getRootView(), mini = state.mini;
+        if (first.getWidth() <= 0) return;
         int left = coordinate(first, common, false) + first.getPaddingLeft() + alignOffset.getInt(first)
                 - coordinate(mini, common, false);
         int top = coordinate(first, common, true) + first.getPaddingTop() - coordinate(mini, common, true);
-        int right = mini.getWidth() - left - (4 * cw + 3 * spacing);
-        if (left < 0 || top < 0 || right < 0) { state.geometryDirty = true; return; }
+        int right = mini.getWidth() - left - (4 * geometry[0] + 3 * geometry[2]);
+        if (left < 0 || top < 0 || right < 0) return;
         if (mini.getPaddingLeft() != left || mini.getPaddingTop() != top || mini.getPaddingRight() != right) {
             mini.setPadding(left, top, right, state.bottom);
-
-            requestGeometryLayout(state);
+            mini.requestLayout();
         }
-        alignSpacers(state, state.wrapper, spacing);
-        alignSpacers(state, state.sliders, spacing);
-    }
-
-    private static void requestGeometryLayout(Panels state) {
-        if (state.layoutPosted) return;
-        state.layoutPosted = true;
-        state.mini.post(() -> {
-            state.layoutPosted = false;
-            state.mini.requestLayout();
-        });
+        alignSpacers(state, find(mini, "connectivity_slider_wrapper"), geometry[2]);
+        alignSpacers(state, find(mini, "slider_wrapper"), geometry[2]);
     }
 
     private static void restoreGeometry(Panels state) {
         state.mini.setPadding(state.left, state.top, state.right, state.bottom);
         for (Map.Entry<View, Integer> entry : state.spacers.entrySet()) setWidth(entry.getKey(), entry.getValue());
+        state.spacers.clear();
     }
 
-    private void alignSpacers(Panels state, View parent, int width) {
+    private static void alignSpacers(Panels state, View parent, int width) {
         if (!(parent instanceof ViewGroup group)) return;
         for (int i = 0; i < group.getChildCount(); i++) {
             View child = group.getChildAt(i);
@@ -348,6 +214,15 @@ final class SecondaryExpansionHooks {
         }
     }
 
+    private void refreshCollapsed(Panels state) throws IllegalAccessException {
+        for (int i = 0; i < miniCards.length; i++) state.collapsed[i] = (View) miniCards[i].get(state.mini);
+        state.collapsed[miniCards.length] = state.mini.findViewWithTag(CollapsedTileRowHooks.ROW_TAG);
+    }
+
+    private Object ownerOf(Panels state) {
+        for (Map.Entry<Object, Panels> entry : panels.entrySet()) if (entry.getValue() == state) return entry.getKey();
+        return null;
+    }
     private void render(Panels state) throws ReflectiveOperationException {
         Object layout = tileLayout.get(state.full);
         if (layout == null) return;
@@ -358,6 +233,7 @@ final class SecondaryExpansionHooks {
         boolean[] matched = state.matched;
         java.util.Arrays.fill(matched, false);
         View[] collapsed = state.collapsed;
+        collapsed[miniCards.length] = state.mini.findViewWithTag(CollapsedTileRowHooks.ROW_TAG);
 
         int count = state.active && state.fraction <= 0f ? 0 : ((Number) pageCount.invoke(layout)).intValue();
         for (int page = 0; page < count; page++) {
@@ -514,11 +390,10 @@ final class SecondaryExpansionHooks {
     private static float clamp(float value) { return Math.max(0f, Math.min(1f, value)); }
 
     private static final class Panels {
-        final View full, mini, wrapper, sliders;
+        final View full, mini;
         final View[] collapsed;
         final boolean[] matched;
-        boolean geometryDirty = true;
-        boolean layoutPosted;
+
         int left, top, right, bottom;
         final Map<View, Integer> spacers = new WeakHashMap<>();
         final Map<ViewGroup, Clip> clips = new WeakHashMap<>();
@@ -528,116 +403,22 @@ final class SecondaryExpansionHooks {
         float fraction;
         Panels(View full, View mini, Field[] cards) throws IllegalAccessException {
             this.full = full; this.mini = mini;
-            wrapper = find(mini, "connectivity_slider_wrapper");
-            sliders = find(mini, "slider_wrapper");
-            collapsed = new View[cards.length];
-            matched = new boolean[cards.length];
-            for (int i = 0; i < cards.length; i++) collapsed[i] = (View) cards[i].get(mini);
             capturePadding();
+            View row = mini.findViewWithTag(CollapsedTileRowHooks.ROW_TAG);
+            collapsed = new View[cards.length + 1];
+            matched = new boolean[collapsed.length];
+            for (int i = 0; i < cards.length; i++) collapsed[i] = (View) cards[i].get(mini);
+            if (row != null) collapsed[cards.length] = row;
+
         }
+
         void capturePadding() {
             left = mini.getPaddingLeft(); top = mini.getPaddingTop();
             right = mini.getPaddingRight(); bottom = mini.getPaddingBottom();
         }
+
     }
 
-    static float overpullTranslation(float distance) { return Math.max(0f, distance) * .5f / .54f; }
-
-    void setSlowRebound(BooleanSupplier enabled) { slowRebound = enabled; }
-
-    void setVisualOwner(Consumer<Object> claimVisuals) { this.claimVisuals = claimVisuals; }
-
-    private void claim(Object qs, Drag drag) {
-        if (drag.claimed) return;
-        drag.claimed = true;
-        claimVisuals.accept(qs);
-    }
-
-    private void rebound(Object qs, Drag drag) {
-        stopSpringQuietly(qs);
-        float start = drag.translation;
-        ValueAnimator animator = ValueAnimator.ofFloat(start, 0f);
-        drag.animator = animator;
-        animator.setDuration(ReboundTimingHooks.duration(280L, slowRebound.getAsBoolean()));
-        animator.setInterpolator(new DecelerateInterpolator());
-        animator.addUpdateListener(frame -> {
-            if (drags.get(qs) != drag) return;
-            drag.translation = (Float) frame.getAnimatedValue();
-            try { translation.invoke(qs, drag.translation); }
-            catch (ReflectiveOperationException e) { log.accept("Cannot rebound fully expanded QS", e); }
-        });
-        animator.addListener(new AnimatorListenerAdapter() {
-            @Override public void onAnimationEnd(Animator animation) {
-                if (drags.get(qs) != drag) return;
-                drags.remove(qs);
-                try { translation.invoke(qs, 0f); }
-                catch (ReflectiveOperationException e) { log.accept("Cannot finish QS overpull", e); }
-            }
-        });
-        animator.start();
-    }
-
-    private void clear(Object qs) throws ReflectiveOperationException {
-        Drag old = drags.remove(qs);
-        if (old == null) return;
-        if (old.animator != null) old.animator.cancel();
-        if (old.claimed || old.overpull || old.secondary) {
-            stopSpring(qs);
-            finishTracking(qs);
-            translation.invoke(qs, 0f);
-        }
-    }
-    private boolean sliderGesture(Object qs, View root, MotionEvent event) throws ReflectiveOperationException {
-        if (event.getActionMasked() == MotionEvent.ACTION_DOWN) {
-            if (hitsSlider(root, event.getRawX(), event.getRawY())) {
-                clear(qs);
-                sliderGestures.put(qs, true);
-            } else {
-                sliderGestures.remove(qs);
-            }
-        }
-        // Keep ownership with the slider even when the pointer leaves its bounds.
-        return sliderGestures.containsKey(qs);
-    }
-
-    static boolean hitsSlider(View view, float screenX, float screenY) {
-        if (!view.isShown() || view.getAlpha() <= 0f) return false;
-        String name = view.getClass().getName();
-        // Both brightness and volume use ToggleSeekBar, including their mini cards.
-        if (name.equals("com.android.systemui.settings.brightness.BrightnessSliderView")
-                || name.equals("com.android.systemui.settings.brightness.ToggleSeekBar")) {
-            Rect bounds = new Rect();
-            if (view.getGlobalVisibleRect(bounds)) {
-                int[] screen = new int[2], window = new int[2];
-                view.getLocationOnScreen(screen);
-                view.getLocationInWindow(window);
-                bounds.offset(screen[0] - window[0], screen[1] - window[1]);
-                if (bounds.contains((int) screenX, (int) screenY)) return true;
-            }
-        }
-        if (view instanceof ViewGroup group) {
-            for (int i = group.getChildCount() - 1; i >= 0; i--) {
-                if (hitsSlider(group.getChildAt(i), screenX, screenY)) return true;
-            }
-        }
-        return false;
-    }
-    private void stopSpring(Object qs) throws ReflectiveOperationException {
-        Object target = plugin.invoke(qs); if (target != null) cancelSpring.invoke(target);
-    }
-    private void stopSpringQuietly(Object qs) {
-        try { stopSpring(qs); } catch (ReflectiveOperationException e) { log.accept("Cannot cancel secondary QS spring", e); }
-    }
-    private void finishTracking(Object qs) throws ReflectiveOperationException {
-        stopTracking.invoke(qs, false);
-        conflictingGesture.setBoolean(qs, false);
-        trackingPointer.setInt(qs, -1);
-        VelocityTracker tracker = (VelocityTracker) velocityTracker.get(qs);
-        if (tracker != null) {
-            tracker.recycle();
-            velocityTracker.set(qs, null);
-        }
-    }
     private static void setTileScale(View child, float scale) {
         if (child instanceof ViewGroup group && group.getChildCount() > 0) {
             View tile = group.getChildAt(0); tile.setScaleX(scale); tile.setScaleY(scale);
@@ -647,5 +428,4 @@ final class SecondaryExpansionHooks {
         int id = root.getResources().getIdentifier(name, "id", "com.android.systemui");
         return id == 0 ? null : root.findViewById(id);
     }
-    private static final class Drag { float startX, startY, translation; boolean fullOnDown, overpull, secondary, claimed; ValueAnimator animator; }
 }

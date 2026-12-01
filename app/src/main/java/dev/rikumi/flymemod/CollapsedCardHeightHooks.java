@@ -19,6 +19,8 @@ final class CollapsedCardHeightHooks {
     private static final String CONTROLLER = "com.android.systemui.shade.QuickSettingsControllerImpl";
     private final Consumer<Context> settings;
     private final BooleanSupplier enabled;
+    private BooleanSupplier geometryEnabled = () -> false;
+    void setGeometryEnabled(BooleanSupplier enabled) { geometryEnabled = enabled; }
     private final BiConsumer<String, Throwable> log;
     private final Class<?> component;
     private final Field root, mini, container, shade, controllerQs;
@@ -26,9 +28,7 @@ final class CollapsedCardHeightHooks {
     private final Method classics, value, getContainer, updateMin, getHeight, setHeight;
     private final Map<View, State> panels = new WeakHashMap<>();
     private final Map<View, State> containers = new WeakHashMap<>();
-    private BooleanSupplier geometryEnabled = () -> false;
 
-    void setGeometryEnabled(BooleanSupplier enabled) { geometryEnabled = enabled; }
     CollapsedCardHeightHooks(ClassLoader loader, Consumer<Context> settings,
                              BooleanSupplier enabled, BiConsumer<String, Throwable> log)
             throws ReflectiveOperationException {
@@ -171,7 +171,7 @@ final class CollapsedCardHeightHooks {
         View wrapper = state.wrapper.get();
         if (owner == null || wrapper == null) return;
         settings.accept(wrapper.getContext());
-        boolean active = enabled.getAsBoolean() && isCombined(owner);
+        boolean active = (enabled.getAsBoolean() || geometryEnabled.getAsBoolean()) && isCombined(owner);
         int desired = state.originalHeight;
         if (active) {
 

@@ -6,6 +6,8 @@ import android.content.res.Resources;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Outline;
+import android.graphics.Path;
+import android.graphics.Rect;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.view.View;
@@ -48,6 +50,10 @@ final class NotificationAppearanceHooks {
     private final Map<View, Float> imageRadii = new WeakHashMap<>();
     private final Map<View, Float> maskRadii = new WeakHashMap<>();
     private final Map<View, WeakReference<State>> states = new WeakHashMap<>();
+    private final Map<View, BackgroundCorners> backgroundCorners = new WeakHashMap<>();
+    private final Map<View, NotificationCornerPath> clipPaths = new WeakHashMap<>();
+    private final Method backgroundBounds;
+    private final Field backgroundRadii, backgroundRadius;
 
     NotificationAppearanceHooks(ClassLoader loader, Consumer<Context> settings, BooleanSupplier light, BooleanSupplier dark,
             IntSupplier lightOpacity, IntSupplier darkOpacity, BooleanSupplier dismissBackground, BooleanSupplier corners, IntSupplier percent, TileCornerHooks tileCorners,
@@ -71,6 +77,9 @@ final class NotificationAppearanceHooks {
         landscapeBackground=landscapeClass.getMethod("setBackground");
         applyRoundness=rowClass.getMethod("applyRoundnessAndInvalidate");
         tintNoBlur=backgroundClass.getMethod("setTintForNoBlur",int.class);
+        backgroundBounds=backgroundClass.getMethod("calculateBackgroundBounds");
+        backgroundRadii=backgroundClass.getField("mCornerRadii");
+        backgroundRadius=backgroundClass.getField("mClipCornerRadius");
     }
     private boolean enabled(View view) { return (night(view) ? dark : light).getAsBoolean(); }
     private int color(View view) {
@@ -107,6 +116,33 @@ final class NotificationAppearanceHooks {
         return color(view);
     }
     void install(SignalHooks.Installer installer) {
+        installer.hook("com.android.systemui.statusbar.notification.row.ExpandableOutlineView", "getRoundedRectPath", chain -> {
+            View view=(View)chain.getThisObject();
+            if (!rowClass.isInstance(view)) return chain.proceed();
+            settings.accept(view.getContext());
+            if (!corners.getAsBoolean()) return chain.proceed();
+            NotificationCornerPath shape=clipPaths.computeIfAbsent(view, ignored -> new NotificationCornerPath());
+            ((Path)chain.getArg(6)).set(shape.update((Integer)chain.getArg(0), (Integer)chain.getArg(1),
+                    (Integer)chain.getArg(2), (Integer)chain.getArg(3), (Float)chain.getArg(4), (Float)chain.getArg(5)));
+            return null;
+        },int.class,int.class,int.class,int.class,float.class,float.class,Path.class);
+        installer.hook(backgroundClass.getName(), "setCustomBackground", chain -> {
+            Object result=chain.proceed();
+            View view=(View)chain.getThisObject();
+            settings.accept(view.getContext());
+            updateBackgroundCorners(view);
+            return result;
+        },Drawable.class);
+        installer.hook(backgroundClass.getName(), "onDraw", chain -> {
+            View view=(View)chain.getThisObject();
+            settings.accept(view.getContext());
+            BackgroundCorners state=updateBackgroundCorners(view);
+            if (state==null) return chain.proceed();
+            Canvas canvas=(Canvas)chain.getArg(0);
+            int saved=canvas.save();
+            try { canvas.clipPath(state.shape.path); return chain.proceed(); }
+            finally { canvas.restoreToCount(saved); }
+        },Canvas.class);
         installer.hook("android.widget.ImageView", "onDraw", chain -> {
             ImageView icon=(ImageView)chain.getThisObject();
             boolean dismiss = isDismissIcon(icon);
@@ -143,6 +179,7 @@ final class NotificationAppearanceHooks {
             View view=(View)chain.getThisObject(); settings.accept(view.getContext());
             State state=observe(view);
             state.restoreLandscapeTint();
+            state.prepare();
             Object result=chain.proceed(); state.finish(); return result;
         });
         installer.hook(mediaClass.getName(), "setBackground", chain -> {
@@ -172,6 +209,48 @@ final class NotificationAppearanceHooks {
             settings.accept(view.getContext());
             return chain.proceed(new Object[]{view,backgroundColor(view,(Integer)chain.getArg(1),true)});
         },View.class,int.class);
+    }
+
+    private BackgroundCorners updateBackgroundCorners(View view) throws ReflectiveOperationException {
+        BackgroundCorners state=backgroundCorners.get(view);
+        if (!corners.getAsBoolean()) {
+            if (state!=null) { state.restore(view); backgroundCorners.remove(view); }
+            return null;
+        }
+        if (state==null) {
+            state=new BackgroundCorners();
+            backgroundCorners.put(view,state);
+        }
+        state.update(view);
+        return state;
+    }
+
+    private final class BackgroundCorners {
+        final NotificationCornerPath shape=new NotificationCornerPath();
+        ViewOutlineProvider original;
+        boolean clip;
+        final ViewOutlineProvider outline=new ViewOutlineProvider() {
+            @Override public void getOutline(View view,Outline result) { result.setPath(shape.path); }
+        };
+        void update(View view) throws ReflectiveOperationException {
+            Rect bounds=(Rect)backgroundBounds.invoke(view);
+            float rt,rb;
+            if (nativeBackground.get(view) instanceof android.graphics.drawable.LayerDrawable) {
+                float[] radii=(float[])backgroundRadii.get(view);
+                rt=radii[0]; rb=radii[4];
+            } else rt=rb=((Number)backgroundRadius.get(view)).floatValue();
+            int generation=shape.path.getGenerationId();
+            shape.update(bounds.left,bounds.top,bounds.right,bounds.bottom,rt,rb);
+            if (view.getOutlineProvider()!=outline) {
+                original=view.getOutlineProvider(); clip=view.getClipToOutline();
+                view.setOutlineProvider(outline); view.setClipToOutline(true);
+            } else if (generation!=shape.path.getGenerationId()) view.invalidateOutline();
+        }
+        void restore(View view) {
+            if (view.getOutlineProvider()==outline) {
+                view.setOutlineProvider(original); view.setClipToOutline(clip); view.invalidateOutline();
+            }
+        }
     }
 
     private boolean isDismissIcon(ImageView icon) {
@@ -225,6 +304,10 @@ final class NotificationAppearanceHooks {
         }
     }
     void refresh() {
+        for (View view:new ArrayList<>(backgroundCorners.keySet())) {
+            try { updateBackgroundCorners(view); view.invalidate(); }
+            catch (ReflectiveOperationException error) { log.accept("Cannot refresh natural notification corners",error); }
+        }
         try {
             for(Object wrapper:new ArrayList<>(headerRadii.keySet()))
                 configureHeader(wrapper,(View)wrapper.getClass().getField("mView").get(wrapper));
@@ -256,8 +339,9 @@ final class NotificationAppearanceHooks {
         ViewOutlineProvider originalOutline;
         boolean originalClip;
         final ViewOutlineProvider outline=new ViewOutlineProvider() {
+            final NotificationCornerPath shape=new NotificationCornerPath();
             @Override public void getOutline(View view,Outline result) {
-                result.setRoundRect(0,0,view.getWidth(),view.getHeight(),radius(view));
+                result.setPath(shape.update(0,0,view.getWidth(),view.getHeight(),radius(view),radius(view)));
             }
         };
         State(View view) {
@@ -278,20 +362,20 @@ final class NotificationAppearanceHooks {
             if(corners.getAsBoolean()) {
                 float targetRadius=radius(view);
                 if(!saved) {
-                    originalRadius=media?mediaRadius.getFloat(view):clipRadius.getInt(view);
-                    if(!media && roundable.get(view)!=null) originalMax=maxRadius.getFloat(roundable.get(view));
+                    originalRadius=landscape?0:media?mediaRadius.getFloat(view):clipRadius.getInt(view);
+                    if(!media && !landscape && roundable.get(view)!=null) originalMax=maxRadius.getFloat(roundable.get(view));
                     originalOutline=view.getOutlineProvider(); originalClip=view.getClipToOutline(); saved=true;
                 }
-                if(media) {
-                    mediaRadius.setFloat(view,targetRadius);
+                if(media || landscape) {
+                    if(media) mediaRadius.setFloat(view,targetRadius);
                     view.setOutlineProvider(outline); view.setClipToOutline(true);
                 } else {
                     clipRadius.setInt(view,Math.round(targetRadius));
                     Object state=roundable.get(view); if(state!=null)maxRadius.setFloat(state,targetRadius);
                 }
             } else if(saved) {
-                if(media) {
-                    mediaRadius.setFloat(view,originalRadius);
+                if(media || landscape) {
+                    if(media) mediaRadius.setFloat(view,originalRadius);
                     if(view.getOutlineProvider()==outline) { view.setOutlineProvider(originalOutline); view.setClipToOutline(originalClip); }
                 } else {
                     clipRadius.setInt(view,Math.round(originalRadius));

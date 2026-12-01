@@ -68,6 +68,7 @@ final class MediaSwipeCornerHooks {
         final ViewOutlineProvider nativeProvider;
         final ToDoubleFunction<View> radius;
         final Rect bounds = new Rect();
+        final NotificationCornerPath shape = new NotificationCornerPath();
         boolean drawing;
 
         CornerOutline(ViewOutlineProvider nativeProvider, ToDoubleFunction<View> radius) {
@@ -84,7 +85,7 @@ final class MediaSwipeCornerHooks {
                 float target = (float) radius.applyAsDouble(view);
                 // Preserve native carousel dimensions and clipping activation.
                 if (Float.isFinite(target) && target >= 0 && result.getRect(bounds))
-                    result.setRoundRect(bounds, target);
+                    result.setPath(shape.update(bounds.left,bounds.top,bounds.right,bounds.bottom,target,target));
             } finally {
                 drawing = false;
             }

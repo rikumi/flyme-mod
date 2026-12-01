@@ -78,17 +78,21 @@ public final class XposedInit extends XposedModule {
     private final Map<GradientDrawable, android.content.res.ColorStateList> lightSliderBackgrounds = new WeakHashMap<>();
     private boolean darkenEnabled;
     private ControlCenterForegroundHooks activeControlCenterForegroundHooks;
+    private TileForegroundBrightness tileForegroundBrightness;
+    private boolean tileForegroundBrightnessEnabled;
+    private int tileForegroundBrightnessPercent = ModuleSettings.TILE_FOREGROUND_BRIGHTNESS_DEFAULT;
     private final Map<Object,Integer> nativeHeaderColors = new WeakHashMap<>();
     private final Set<View> controlCenterDialogRoots = Collections.newSetFromMap(new WeakHashMap<>());
     private final ThreadLocal<Object> blurDimOwner = new ThreadLocal<>();
     private boolean surfaceDarkBackground;
     private RowRevealHooks activeRowRevealHooks;
+    private SecondaryExpansionHooks activeSecondaryExpansionHooks;
     private SeparateShadeSwipeHooks activeSeparateShadeSwipeHooks;
     private boolean whiteActiveEnabled;
     private volatile boolean addPanelOptimize, addPanelNames;
     private int controlCenterStyle;
     private int customActiveColor = ModuleSettings.CONTROL_CENTER_ACTIVE_COLOR_DEFAULT;
-    private int whiteActiveOpacity = 90;
+    private int whiteActiveOpacity = ModuleSettings.RADIANT_ACTIVE_OPACITY;
     private final Set<View> whiteActiveTileViews = Collections.newSetFromMap(new WeakHashMap<>());
     private final Set<ImageView> whiteActiveTintedIcons = Collections.newSetFromMap(new WeakHashMap<>());
     private final Set<View> whiteActiveCircleViews = Collections.newSetFromMap(new WeakHashMap<>());
@@ -109,8 +113,6 @@ public final class XposedInit extends XposedModule {
     private volatile boolean heyMelodyNoiseControlEnabled;
     private EarphoneNoiseHooks activeEarphoneNoiseHooks;
     private boolean monochromeNotificationActionsEnabled;
-    private boolean removeNotificationActionBackgroundEnabled;
-    private NotificationActionBackgroundHooks activeNotificationActionBackgroundHooks;
     private volatile boolean disableGoogleNotificationSuggestionsEnabled;
     private volatile boolean limitAodMovementEnabled;
     private int lockClockFont, aodClockFont, statusBarClockFont, controlCenterClockFont;
@@ -119,6 +121,8 @@ public final class XposedInit extends XposedModule {
     private int clockFontWeight, lockClockSpacing, aodClockSpacing, statusBarClockSpacing;
     private boolean lockClockSpacingEnabled, aodClockSpacingEnabled;
     private boolean statusBarClockSpacingEnabled;
+    private boolean controlCenterSingleLineEnabled;
+    private int controlCenterSingleLineSize = ModuleSettings.CONTROL_CENTER_SINGLE_LINE_SIZE_DEFAULT;
     private boolean controlCenterClockDateUpEnabled;
     private int controlCenterClockDateUpDistance = ModuleSettings.CONTROL_CENTER_CLOCK_DATE_UP_DISTANCE_DEFAULT;
     private boolean controlCenterButtonsUpEnabled;
@@ -127,8 +131,8 @@ public final class XposedInit extends XposedModule {
     private boolean combinedCollapseFixEnabled;
     private boolean combinedPullAnimationEnabled;
     private boolean qsTranslationOriginEnabled;
-    private boolean separateShadeSwipeEnabled;
     private boolean secondaryExpansionEnabled;
+    private boolean separateShadeSwipeEnabled;
     private boolean combinedEmptyShadeKeepOpenEnabled;
     private boolean combinedFilterSettingsEnabled;
     private boolean combinedNotificationWidthEnabled;
@@ -136,7 +140,8 @@ public final class XposedInit extends XposedModule {
     private boolean homeIconMinimumSizeEnabled;
     private CombinedSettingsButtonHooks activeCombinedSettingsButtonHooks;
     private boolean restoreCollapsedCardHeightEnabled;
-    private SecondaryExpansionHooks secondaryExpansionHooks;
+    private boolean combinedCollapsedTileRowEnabled;
+    private CollapsedTileRowHooks activeCollapsedTileRowHooks;
     private boolean mergeDualSignalEnabled;
     private boolean separateNetworkTypeEnabled;
     private final Map<Object, Map<String, Boolean>> requestedStatusIconVisibility =
@@ -150,12 +155,13 @@ public final class XposedInit extends XposedModule {
     private boolean animatedMuteSlashEnabled;
     private MuteSlashHooks activeMuteSlashHooks;
     private CardIconLayoutHooks activeCardIconLayoutHooks;
-    private boolean foldIdleMediaEnabled;
+    private int networkCardFoldMode;
     private boolean fixMediaSwipeEnabled;
     private MediaSwipeHooks activeMediaSwipeHooks;
     private boolean notificationSwipeSegmentsEnabled;
     private NotificationSwipeHooks activeNotificationSwipeHooks;
     private FoldIdleMediaHooks activeFoldIdleMediaHooks;
+    private PlaybackNetworkCardHooks activePlaybackNetworkCardHooks;
     private boolean circleSmallTilesEnabled;
     private final Map<Notification, Icon> originalNotificationIcons = java.util.Collections.synchronizedMap(new WeakHashMap<>());
     private boolean blurRadiusEnabled;
@@ -196,6 +202,8 @@ public final class XposedInit extends XposedModule {
     private ClockFontHooks activeClockFontHooks;
     private HeaderDateHooks activeHeaderDateHooks;
     private StatusBarLyricHooks activeStatusBarLyricHooks;
+    private StatusBarLyricIconHooks activeStatusBarLyricIconHooks;
+    private boolean hideStatusBarLyricIcon;
     private TickerLyricHooks activeTickerLyricHooks;
     private boolean tickerLyricAvoid;
     private int tickerDisplayMode;
@@ -691,6 +699,12 @@ public final class XposedInit extends XposedModule {
         } catch (ReflectiveOperationException error) { log(Log.ERROR,"FlymeMod","Cannot install add-panel hooks",error); }
 
         try {
+            new DndTileHooks().install(loader,
+                    (name, method, hooker, parameters) -> install(loader, name, method, hooker, parameters), this::deoptimize);
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError error) {
+            log(Log.ERROR, "FlymeMod", "Cannot resolve native module DND tile", error);
+        }
+        try {
             NetworkTileHooks networkTiles = new NetworkTileHooks(loader,
                     (message, error) -> log(Log.ERROR, "FlymeMod", message, error));
             Class<?> controller = loader.loadClass("com.flyme.systemui.statusbar.policy.MobileDataControllerImpl");
@@ -789,6 +803,13 @@ public final class XposedInit extends XposedModule {
             log(Log.ERROR, "FlymeMod", "Cannot resolve notification ticker hooks", error);
         }
         try {
+            activeStatusBarLyricIconHooks = new StatusBarLyricIconHooks(this::loadSettings, () -> hideStatusBarLyricIcon);
+            activeStatusBarLyricIconHooks.install(loader, (name, method, hooker, parameters) ->
+                    install(loader, name, method, hooker, parameters), this::deoptimize);
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError error) {
+            log(Log.ERROR, "FlymeMod", "Cannot resolve status-bar lyric icon hooks", error);
+        }
+        try {
             activeStatusBarLyricHooks = new StatusBarLyricHooks(this::loadSettings, () -> statusBarLyricAvoidEnabled);
             activeStatusBarLyricHooks.install(loader, (name, method, hooker, parameters) ->
                     install(loader, name, method, hooker, parameters), this::deoptimize);
@@ -809,6 +830,7 @@ public final class XposedInit extends XposedModule {
                     () -> controlCenterClockDateUpDistance, () -> controlCenterButtonsUpEnabled,
                     () -> controlCenterButtonsUpDistance, () -> hideLunarEnabled,
                     (message, error) -> log(Log.ERROR, "FlymeMod", message, error));
+            activeClockFontHooks.setSingleLineHeader(() -> controlCenterSingleLineEnabled);
             activeClockFontHooks.install(
                     (name, method, hooker, parameters) -> install(loader, name, method, hooker, parameters));
         } catch (ReflectiveOperationException | RuntimeException | LinkageError error) {
@@ -829,9 +851,18 @@ public final class XposedInit extends XposedModule {
             log(Log.ERROR, "FlymeMod", "Cannot resolve carrier label visibility hooks", error);
         }
         activeHeaderDateHooks = new HeaderDateHooks(this::loadSettings, () -> hideLunarEnabled,
+                () -> controlCenterSingleLineEnabled, () -> controlCenterSingleLineSize,
                 (message, error) -> log(Log.ERROR, "FlymeMod", message, error));
         activeHeaderDateHooks.install(
                 (name, method, hooker, parameters) -> install(loader, name, method, hooker, parameters));
+        try {
+            for (Method method : loader.loadClass("com.flyme.systemui.statusbar.phone.StatusBarHeaderView").getDeclaredMethods())
+                if (method.getName().equals("updateResources") || method.getName().equals("updateDateLocation")
+                        || method.getName().equals("updateConfigurationChange") || method.getName().equals("updateEverything")
+                        || method.getName().equals("onFinishInflate") || method.getName().equals("refreshFont")) deoptimize(method);
+        } catch (ReflectiveOperationException error) {
+            log(Log.ERROR, "FlymeMod", "Cannot deoptimize control center header updates", error);
+        }
         try {
             activeCombinedSettingsButtonHooks = new CombinedSettingsButtonHooks(loader, this::loadSettings,
                     () -> combinedFilterSettingsEnabled,
@@ -993,6 +1024,8 @@ public final class XposedInit extends XposedModule {
                         (message, error) -> log(Log.ERROR, "FlymeMod", message, error));
                 deoptimize(loader.loadClass("com.android.systemui.statusbar.notification.row.ExpandableNotificationRow")
                         .getDeclaredMethod("dispatchDraw",Canvas.class));
+                deoptimize(loader.loadClass("com.android.systemui.statusbar.notification.row.ExpandableOutlineView")
+                        .getDeclaredMethod("getClipPath",boolean.class));
                 activeNotificationAppearanceHooks.install(
                         (name, method, hooker, parameters) -> install(loader, name, method, hooker, parameters));
             }
@@ -1020,14 +1053,6 @@ public final class XposedInit extends XposedModule {
             log(Log.ERROR,"FlymeMod","Cannot resolve merged notification background fade",error);
         }
         try {
-            activeNotificationActionBackgroundHooks=new NotificationActionBackgroundHooks(loader,this::loadSettings,
-                    () -> removeNotificationActionBackgroundEnabled);
-            activeNotificationActionBackgroundHooks.install(
-                    (name,method,hooker,parameters) -> install(loader,name,method,hooker,parameters));
-        } catch (ReflectiveOperationException | RuntimeException error) {
-            log(Log.ERROR,"FlymeMod","Cannot resolve notification action bar background",error);
-        }
-        try {
             activeChargingInfoHooks = new ChargingInfoHooks(loader, this::loadSettings,
                     () -> statusBarChargingInfoMode, (view, reference) -> {
                         if (activeClockFontHooks != null) activeClockFontHooks.applyStatusBarFont(view, reference);
@@ -1052,14 +1077,6 @@ public final class XposedInit extends XposedModule {
                     (message, error) -> log(Log.ERROR, "FlymeMod", message, error)).install();
         } catch (ReflectiveOperationException e) {
             log(Log.ERROR, "FlymeMod", "Cannot resolve Flyme mobile signal classes", e);
-        }
-        try {
-            secondaryExpansionHooks = new SecondaryExpansionHooks(loader, this::loadSettings,
-                    () -> secondaryExpansionEnabled, (message, error) -> log(Log.ERROR, "FlymeMod", message, error));
-            secondaryExpansionHooks.setSlowRebound(() -> combinedPullAnimationEnabled);
-            secondaryExpansionHooks.install((name, method, hooker, parameters) -> install(loader, name, method, hooker, parameters));
-        } catch (ReflectiveOperationException e) {
-            log(Log.ERROR, "FlymeMod", "Cannot resolve secondary QS expansion hooks", e);
         }
         try {
             new CombinedEmptyShadeHooks(loader, this::loadSettings, () -> combinedEmptyShadeKeepOpenEnabled,
@@ -1092,11 +1109,21 @@ public final class XposedInit extends XposedModule {
             activeRowRevealHooks.addVisibilityListener(animations::onVisibilityChanged);
             activeRowRevealHooks.addProgressListener(animations::onRevealProgress);
             animations.setVisibleContent(activeRowRevealHooks::hasVisibleContent);
-            if (secondaryExpansionHooks != null) {
-                animations.setSecondaryOwner(secondaryExpansionHooks::ownsGesture);
-                animations.setSecondaryTouchOwner(secondaryExpansionHooks::allowsTouch);
-                secondaryExpansionHooks.setVisualOwner(animations::releaseForSecondary);
-            }
+            SecondaryExpansionHooks secondary = new SecondaryExpansionHooks(loader, this::loadSettings,
+                    () -> secondaryExpansionEnabled, (message, error) -> log(Log.ERROR, "FlymeMod", message, error));
+            activeSecondaryExpansionHooks = secondary;
+            animations.setSecondaryOwner(secondary::ownsGesture);
+            activeRowRevealHooks.setSecondaryOwner(secondary::ownsPanel);
+            secondary.setVisualOwner(animations::releaseForSecondary);
+            secondary.install((name, method, hooker, parameters) -> install(loader, name, method, hooker, parameters));
+            for (String className : new String[]{"com.android.systemui.shade.QuickSettingsControllerImpl",
+                    "com.flyme.systemui.qs.MzQSImpl", "com.flyme.systemui.controlcenter.qs.UnifiedTileLayout"})
+                for (Method method : loader.loadClass(className).getDeclaredMethods())
+                    if (method.getName().equals("setExpansionHeight") || method.getName().equals("setQsExpansion")
+                            || method.getName().equals("calculateCellSize") || method.getName().equals("measureChild") || method.getName().equals("onMeasure")
+                            || method.getName().equals("onTouch") || method.getName().equals("onIntercept")
+                            || method.getName().equals("handleTouch") || method.getName().equals("updateExpansion")
+                            || method.getName().equals("updateResourceInternal")) deoptimize(method);
             animations.install(
                     (name, method, hooker, parameters) -> install(loader, name, method, hooker, parameters));
         } catch (ReflectiveOperationException e) {
@@ -1119,6 +1146,16 @@ public final class XposedInit extends XposedModule {
             heights.install((name, method, hooker, parameters) -> install(loader, name, method, hooker, parameters));
         } catch (ReflectiveOperationException e) {
             log(Log.ERROR, "FlymeMod", "Cannot resolve collapsed QS card height classes", e);
+        }
+        try {
+            activeCollapsedTileRowHooks = new CollapsedTileRowHooks(loader,this::loadSettings,
+                    () -> combinedCollapsedTileRowEnabled, () -> combinedPullAnimationEnabled,
+                    (message,error) -> log(Log.ERROR,"FlymeMod",message,error));
+            activeCollapsedTileRowHooks.setGridGeometry(mini -> activeSecondaryExpansionHooks == null ? null : activeSecondaryExpansionHooks.expandedGeometry(mini));
+            activeCollapsedTileRowHooks.install(
+                    (name,method,hooker,parameters) -> install(loader,name,method,hooker,parameters),this::deoptimize);
+        } catch (ReflectiveOperationException | RuntimeException error) {
+            log(Log.ERROR,"FlymeMod","Cannot resolve collapsed switch row",error);
         }
         try {
             new WifiLabelHooks(loader, this::loadSettings, () -> wifiLabelEnabled).install(
@@ -1186,10 +1223,15 @@ public final class XposedInit extends XposedModule {
             activeSplitNetworkCardHooks.install(
                     (name, method, hooker, parameters) -> install(loader, name, method, hooker, parameters));
             activeFoldIdleMediaHooks = new FoldIdleMediaHooks(loader, this::loadSettings,
-                    () -> splitNetworkCardEnabled && foldIdleMediaEnabled, activeSplitNetworkCardHooks,
+                    () -> splitNetworkCardEnabled && networkCardFoldMode==1, activeSplitNetworkCardHooks,
                     (message, error) -> log(error == null ? Log.INFO : Log.ERROR, "FlymeMod", message, error));
             activeFoldIdleMediaHooks.install(
                     (name, method, hooker, parameters) -> install(loader, name, method, hooker, parameters));
+            activePlaybackNetworkCardHooks = new PlaybackNetworkCardHooks(loader, this::loadSettings,
+                    () -> splitNetworkCardEnabled ? networkCardFoldMode : 0, activeSplitNetworkCardHooks,
+                    activeFoldIdleMediaHooks, (message, error) -> log(Log.ERROR, "FlymeMod", message, error));
+            activePlaybackNetworkCardHooks.install(
+                    (name, method, hooker, parameters) -> install(loader, name, method, hooker, parameters), this::deoptimize);
         } catch (ReflectiveOperationException | RuntimeException | LinkageError error) {
             log(Log.ERROR, "FlymeMod", "Cannot resolve split network card", error);
         }
@@ -2029,6 +2071,13 @@ public final class XposedInit extends XposedModule {
 
     private void installDarkBackground(ClassLoader loader) {
         try {
+            tileForegroundBrightness = new TileForegroundBrightness(loader, () -> tileForegroundBrightnessEnabled,
+                    () -> tileForegroundBrightnessPercent, () -> networkSplitStyle != 0,
+                    (message, error) -> log(Log.ERROR, "FlymeMod", message, error));
+        } catch (ReflectiveOperationException error) {
+            log(Log.ERROR, "FlymeMod", "Cannot resolve tile foreground brightness", error);
+        }
+        try {
             Class<?> tile = loader.loadClass("com.android.systemui.qs.tileimpl.QSTileViewImpl");
             Class<?> custom = loader.loadClass("com.flyme.systemui.qs.tileimpl.FlymeCustomQSTileView");
             activeControlCenterForegroundHooks = new ControlCenterForegroundHooks(this::shouldDarken,
@@ -2077,17 +2126,7 @@ public final class XposedInit extends XposedModule {
                 Field surfaceField = controller.getClass().getField("mBackgroundSurface");
                 Object surface = surfaceField.get(controller);
                 float fraction = locked ? 0f : (Float) chain.getArg(0);
-                if (active && activeRowRevealHooks != null && combinedPullAnimationEnabled) {
-                    Object shade = controller.getClass().getField("mShadeInteractor").get(controller);
-                    Object mode = Class.forName("com.android.systemui.shade.domain.interactor.ShadeInteractor", false, loader)
-                            .getMethod("isExpandToQsEnabled").invoke(shade);
-                    boolean combined = Boolean.TRUE.equals(Class.forName("kotlinx.coroutines.flow.StateFlow", false, loader)
-                            .getMethod("getValue").invoke(mode));
-                    Object owner = combined ? controller
-                            : controller.getClass().getField("mCenterController").get(controller);
-                    fraction = ShadeDimFrame.effectiveFraction(fraction,
-                            activeRowRevealHooks.backdropProgress(owner));
-                }
+                if (active) fraction = ShadeDimFrame.effectiveFraction(fraction);
                 int color = controller.getClass().getField("mDimColor").getInt(controller);
                 ShadeDimFrame frame = dimFrames.computeIfAbsent(controller, ignored -> new ShadeDimFrame());
                 Object result = null;
@@ -2190,14 +2229,27 @@ public final class XposedInit extends XposedModule {
                     chain.getArgs().size() > 1 && Boolean.TRUE.equals(chain.getArg(1)))) return activeTileForegroundColor();
             return chain.proceed();
         };
+        XposedInterface.Hooker secondaryForeground = chain -> {
+            View owner = (View) chain.getThisObject();
+            int color = (Integer) foreground.intercept(chain);
+            return tileForegroundBrightness == null ? color : tileForegroundBrightness.subtitle(owner, color);
+        };
         for (String method : new String[]{"getLabelColorForState", "getSecondaryLabelColorForState"}) {
+            XposedInterface.Hooker labelHook = method.equals("getSecondaryLabelColorForState")
+                    ? secondaryForeground : foreground;
             install(loader, "com.android.systemui.qs.tileimpl.QSTileViewImpl", method,
-                    foreground, int.class, boolean.class);
+                    labelHook, int.class, boolean.class);
             install(loader, "com.flyme.systemui.qs.tileimpl.FlymeCustomQSTileView", method,
-                    foreground, int.class);
+                    labelHook, int.class);
         }
         install(loader,"com.android.systemui.qs.tileimpl.QSIconViewImpl","getIconColorForState",
-                nativeForeground,int.class);
+                chain -> {
+                    View owner = (View) chain.getThisObject();
+                    loadSettings(owner.getContext());
+                    int color = (Integer) nativeForeground.intercept(chain);
+                    return tileForegroundBrightness == null ? color
+                            : tileForegroundBrightness.icon(owner, (Integer) chain.getArg(0), color);
+                },int.class);
         try {
             for (String name : new String[]{"com.android.systemui.qs.tileimpl.QSTileViewImpl",
                     "com.flyme.systemui.qs.tileimpl.FlymeCustomQSTileView"}) {
@@ -2848,6 +2900,7 @@ public final class XposedInit extends XposedModule {
         if (activeClockFontHooks != null) activeClockFontHooks.refresh();
         if (activeChargingInfoHooks != null) activeChargingInfoHooks.refresh();
         if (activeStatusBarLyricHooks != null) activeStatusBarLyricHooks.refresh();
+        if (activeStatusBarLyricIconHooks != null) activeStatusBarLyricIconHooks.refresh();
         if (activeTickerLyricHooks != null) activeTickerLyricHooks.refresh();
         if (activeRecentsCornerHooks != null) activeRecentsCornerHooks.refresh();
         if (activeCarrierVisibilityHooks != null) activeCarrierVisibilityHooks.refresh();
@@ -2860,6 +2913,8 @@ public final class XposedInit extends XposedModule {
         if (activeCardIconLayoutHooks != null) activeCardIconLayoutHooks.refresh();
         if (activeMuteSlashHooks != null) activeMuteSlashHooks.refresh();
         if (activeFoldIdleMediaHooks != null) activeFoldIdleMediaHooks.refresh();
+        if (activeCollapsedTileRowHooks != null) activeCollapsedTileRowHooks.refresh();
+        if (activePlaybackNetworkCardHooks != null) activePlaybackNetworkCardHooks.refresh();
         if (activeMediaSwipeHooks != null) activeMediaSwipeHooks.refresh();
         if (activeNotificationSwipeHooks != null) activeNotificationSwipeHooks.refresh();
         // Restore custom square corners before forcing circles; restore circles before applying custom corners.
@@ -2867,7 +2922,6 @@ public final class XposedInit extends XposedModule {
         if (activeCircleTileHooks != null) activeCircleTileHooks.refresh();
         if (activeTileCornerHooks != null && !circleSmallTilesEnabled) activeTileCornerHooks.refresh();
         if (activeNotificationAppearanceHooks != null) activeNotificationAppearanceHooks.refresh();
-        if (activeNotificationActionBackgroundHooks != null) activeNotificationActionBackgroundHooks.refresh();
         if (activeNotificationRemovalLayerHooks != null) activeNotificationRemovalLayerHooks.refresh();
         for (View content : new ArrayList<>(notificationContentInsets.keySet()))
             if (content != null) content.requestLayout();
@@ -2881,6 +2935,7 @@ public final class XposedInit extends XposedModule {
         if (previousLight != lightEnabled || (lightEnabled && previousLightOpacity != lightBackgroundOpacity)) refreshLightBackgroundOpacity();
         if (activeTileBackdropHooks != null) activeTileBackdropHooks.refresh();
         if (activeControlCenterForegroundHooks != null) activeControlCenterForegroundHooks.refresh();
+        if (tileForegroundBrightness != null) tileForegroundBrightness.refresh();
         if (previousDarken != darkenEnabled) {
             for (Map.Entry<Object,Integer> entry : new ArrayList<>(nativeHeaderColors.entrySet())) {
                 try {
@@ -2932,6 +2987,11 @@ public final class XposedInit extends XposedModule {
                 }
                 scaleEnabled = cursor.getInt(0) != 0;
                 lightEnabled = cursor.getInt(1) != 0;
+                int tileBrightnessEnabledColumn = cursor.getColumnIndex(ModuleSettings.TILE_FOREGROUND_BRIGHTNESS_ENABLED);
+                tileForegroundBrightnessEnabled = tileBrightnessEnabledColumn >= 0 && cursor.getInt(tileBrightnessEnabledColumn) != 0;
+                int tileBrightnessColumn = cursor.getColumnIndex(ModuleSettings.TILE_FOREGROUND_BRIGHTNESS);
+                tileForegroundBrightnessPercent = ModuleSettings.tileForegroundBrightness(tileBrightnessColumn < 0
+                        ? ModuleSettings.TILE_FOREGROUND_BRIGHTNESS_DEFAULT : cursor.getInt(tileBrightnessColumn));
                 int tileCornersColumn = cursor.getColumnIndex(ModuleSettings.TILE_CORNERS);
                 tileCornersEnabled = tileCornersColumn >= 0 && cursor.getInt(tileCornersColumn) != 0;
                 int tileCornerPercentColumn = cursor.getColumnIndex(ModuleSettings.TILE_CORNER_PERCENT);
@@ -2992,7 +3052,7 @@ public final class XposedInit extends XposedModule {
                 customActiveColor = activeColorColumn >= 0 ? cursor.getInt(activeColorColumn)
                         : ModuleSettings.CONTROL_CENTER_ACTIVE_COLOR_DEFAULT;
                 int opacityColumn = cursor.getColumnIndex(ModuleSettings.WHITE_ACTIVE_OPACITY);
-                whiteActiveOpacity = opacityColumn < 0 ? 90 : Math.max(50, Math.min(100, cursor.getInt(opacityColumn)));
+                whiteActiveOpacity = opacityColumn < 0 ? ModuleSettings.RADIANT_ACTIVE_OPACITY : Math.max(50, Math.min(100, cursor.getInt(opacityColumn)));
                 int sliderCornersColumn = cursor.getColumnIndex(ModuleSettings.SLIDER_ACTIVE_CORNERS);
                 sliderActiveCornersEnabled = sliderCornersColumn >= 0 && cursor.getInt(sliderCornersColumn) != 0;
                 int recentsCornerColumn = cursor.getColumnIndex(ModuleSettings.RECENTS_CORNER_ENABLED);
@@ -3041,12 +3101,12 @@ public final class XposedInit extends XposedModule {
                 originalNotificationIconsEnabled = originalIconsColumn >= 0 && cursor.getInt(originalIconsColumn) != 0;
                 int actionColorsColumn = cursor.getColumnIndex(ModuleSettings.MONOCHROME_NOTIFICATION_ACTIONS);
                 monochromeNotificationActionsEnabled = actionColorsColumn >= 0 && cursor.getInt(actionColorsColumn) != 0;
-                int actionBackgroundColumn=cursor.getColumnIndex(ModuleSettings.REMOVE_NOTIFICATION_ACTION_BACKGROUND);
-                removeNotificationActionBackgroundEnabled=actionBackgroundColumn>=0 && cursor.getInt(actionBackgroundColumn)!=0;
                 int suggestionsColumn = cursor.getColumnIndex(ModuleSettings.DISABLE_GOOGLE_NOTIFICATION_SUGGESTIONS);
                 disableGoogleNotificationSuggestionsEnabled = suggestionsColumn >= 0 && cursor.getInt(suggestionsColumn) != 0;
                 int collapsedHeightColumn = cursor.getColumnIndex(ModuleSettings.RESTORE_COLLAPSED_CARD_HEIGHT);
                 restoreCollapsedCardHeightEnabled = collapsedHeightColumn >= 0 && cursor.getInt(collapsedHeightColumn) != 0;
+                int collapsedTileRowColumn = cursor.getColumnIndex(ModuleSettings.COMBINED_COLLAPSED_TILE_ROW);
+                combinedCollapsedTileRowEnabled = collapsedTileRowColumn >= 0 && cursor.getInt(collapsedTileRowColumn) != 0;
                 int noiseColumn=cursor.getColumnIndex(ModuleSettings.EARPHONE_NOISE_CONTROL);
                 earphoneNoiseControlEnabled=noiseColumn>=0&&cursor.getInt(noiseColumn)!=0;
                 int melodyColumn=cursor.getColumnIndex(ModuleSettings.HEYMELODY_NOISE_CONTROL);
@@ -3066,6 +3126,8 @@ public final class XposedInit extends XposedModule {
                 tickerLeftOfCutout = tickerLeftColumn >= 0 && cursor.getInt(tickerLeftColumn) != 0;
                 int tickerLyricColumn = cursor.getColumnIndex(ModuleSettings.TICKER_LYRIC_AVOID);
                 tickerLyricAvoid = tickerLyricColumn >= 0 && cursor.getInt(tickerLyricColumn) != 0;
+                int lyricIconColumn = cursor.getColumnIndex(ModuleSettings.HIDE_STATUS_BAR_LYRIC_ICON);
+                hideStatusBarLyricIcon = lyricIconColumn >= 0 && cursor.getInt(lyricIconColumn) != 0;
                 int lyricAvoidColumn = cursor.getColumnIndex(ModuleSettings.STATUS_BAR_LYRIC_AVOID);
                 statusBarLyricAvoidEnabled = lyricAvoidColumn < 0 ? ModuleSettings.STATUS_BAR_LYRIC_AVOID_DEFAULT : cursor.getInt(lyricAvoidColumn) != 0;
                 int chargingInfoColumn = cursor.getColumnIndex(ModuleSettings.STATUS_BAR_CHARGING_INFO);
@@ -3087,6 +3149,11 @@ public final class XposedInit extends XposedModule {
                 statusBarClockWeight = statusFontWeightColumn < 0 ? 0 : cursor.getInt(statusFontWeightColumn);
                 int controlCenterFontWeightColumn = cursor.getColumnIndex(ModuleSettings.CONTROL_CENTER_CLOCK_WEIGHT);
                 controlCenterClockWeight = controlCenterFontWeightColumn < 0 ? 0 : cursor.getInt(controlCenterFontWeightColumn);
+                int singleLineColumn = cursor.getColumnIndex(ModuleSettings.CONTROL_CENTER_SINGLE_LINE);
+                controlCenterSingleLineEnabled = singleLineColumn >= 0 && cursor.getInt(singleLineColumn) != 0;
+                int singleLineSizeColumn = cursor.getColumnIndex(ModuleSettings.CONTROL_CENTER_SINGLE_LINE_SIZE);
+                controlCenterSingleLineSize = singleLineSizeColumn < 0 ? ModuleSettings.CONTROL_CENTER_SINGLE_LINE_SIZE_DEFAULT
+                        : Math.max(ModuleSettings.CONTROL_CENTER_SINGLE_LINE_SIZE_MIN, Math.min(ModuleSettings.CONTROL_CENTER_SINGLE_LINE_SIZE_MAX, cursor.getInt(singleLineSizeColumn)));
                 int controlCenterDateUpColumn = cursor.getColumnIndex(ModuleSettings.CONTROL_CENTER_CLOCK_DATE_UP);
                 controlCenterClockDateUpEnabled = controlCenterDateUpColumn >= 0 && cursor.getInt(controlCenterDateUpColumn) != 0;
                 int controlCenterDateUpDistanceColumn = cursor.getColumnIndex(ModuleSettings.CONTROL_CENTER_CLOCK_DATE_UP_DISTANCE);
@@ -3115,8 +3182,6 @@ public final class XposedInit extends XposedModule {
                 addPanelOptimize = optimizeColumn >= 0 && cursor.getInt(optimizeColumn) != 0;
                 int namesColumn = cursor.getColumnIndex(ModuleSettings.ADD_PANEL_NAMES);
                 addPanelNames = namesColumn >= 0 && cursor.getInt(namesColumn) != 0;
-                int secondaryColumn = cursor.getColumnIndex(ModuleSettings.SECONDARY_EXPANSION_FIX);
-                secondaryExpansionEnabled = secondaryColumn >= 0 && cursor.getInt(secondaryColumn) != 0;
                 int emptyKeepOpenColumn = cursor.getColumnIndex(ModuleSettings.COMBINED_EMPTY_SHADE_KEEP_OPEN);
                 combinedEmptyShadeKeepOpenEnabled = emptyKeepOpenColumn >= 0 && cursor.getInt(emptyKeepOpenColumn) != 0;
                 int filterSettingsColumn = cursor.getColumnIndex(ModuleSettings.COMBINED_FILTER_SETTINGS);
@@ -3125,6 +3190,8 @@ public final class XposedInit extends XposedModule {
                 homeIconMinimumSizeEnabled = homeIconMinimumColumn >= 0 && cursor.getInt(homeIconMinimumColumn) != 0;
                 int translationOriginColumn = cursor.getColumnIndex(ModuleSettings.QS_TRANSLATION_ORIGIN);
                 qsTranslationOriginEnabled = translationOriginColumn >= 0 && cursor.getInt(translationOriginColumn) != 0;
+                int secondaryColumn = cursor.getColumnIndex(ModuleSettings.SECONDARY_EXPANSION_FIX);
+                secondaryExpansionEnabled = secondaryColumn >= 0 && cursor.getInt(secondaryColumn) != 0;
                 int separateSwipeColumn = cursor.getColumnIndex(ModuleSettings.SEPARATE_SHADE_SWIPE);
                 separateShadeSwipeEnabled = separateSwipeColumn >= 0 && cursor.getInt(separateSwipeColumn) != 0;
                 int pullAnimationColumn = cursor.getColumnIndex(ModuleSettings.COMBINED_PULL_ANIMATION);
@@ -3139,8 +3206,8 @@ public final class XposedInit extends XposedModule {
                 wifiLabelEnabled = wifiLabelColumn >= 0 && cursor.getInt(wifiLabelColumn) != 0;
                 int optimizeTextColumn = cursor.getColumnIndex(ModuleSettings.OPTIMIZE_2X1_TEXT);
                 optimize2x1TextEnabled = optimizeTextColumn >= 0 && cursor.getInt(optimizeTextColumn) != 0;
-                int foldIdleMediaColumn = cursor.getColumnIndex(ModuleSettings.FOLD_IDLE_MEDIA);
-                foldIdleMediaEnabled = foldIdleMediaColumn >= 0 && cursor.getInt(foldIdleMediaColumn) != 0;
+                int networkFoldColumn = cursor.getColumnIndex(ModuleSettings.NETWORK_CARD_FOLD_MODE);
+                networkCardFoldMode = networkFoldColumn < 0 ? 0 : Math.max(0, Math.min(2,cursor.getInt(networkFoldColumn)));
                 int fixMediaSwipeColumn = cursor.getColumnIndex(ModuleSettings.FIX_MEDIA_SWIPE);
                 fixMediaSwipeEnabled = fixMediaSwipeColumn >= 0 && cursor.getInt(fixMediaSwipeColumn) != 0;
                 int notificationSwipeColumn = cursor.getColumnIndex(ModuleSettings.NOTIFICATION_SWIPE_SEGMENTS);
@@ -3224,7 +3291,6 @@ public final class XposedInit extends XposedModule {
                         + ", combinedPullAnimation=" + combinedPullAnimationEnabled
                         + ", qsTranslationOrigin=" + qsTranslationOriginEnabled
                         + ", restoreCollapsedCardHeight=" + restoreCollapsedCardHeightEnabled
-                        + ", secondaryExpansion=" + secondaryExpansionEnabled
                         + ", combinedEmptyShadeKeepOpen=" + combinedEmptyShadeKeepOpenEnabled
                         + ", hideLunar=" + hideLunarEnabled
                         + ", mergeDualSignal=" + mergeDualSignalEnabled + ", separateNetworkType=" + separateNetworkTypeEnabled

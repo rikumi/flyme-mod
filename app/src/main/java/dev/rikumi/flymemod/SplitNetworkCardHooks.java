@@ -11,6 +11,7 @@ import android.view.ViewOutlineProvider;
 import android.widget.LinearLayout;
 import android.widget.ImageView;
 import java.lang.reflect.Method;
+import java.lang.reflect.Field;
 import java.lang.reflect.Proxy;
 import java.util.ArrayList;
 import java.util.Map;
@@ -33,24 +34,31 @@ final class SplitNetworkCardHooks {
     private final Object companion;
     private final java.lang.reflect.Constructor<?> smoothDrawable;
     private final Method smoothRadius, smoothOutline;
+    private final Class<?> gridClass;
+    private final Field horizontalGap;
     private Consumer<View> contourListener;
     void setContourListener(Consumer<View> listener) { contourListener = listener; }
     private void updateContours(View card) { if (contourListener != null) contourListener.accept(card); }
 
     private final Map<View, Saved> originals = new WeakHashMap<>();
     private final Map<View, Boolean> cards = new WeakHashMap<>();
-    private final Map<View, Boolean> horizontalCards = new WeakHashMap<>();
+    private final Map<View, Integer> horizontalCards = new WeakHashMap<>();
 
     void setHorizontal(View card, boolean horizontal) throws ReflectiveOperationException {
-        boolean previous = horizontalCards.containsKey(card);
-        if (horizontal) horizontalCards.put(card, true); else horizontalCards.remove(card);
-        if (previous != horizontal) apply(card);
+        Integer previous = horizontalCards.get(card);
+        if (horizontal) {
+            int gap = horizontalGap(card);
+            horizontalCards.put(card, gap);
+            if (previous == null || previous != gap) apply(card);
+        } else if (horizontalCards.remove(card) != null) apply(card);
     }
 
     SplitNetworkCardHooks(ClassLoader loader, Consumer<Context> settings, IntSupplier style,
                          BooleanSupplier optimizeText, IconTint iconTint, BiConsumer<String, Throwable> log) throws ReflectiveOperationException {
         this.settings = settings; this.style = style; this.optimizeText = optimizeText; this.log = log;
         this.iconTint = iconTint;
+        gridClass = loader.loadClass("com.flyme.systemui.controlcenter.qs.UnifiedTileLayout");
+        horizontalGap = gridClass.getField("mCellMarginHorizontal");
         Class<?> network = loader.loadClass(NETWORK);
         for (String field : new String[]{"wifiContainer", "mobileContainer", "bluetoothContainer",
                 "wifiIcon", "bluetoothIcon", "wifiChevron", "bluetoothChevron", "lastWifiSnapshot", "lastBluetoothSnapshot"}) network.getField(field);
@@ -174,14 +182,13 @@ final class SplitNetworkCardHooks {
             wrapper.setPadding(wrapper.getPaddingLeft(), 0, wrapper.getPaddingRight(), 0);
         }
         if (mobile.getVisibility() != View.GONE) mobile.setVisibility(View.GONE);
-        int gapId = card.getResources().getIdentifier("qs_tile_margin_vertical", "dimen", "com.android.systemui");
         boolean horizontal = horizontalCards.containsKey(card);
         if (wrapper instanceof LinearLayout linear) {
             int orientation = horizontal ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL;
             if (linear.getOrientation() != orientation) linear.setOrientation(orientation);
         }
-        int gap = gapId == 0 ? Math.round(16f * card.getResources().getDisplayMetrics().density)
-                : card.getResources().getDimensionPixelSize(gapId);
+        int gap = horizontal ? horizontalGap(card) : resourceGap(card, "qs_tile_margin_vertical");
+        if (horizontal) horizontalCards.put(card, gap);
         for (String prefix : new String[]{"wifi", "bluetooth"}) {
             LinearLayout row = prefix.equals("wifi") ? wifi : bt;
             View chevron = (View) field(card, prefix + "Chevron");
@@ -232,6 +239,22 @@ final class SplitNetworkCardHooks {
     }
 
     private final CardIconOverflow overflow = new CardIconOverflow();
+
+    private int horizontalGap(View card) throws IllegalAccessException {
+        // Keep-icon density and model/orientation overrides belong to the grid, not
+        // the tile Context's default resources. Two 2-column cards must use its gap.
+        for (View current = card; current != null;
+             current = current.getParent() instanceof View parent ? parent : null) {
+            if (gridClass.isInstance(current)) return Math.max(0, horizontalGap.getInt(current));
+        }
+        return resourceGap(card, "qs_tile_margin_horizontal");
+    }
+
+    private static int resourceGap(View card, String name) {
+        int id = card.getResources().getIdentifier(name, "dimen", "com.android.systemui");
+        return id == 0 ? Math.round(16f * card.getResources().getDisplayMetrics().density)
+                : card.getResources().getDimensionPixelSize(id);
+    }
 
     private void enlargeIcon(View icon) throws ReflectiveOperationException {
         View glyph = (View) field(icon, "mIcon");

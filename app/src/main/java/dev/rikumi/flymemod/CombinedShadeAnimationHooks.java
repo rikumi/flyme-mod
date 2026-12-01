@@ -29,9 +29,8 @@ final class CombinedShadeAnimationHooks {
     private final Consumer<Context> settings;
     private final BooleanSupplier enabled, animationFix, collapseFix, originFix;
     private final BiConsumer<String, Throwable> log;
-    private Predicate<Object> secondaryOwner = ignored -> false;
-    private Predicate<Object> secondaryTouchOwner = ignored -> false;
     private Predicate<Object> visibleContent = ignored -> false;
+    private Predicate<Object> secondaryOwner = ignored -> false;
     private final Map<Object, Gesture> gestures = new WeakHashMap<>();
     private final ThreadLocal<MotionEvent> touchEvent = new ThreadLocal<>();
     private final ThreadLocal<Boolean> writingTranslation = new ThreadLocal<>();
@@ -42,8 +41,6 @@ final class CombinedShadeAnimationHooks {
     private final Method expandEnabled, flowValue, damping;
     private final Method instantCollapse, cancelSpring;
     private final Method eventTouchSlop;
-    private final Field panelLazy;
-    private final Method lazyValue, cancelHeight, trackingStopped, expandingFinished;
 
     CombinedShadeAnimationHooks(ClassLoader loader, Consumer<Context> settings,
                                 BooleanSupplier enabled, BooleanSupplier collapseFix) throws ReflectiveOperationException {
@@ -74,11 +71,6 @@ final class CombinedShadeAnimationHooks {
         pointer = field(panel, "mTrackingPointer");
         touchSlop = field(panel, "mTouchSlop");
         eventTouchSlop = method(panel, "getTouchSlop", MotionEvent.class);
-        panelLazy = field(quickSettings, "mPanelViewControllerLazy");
-        lazyValue = panelLazy.getType().getMethod("get");
-        cancelHeight = method(panel, "cancelHeightAnimator");
-        trackingStopped = method(panel, "onTrackingStopped", boolean.class);
-        expandingFinished = method(panel, "notifyExpandingFinished");
         tracking = method(panel, "isTracking");
         closing = method(panel, "isClosing");
         maxHeight = method(panel, "getMaxPanelHeight");
@@ -96,7 +88,20 @@ final class CombinedShadeAnimationHooks {
     }
 
     void setSecondaryOwner(Predicate<Object> owner) { secondaryOwner = owner; }
-    void setSecondaryTouchOwner(Predicate<Object> owner) { secondaryTouchOwner = owner; }
+
+    void releaseForSecondary(Object quickSettings) {
+        Gesture gesture = gestures.remove(quickSettings);
+        if (gesture == null) return;
+        if (gesture.frame != null) gesture.frame.cancel();
+        if (gesture.positionAnimator != null) gesture.positionAnimator.cancel();
+        Object panel = gesture.panel.get();
+        try {
+            writeTranslation(quickSettings, 0f);
+            if (panel != null) alpha.invoke(panel, 1f);
+        } catch (ReflectiveOperationException error) {
+            log.accept("Cannot release first expansion visuals", error);
+        }
+    }
 
     void setVisibleContent(Predicate<Object> visible) { visibleContent = visible; }
 
@@ -120,28 +125,6 @@ final class CombinedShadeAnimationHooks {
         }
     }
 
-    void releaseForSecondary(Object quickSettings) {
-        try {
-            // Remove the old owner before cancel() delivers its synchronous end callbacks.
-            Gesture previous = gestures.remove(quickSettings);
-            if (previous != null) {
-                if (previous.frame != null) previous.frame.cancel();
-                if (previous.positionAnimator != null) previous.positionAnimator.cancel();
-            }
-            Object panel = lazyValue.invoke(panelLazy.get(quickSettings));
-            cancel(expand, panel);
-            cancel(collapse, panel);
-            stopSpring(quickSettings);
-            cancelHeight.invoke(panel);
-            if ((Boolean) tracking.invoke(panel)) trackingStopped.invoke(panel, true);
-            expandingFinished.invoke(panel);
-            writeTranslation(quickSettings, 0f);
-            alpha.invoke(panel, 1f);
-        } catch (ReflectiveOperationException error) {
-            log.accept("Cannot transfer merged shade animation ownership", error);
-        }
-    }
-
     private void writeTranslation(Object quickSettings, float value) throws ReflectiveOperationException {
         Boolean previous = writingTranslation.get();
         writingTranslation.set(true);
@@ -159,7 +142,7 @@ final class CombinedShadeAnimationHooks {
             }
             if (enabled.getAsBoolean() && !Boolean.TRUE.equals(writingTranslation.get())) {
                 for (Map.Entry<Object, Gesture> entry : gestures.entrySet()) {
-                    if (!secondaryOwner.test(entry.getKey()) && getQs.invoke(entry.getKey()) == chain.getThisObject())
+                    if (getQs.invoke(entry.getKey()) == chain.getThisObject())
                         return null;
                 }
             }
@@ -168,7 +151,7 @@ final class CombinedShadeAnimationHooks {
         installer.hook(QS, "setQSTranslationY", chain -> {
             Gesture gesture = gestures.get(chain.getThisObject());
             if (enabled.getAsBoolean() && !Boolean.TRUE.equals(writingTranslation.get())
-                    && !secondaryOwner.test(chain.getThisObject()) && gesture != null) return null;
+                    && gesture != null) return null;
             return chain.proceed();
         }, float.class);
         installer.hook(PANEL, "flingExpands", chain -> {
@@ -197,7 +180,7 @@ final class CombinedShadeAnimationHooks {
             }
         }, MotionEvent.class);
         installer.hook(QS, "handleTouch", chain -> {
-            if (secondaryTouchOwner.test(chain.getThisObject())) return chain.proceed();
+            if (secondaryOwner.test(chain.getThisObject())) return chain.proceed();
             Gesture gesture = gestures.get(chain.getThisObject());
             Object panel = gesture == null ? null : gesture.panel.get();
             // A reversed panel-dismissal drag belongs to the panel, not the second QS pull.
@@ -232,7 +215,6 @@ final class CombinedShadeAnimationHooks {
         installer.hook(PANEL, "fling", chain -> {
             Object panel = chain.getThisObject();
             settings.accept(((View) view.get(panel)).getContext());
-            if (secondaryOwner.test(qs.get(panel))) return chain.proceed();
             Gesture gesture = gestures.get(qs.get(panel));
             if (gesture != null && gesture.frame != null) gesture.frame.flush();
             if (gesture != null && gesture.releasedByFling && gesture.expanding != (Boolean) chain.getArg(1)) {
@@ -247,7 +229,6 @@ final class CombinedShadeAnimationHooks {
             if (animationFix.getAsBoolean() && gesture == null && (Boolean) chain.getArg(1)
                     && isCombined(panel) && !filter.getBoolean(panel)
                     && fraction.getFloat(panel) <= REVEAL_FRACTION
-                    && !secondaryOwner.test(qs.get(panel))
                     && getQs.invoke(qs.get(panel)) != null && getContainer.invoke(qs.get(panel)) != null) {
                 gesture = new Gesture();
                 gesture.panel = new WeakReference<>(panel);
@@ -274,7 +255,6 @@ final class CombinedShadeAnimationHooks {
             if (animationFix.getAsBoolean() && gesture != null && !gesture.dismissal
                     && !gesture.releasedByFling && (Boolean) chain.getArg(1)
                     && isCombined(panel) && !filter.getBoolean(panel)
-                    && !secondaryOwner.test(qs.get(panel))
                     && (releaseEvent == null || releaseEvent.getActionMasked() != MotionEvent.ACTION_CANCEL)) {
                 gesture.openingRemaining = remainingOpeningDuration(SystemClock.uptimeMillis() - gesture.openingStarted);
 
@@ -282,7 +262,7 @@ final class CombinedShadeAnimationHooks {
             }
             if (animationFix.getAsBoolean() && gesture != null && gesture.dismissal
                     && !gesture.releasedByFling
-                    && isCombined(panel) && !filter.getBoolean(panel) && !secondaryOwner.test(qs.get(panel))) {
+                    && isCombined(panel) && !filter.getBoolean(panel)) {
                 gesture.minimumDuration = true;
             }
             if (enabled.getAsBoolean() && gesture != null && (gesture.dismissal || gesture.originFixed || gesture.minimumDuration)
@@ -350,7 +330,7 @@ final class CombinedShadeAnimationHooks {
                 return chain.proceed();
             }
             Object quickSettings = qs.get(panel);
-            if (secondaryOwner.test(quickSettings)) return null;
+            if (secondaryOwner.test(quickSettings)) { releaseForSecondary(quickSettings); return chain.proceed(); }
             if (getQs.invoke(quickSettings) == null || getContainer.invoke(quickSettings) == null) {
                 return chain.proceed();
             }
@@ -385,7 +365,7 @@ final class CombinedShadeAnimationHooks {
         }, float.class);
         installer.hook(QS, "startQsHeaderAnimator", chain -> {
             Object quickSettings = chain.getThisObject();
-            if (secondaryOwner.test(quickSettings)) return chain.proceed();
+            if (secondaryOwner.test(quickSettings)) { releaseForSecondary(quickSettings); return chain.proceed(); }
             Gesture gesture = gestures.get(quickSettings);
             if (gesture != null && gesture.frame != null) gesture.frame.flush();
             if (enabled.getAsBoolean() && gesture != null && (gesture.originFixed || gesture.minimumDuration)) {
@@ -427,7 +407,7 @@ final class CombinedShadeAnimationHooks {
                         || gestures.get(currentQs) != gesture) return;
                 Trace.beginSection("FlymeMod#mergedDrag");
                 try {
-                    if (!enabled.getAsBoolean() || gesture.released || secondaryOwner.test(currentQs)
+                    if (!enabled.getAsBoolean() || gesture.released
                             || filter.getBoolean(currentPanel) || !isCombined(currentPanel)) return;
                     if (gesture.originFixed || gesture.dismissal) {
                         updateDismissal(currentPanel, currentQs, gesture);

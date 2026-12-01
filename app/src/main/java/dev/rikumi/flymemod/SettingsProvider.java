@@ -100,9 +100,11 @@ public final class SettingsProvider extends ContentProvider {
                 ModuleSettings.DARKEN, ModuleSettings.WHITE_ACTIVE, ModuleSettings.NETWORK_DARK_SPINNER, ModuleSettings.HEADS_UP_WIDTH,
                 ModuleSettings.BLUR_ENABLED, ModuleSettings.BLUR_RADIUS, ModuleSettings.WALLPAPER_STARTUP_FIX,
                 ModuleSettings.HIDE_GBOARD, ModuleSettings.RECENTS_SWIPE_UP_KILL, ModuleSettings.RECENTS_HIDE_NOT_RUNNING, ModuleSettings.STACKED_RECENTS, ModuleSettings.FOLDER_PAGING, ModuleSettings.FOLDER_CENTER, ModuleSettings.FOLDER_RESTORE_COLOR, ModuleSettings.FOLDER_RADIUS_ENABLED, ModuleSettings.FOLDER_RADIUS,
-                ModuleSettings.ORIGINAL_NOTIFICATION_ICONS, ModuleSettings.MONOCHROME_NOTIFICATION_ACTIONS, ModuleSettings.REMOVE_NOTIFICATION_ACTION_BACKGROUND,
-                ModuleSettings.MERGE_DUAL_SIGNAL, ModuleSettings.SEPARATE_NETWORK_TYPE, ModuleSettings.HIDE_DISABLED_APPS, ModuleSettings.HIDE_LUNAR, ModuleSettings.BLOCK_STORE_SPLASH, ModuleSettings.BLOCK_WEATHER_RECOMMENDATIONS, ModuleSettings.SLIDER_ACTIVE_CORNERS, ModuleSettings.STORE_HIDE_FEATURED, ModuleSettings.STORE_HIDE_GAMES, ModuleSettings.STORE_HIDE_POPULAR, ModuleSettings.STORE_HIDE_COMMUNITY, ModuleSettings.STORE_HIDE_DAILY, ModuleSettings.BLOCK_WEATHER_ADS, ModuleSettings.WEATHER_DARK_BACKGROUND, ModuleSettings.STORE_HIDE_SEARCH_HOT, ModuleSettings.STORE_EMPTY_APPLICATION_PAGE, ModuleSettings.INSTALLER_SKIP_WARNINGS, ModuleSettings.STORE_DETAIL_HIDE_SAME_MODEL, ModuleSettings.STORE_DETAIL_HIDE_TOPICS, ModuleSettings.STORE_HIDE_SEARCH_RECOMMENDATIONS, ModuleSettings.STORE_DETAIL_HIDE_REVIEWS, ModuleSettings.COMBINED_PULL_ANIMATION, ModuleSettings.LIMIT_AOD_MOVEMENT, ModuleSettings.COMBINED_COLLAPSE_FIX, ModuleSettings.VOLUME_FIRST_FOUR, ModuleSettings.RESTORE_COLLAPSED_CARD_HEIGHT, ModuleSettings.QS_TRANSLATION_ORIGIN, ModuleSettings.SECONDARY_EXPANSION_FIX, ModuleSettings.COMBINED_EMPTY_SHADE_KEEP_OPEN, ModuleSettings.COMBINED_FILTER_SETTINGS, ModuleSettings.HOME_ICON_MINIMUM_SIZE}));
+                ModuleSettings.ORIGINAL_NOTIFICATION_ICONS, ModuleSettings.MONOCHROME_NOTIFICATION_ACTIONS,
+                ModuleSettings.MERGE_DUAL_SIGNAL, ModuleSettings.SEPARATE_NETWORK_TYPE, ModuleSettings.HIDE_DISABLED_APPS, ModuleSettings.HIDE_LUNAR, ModuleSettings.BLOCK_STORE_SPLASH, ModuleSettings.BLOCK_WEATHER_RECOMMENDATIONS, ModuleSettings.SLIDER_ACTIVE_CORNERS, ModuleSettings.STORE_HIDE_FEATURED, ModuleSettings.STORE_HIDE_GAMES, ModuleSettings.STORE_HIDE_POPULAR, ModuleSettings.STORE_HIDE_COMMUNITY, ModuleSettings.STORE_HIDE_DAILY, ModuleSettings.BLOCK_WEATHER_ADS, ModuleSettings.WEATHER_DARK_BACKGROUND, ModuleSettings.STORE_HIDE_SEARCH_HOT, ModuleSettings.STORE_EMPTY_APPLICATION_PAGE, ModuleSettings.INSTALLER_SKIP_WARNINGS, ModuleSettings.STORE_DETAIL_HIDE_SAME_MODEL, ModuleSettings.STORE_DETAIL_HIDE_TOPICS, ModuleSettings.STORE_HIDE_SEARCH_RECOMMENDATIONS, ModuleSettings.STORE_DETAIL_HIDE_REVIEWS, ModuleSettings.COMBINED_PULL_ANIMATION, ModuleSettings.LIMIT_AOD_MOVEMENT, ModuleSettings.COMBINED_COLLAPSE_FIX, ModuleSettings.VOLUME_FIRST_FOUR, ModuleSettings.RESTORE_COLLAPSED_CARD_HEIGHT, ModuleSettings.QS_TRANSLATION_ORIGIN, ModuleSettings.COMBINED_EMPTY_SHADE_KEEP_OPEN, ModuleSettings.COMBINED_FILTER_SETTINGS, ModuleSettings.HOME_ICON_MINIMUM_SIZE}));
         columns.add(ModuleSettings.ADD_PANEL_OPTIMIZE);
+        columns.add(ModuleSettings.COMBINED_COLLAPSED_TILE_ROW);
+        columns.add(ModuleSettings.SECONDARY_EXPANSION_FIX);
         columns.add(ModuleSettings.ADD_PANEL_NAMES);
         for (String[] folder : ModuleSettings.MEDIA_FOLDERS) columns.add(folder[1]);
         columns.addAll(java.util.Arrays.asList(ModuleSettings.HIDE_STATUS_ICON_KEYS));
@@ -110,6 +112,7 @@ public final class SettingsProvider extends ContentProvider {
         columns.add(ModuleSettings.AOD_CLOCK_FONT);
         columns.add(ModuleSettings.STATUS_BAR_CLOCK_FONT);
         columns.add(ModuleSettings.STATUS_BAR_LYRIC_AVOID);
+        columns.add(ModuleSettings.HIDE_STATUS_BAR_LYRIC_ICON);
         columns.add(ModuleSettings.TICKER_LYRIC_AVOID);
         columns.add(ModuleSettings.TICKER_DISPLAY_MODE);
         columns.add(ModuleSettings.TICKER_LEFT_OF_CUTOUT);
@@ -121,6 +124,8 @@ public final class SettingsProvider extends ContentProvider {
         columns.add(ModuleSettings.CONTROL_CENTER_CLOCK_MONOSPACE);
         columns.add(ModuleSettings.STATUS_BAR_CLOCK_WEIGHT);
         columns.add(ModuleSettings.CONTROL_CENTER_CLOCK_WEIGHT);
+        columns.add(ModuleSettings.CONTROL_CENTER_SINGLE_LINE);
+        columns.add(ModuleSettings.CONTROL_CENTER_SINGLE_LINE_SIZE);
         columns.add(ModuleSettings.CONTROL_CENTER_CLOCK_DATE_UP);
         columns.add(ModuleSettings.CLOCK_FONT_WEIGHT);
         columns.add(ModuleSettings.LOCK_CLOCK_SPACING);
@@ -137,7 +142,7 @@ public final class SettingsProvider extends ContentProvider {
         columns.add(ModuleSettings.WHITE_ACTIVE_OPACITY);
         columns.add(ModuleSettings.CIRCLE_SMALL_TILES);
         columns.add(ModuleSettings.COMBINED_NOTIFICATION_WIDTH);
-        columns.add(ModuleSettings.FOLD_IDLE_MEDIA);
+        columns.add(ModuleSettings.NETWORK_CARD_FOLD_MODE);
         columns.add(ModuleSettings.FIX_MEDIA_SWIPE);
         columns.add(ModuleSettings.EARPHONE_NOISE_CONTROL);
         columns.add(ModuleSettings.HEYMELODY_NOISE_CONTROL);
@@ -188,6 +193,8 @@ public final class SettingsProvider extends ContentProvider {
         columns.add(ModuleSettings.NOTIFICATION_CONTOUR);
         columns.add(ModuleSettings.CONTROL_CENTER_STYLE);
         columns.add(ModuleSettings.CONTROL_CENTER_ACTIVE_COLOR);
+        columns.add(ModuleSettings.TILE_FOREGROUND_BRIGHTNESS_ENABLED);
+        columns.add(ModuleSettings.TILE_FOREGROUND_BRIGHTNESS);
         columns.add(ModuleSettings.PHOTO_PREVIEW_SYSTEM_ROTATION);
         columns.add(ModuleSettings.STORE_EMPTY_HOME);
         columns.add(ModuleSettings.STORE_HIDE_MINE_SUBSCRIBE_WISH);
@@ -242,7 +249,6 @@ public final class SettingsProvider extends ContentProvider {
                 prefs.getInt(ModuleSettings.FOLDER_RADIUS, ModuleSettings.FOLDER_RADIUS_DEFAULT),
                 prefs.getBoolean(ModuleSettings.ORIGINAL_NOTIFICATION_ICONS, false) ? 1 : 0,
                 prefs.getBoolean(ModuleSettings.MONOCHROME_NOTIFICATION_ACTIONS, false) ? 1 : 0,
-                prefs.getBoolean(ModuleSettings.REMOVE_NOTIFICATION_ACTION_BACKGROUND, false) ? 1 : 0,
                 prefs.getBoolean(ModuleSettings.MERGE_DUAL_SIGNAL, false) ? 1 : 0,
                 prefs.getBoolean(ModuleSettings.SEPARATE_NETWORK_TYPE, false) ? 1 : 0,
                 prefs.getBoolean(ModuleSettings.HIDE_DISABLED_APPS, false) ? 1 : 0,
@@ -270,11 +276,12 @@ public final class SettingsProvider extends ContentProvider {
                 prefs.getInt(ModuleSettings.VOLUME_FIRST_FOUR, 0),
                 prefs.getBoolean(ModuleSettings.RESTORE_COLLAPSED_CARD_HEIGHT, false) ? 1 : 0,
                 prefs.getBoolean(ModuleSettings.QS_TRANSLATION_ORIGIN, false) ? 1 : 0,
-                prefs.getBoolean(ModuleSettings.SECONDARY_EXPANSION_FIX, false) ? 1 : 0,
                 prefs.getBoolean(ModuleSettings.COMBINED_EMPTY_SHADE_KEEP_OPEN, false) ? 1 : 0,
                 prefs.getBoolean(ModuleSettings.COMBINED_FILTER_SETTINGS, false) ? 1 : 0,
                 prefs.getBoolean(ModuleSettings.HOME_ICON_MINIMUM_SIZE, false) ? 1 : 0}));
         values.add(prefs.getBoolean(ModuleSettings.ADD_PANEL_OPTIMIZE, false) ? 1 : 0);
+        values.add(prefs.getBoolean(ModuleSettings.COMBINED_COLLAPSED_TILE_ROW, false) ? 1 : 0);
+        values.add(prefs.getBoolean(ModuleSettings.SECONDARY_EXPANSION_FIX, false) ? 1 : 0);
         values.add(prefs.getBoolean(ModuleSettings.ADD_PANEL_NAMES, false) ? 1 : 0);
         for (String[] folder : ModuleSettings.MEDIA_FOLDERS) values.add(prefs.getBoolean(folder[1], false) ? 1 : 0);
         for (String key : ModuleSettings.HIDE_STATUS_ICON_KEYS) values.add(prefs.getBoolean(key, false) ? 1 : 0);
@@ -282,6 +289,7 @@ public final class SettingsProvider extends ContentProvider {
         values.add(prefs.getInt(ModuleSettings.AOD_CLOCK_FONT, 0));
         values.add(prefs.getInt(ModuleSettings.STATUS_BAR_CLOCK_FONT, 0));
         values.add(prefs.getBoolean(ModuleSettings.STATUS_BAR_LYRIC_AVOID, false) ? 1 : 0);
+        values.add(prefs.getBoolean(ModuleSettings.HIDE_STATUS_BAR_LYRIC_ICON, false) ? 1 : 0);
         values.add(prefs.getBoolean(ModuleSettings.TICKER_LYRIC_AVOID, false) ? 1 : 0);
         values.add(Math.max(0, Math.min(2, prefs.getInt(ModuleSettings.TICKER_DISPLAY_MODE, 0))));
         values.add(prefs.getBoolean(ModuleSettings.TICKER_LEFT_OF_CUTOUT, false) ? 1 : 0);
@@ -293,6 +301,9 @@ public final class SettingsProvider extends ContentProvider {
         values.add(prefs.getBoolean(ModuleSettings.CONTROL_CENTER_CLOCK_MONOSPACE, false) ? 1 : 0);
         values.add(prefs.getInt(ModuleSettings.STATUS_BAR_CLOCK_WEIGHT, 0));
         values.add(prefs.getInt(ModuleSettings.CONTROL_CENTER_CLOCK_WEIGHT, 0));
+        values.add(prefs.getBoolean(ModuleSettings.CONTROL_CENTER_SINGLE_LINE, false) ? 1 : 0);
+        values.add(Math.max(ModuleSettings.CONTROL_CENTER_SINGLE_LINE_SIZE_MIN, Math.min(ModuleSettings.CONTROL_CENTER_SINGLE_LINE_SIZE_MAX,
+                prefs.getInt(ModuleSettings.CONTROL_CENTER_SINGLE_LINE_SIZE, ModuleSettings.CONTROL_CENTER_SINGLE_LINE_SIZE_DEFAULT))));
         values.add(prefs.getBoolean(ModuleSettings.CONTROL_CENTER_CLOCK_DATE_UP, false) ? 1 : 0);
         values.add(prefs.getInt(ModuleSettings.CLOCK_FONT_WEIGHT, 0));
         values.add(prefs.getInt(ModuleSettings.LOCK_CLOCK_SPACING, 0));
@@ -308,11 +319,11 @@ public final class SettingsProvider extends ContentProvider {
         values.add(Math.max(0, Math.min(40, prefs.getInt(ModuleSettings.CONTROL_CENTER_CLOCK_DATE_UP_DISTANCE,
                 ModuleSettings.CONTROL_CENTER_CLOCK_DATE_UP_DISTANCE_DEFAULT))));
         values.add(ModuleSettings.networkSplitStyle(prefs) != 0 ? 1 : 0);
-        // Retain the provider column for compatibility; radiant backgrounds use fixed 90% alpha.
-        values.add(90);
+        // Retain the provider column for compatibility; radiant backgrounds use fixed opacity.
+        values.add(ModuleSettings.RADIANT_ACTIVE_OPACITY);
         values.add(prefs.getBoolean(ModuleSettings.CIRCLE_SMALL_TILES, false) ? 1 : 0);
         values.add(prefs.getBoolean(ModuleSettings.COMBINED_NOTIFICATION_WIDTH, false) ? 1 : 0);
-        values.add(prefs.getBoolean(ModuleSettings.FOLD_IDLE_MEDIA, false) ? 1 : 0);
+        values.add(ModuleSettings.networkCardFoldMode(prefs));
         values.add(prefs.getBoolean(ModuleSettings.FIX_MEDIA_SWIPE, false) ? 1 : 0);
         values.add(prefs.getBoolean(ModuleSettings.EARPHONE_NOISE_CONTROL, false) ? 1 : 0);
         values.add(prefs.getBoolean(ModuleSettings.HEYMELODY_NOISE_CONTROL, false) ? 1 : 0);
@@ -374,6 +385,9 @@ public final class SettingsProvider extends ContentProvider {
         values.add(prefs.getBoolean(ModuleSettings.NOTIFICATION_CONTOUR, false) ? 1 : 0);
         values.add(ModuleSettings.controlCenterStyle(prefs));
         values.add(prefs.getInt(ModuleSettings.CONTROL_CENTER_ACTIVE_COLOR, ModuleSettings.CONTROL_CENTER_ACTIVE_COLOR_DEFAULT));
+        values.add(prefs.getBoolean(ModuleSettings.TILE_FOREGROUND_BRIGHTNESS_ENABLED, false) ? 1 : 0);
+        values.add(ModuleSettings.tileForegroundBrightness(prefs.getInt(ModuleSettings.TILE_FOREGROUND_BRIGHTNESS,
+                ModuleSettings.TILE_FOREGROUND_BRIGHTNESS_DEFAULT)));
         values.add(prefs.getBoolean(ModuleSettings.PHOTO_PREVIEW_SYSTEM_ROTATION, false) ? 1 : 0);
         values.add(prefs.getBoolean(ModuleSettings.STORE_EMPTY_HOME, false) ? 1 : 0);
         values.add(prefs.getBoolean(ModuleSettings.STORE_HIDE_MINE_SUBSCRIBE_WISH, false) ? 1 : 0);

@@ -76,6 +76,12 @@ internal val SETTINGS_GROUPS: Map<String, List<SettingsGroup>> = mapOf(
             SwitchItem(ModuleSettings.TILES_CONTOUR, "磁贴轮廓光"),
         )),
         SettingsGroup("控制中心主题", listOf(
+            SwitchItem(ModuleSettings.TILE_FOREGROUND_BRIGHTNESS_ENABLED, "修改磁贴副标题及图标亮度",
+                slider = SliderSpec(
+                    ModuleSettings.TILE_FOREGROUND_BRIGHTNESS, ModuleSettings.TILE_FOREGROUND_BRIGHTNESS_DEFAULT, 50, 90,
+                    unit = "%", step = 5,
+                ),
+            ),
             SwitchItem(ModuleSettings.LIGHT, "控制中心磁贴亮色背景",
                 slider = SliderSpec(
                     ModuleSettings.LIGHT_OPACITY, ModuleSettings.LIGHT_OPACITY_DEFAULT, 0, ModuleSettings.LIGHT_OPACITY_MAX,
@@ -109,15 +115,25 @@ internal val SETTINGS_GROUPS: Map<String, List<SettingsGroup>> = mapOf(
                     unit = "dp",
                 ),
             ),
+            SwitchItem(ModuleSettings.CONTROL_CENTER_SINGLE_LINE, "控制中心日期时间单行",
+                slider = SliderSpec(
+                    ModuleSettings.CONTROL_CENTER_SINGLE_LINE_SIZE, ModuleSettings.CONTROL_CENTER_SINGLE_LINE_SIZE_DEFAULT,
+                    ModuleSettings.CONTROL_CENTER_SINGLE_LINE_SIZE_MIN, ModuleSettings.CONTROL_CENTER_SINGLE_LINE_SIZE_MAX,
+                    unit = "sp",
+                ),
+            ),
             SwitchItem(ModuleSettings.HIDE_LUNAR, "隐藏农历日期"),
         )),
         SettingsGroup("控制中心布局", listOf(
             SwitchItem(ModuleSettings.SCALE, "控制中心操作区域放大"),
             SwitchItem(ModuleSettings.RESTORE_COLLAPSED_CARD_HEIGHT, "恢复合并控制中心折叠状态磁贴高度"),
+            SwitchItem(ModuleSettings.COMBINED_COLLAPSED_TILE_ROW, "合并控制中心折叠态增加一行开关"),
             SwitchItem(ModuleSettings.COMBINED_FILTER_SETTINGS, "合并中心不重要通知按钮替换为设置"),
             SwitchItem(ModuleSettings.COMBINED_NOTIFICATION_WIDTH, "增大合并控制中心通知宽度"),
             SwitchItem(ModuleSettings.SPLIT_NETWORK_CARD, "网络卡片分离", children = listOf(
-                SwitchItem(ModuleSettings.FOLD_IDLE_MEDIA, "折叠吞并同行未播放音乐控制"),
+                SelectItem(ModuleSettings.NETWORK_CARD_FOLD_MODE, "分离网络卡片折叠逻辑", listOf(
+                    "关闭", "同行为未在播放卡片时折叠吞并", "播放时上移并添加播放卡片",
+                )),
             )),
             SwitchItem(ModuleSettings.WIFI_LABEL, "无线网络替换为 Wi-Fi"),
             SwitchItem(ModuleSettings.ANIMATED_MUTE_SLASH, "动画式斜划线静音图标"),
@@ -136,9 +152,9 @@ internal val SETTINGS_GROUPS: Map<String, List<SettingsGroup>> = mapOf(
             SwitchItem(ModuleSettings.SEPARATE_SHADE_SWIPE, "分离控制中心与通知中心双向滑动切换"),
             SwitchItem(ModuleSettings.FIX_MEDIA_SWIPE, "播放控制侧滑删除分段动画"),
             SwitchItem(ModuleSettings.COMBINED_PULL_ANIMATION, "修复控制中心开启/关闭动画"),
+            SwitchItem(ModuleSettings.SECONDARY_EXPANSION_FIX, "修复合并控制中心二次展开动画"),
             SwitchItem(ModuleSettings.QS_TRANSLATION_ORIGIN, "修复控制中心位移基准点"),
             SwitchItem(ModuleSettings.COMBINED_COLLAPSE_FIX, "修复合并控制中心上拉动画起始位置"),
-            SwitchItem(ModuleSettings.SECONDARY_EXPANSION_FIX, "修复合并控制中心二次展开动画"),
             SwitchItem(ModuleSettings.COMBINED_EMPTY_SHADE_KEEP_OPEN, "合并控制中心清空通知后保持开启"),
         )),
         SettingsGroup("亮度调节设置", listOf(
@@ -204,7 +220,6 @@ internal val SETTINGS_GROUPS: Map<String, List<SettingsGroup>> = mapOf(
             SwitchItem(ModuleSettings.NOTIFICATION_READ_LAYER_FIX, "修复已读通知动画层级"),
             SwitchItem(ModuleSettings.NATIVE_NOTIFICATION_EXPANSION, "恢复原生通知下滑展开"),
             SwitchItem(ModuleSettings.MONOCHROME_NOTIFICATION_ACTIONS, "通知操作按钮改为黑白色"),
-            SwitchItem(ModuleSettings.REMOVE_NOTIFICATION_ACTION_BACKGROUND, "去除通知操作栏的特殊背景"),
             SwitchItem(ModuleSettings.DISABLE_GOOGLE_NOTIFICATION_SUGGESTIONS, "禁用 Google 通知建议操作"),
         )),
         SettingsGroup("状态栏图标", listOf(
@@ -212,6 +227,7 @@ internal val SETTINGS_GROUPS: Map<String, List<SettingsGroup>> = mapOf(
             SwitchItem(ModuleSettings.MERGE_DUAL_SIGNAL, "合并双卡信号"),
             SwitchItem(ModuleSettings.SEPARATE_NETWORK_TYPE, "独立显示网络制式"),
             SwitchItem(ModuleSettings.STATUS_BAR_LYRIC_AVOID, "避让第三方状态栏歌词"),
+            SwitchItem(ModuleSettings.HIDE_STATUS_BAR_LYRIC_ICON, "隐藏状态栏歌词图标"),
             SwitchItem(ModuleSettings.TICKER_LYRIC_AVOID, "通知 Ticker 避让第三方歌词"),
             SelectItem(ModuleSettings.TICKER_DISPLAY_MODE, "通知使用 Ticker（跳字）显示", listOf("默认", "始终使用", "从不使用")),
             SwitchItem(ModuleSettings.TICKER_LEFT_OF_CUTOUT, "通知 Ticker 只显示在挖孔左侧"),

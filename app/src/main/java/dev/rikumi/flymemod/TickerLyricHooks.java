@@ -89,6 +89,8 @@ final class TickerLyricHooks {
         var unclearableList=loader.loadClass(provider).getDeclaredField("mDisableHeadsUpUnclearableList");
         unclearableList.setAccessible(true);
         installer.hook(provider,"shouldHeadsUpWhenAwake",chain->{
+            StatusBarNotification value=(StatusBarNotification)sbn.invoke(chain.getArg(0));
+            if(TickerNotificationPolicy.nativeLyrics(value.getNotification().flags))return chain.proceed();
             synchronized(chain.getThisObject()){
                 Object list=unclearableList.get(chain.getThisObject());
                 if(!(list instanceof PopupExclusions)){
@@ -97,7 +99,6 @@ final class TickerLyricHooks {
             }
             Object previous=promoted.get();
             Object notification=chain.getArg(0);
-            StatusBarNotification value=(StatusBarNotification)sbn.invoke(notification);
             boolean hasTicker=value.getNotification().tickerText!=null&&value.getNotification().tickerText.length()>0;
             boolean popup=displayMode.getAsInt()==2;
             if(displayMode.getAsInt()==1)return false;
@@ -124,7 +125,8 @@ final class TickerLyricHooks {
             return promoted.get()==chain.getThisObject()?Math.max(nativeValue,4):nativeValue;
         });
         installer.hook("com.flyme.systemui.statusbar.ticker.MarqueeTicker","addEntry",chain->{
-            if(displayMode.getAsInt()==2)return null;
+            StatusBarNotification value=(StatusBarNotification)chain.getArg(0);
+            if(TickerNotificationPolicy.block(displayMode.getAsInt(),value.getNotification().flags))return null;
             return chain.proceed();
         },StatusBarNotification.class);
         cutoutMethod=loader.loadClass("com.flyme.systemui.statusbar.ticker.MarqueeTicker").getDeclaredMethod(
@@ -157,8 +159,8 @@ final class TickerLyricHooks {
         for(String event:new String[]{"onEntryAdded","onEntryUpdated"}){
             Method eventMethod=listener.getDeclaredMethod(event,entry);
             installer.hook(listener.getName(),event,chain->{
-                if(displayMode.getAsInt()!=1)return chain.proceed();
                 StatusBarNotification original=(StatusBarNotification)sbn.invoke(chain.getArg(0));
+                if(!TickerNotificationPolicy.force(displayMode.getAsInt(),original.getNotification().flags))return chain.proceed();
                 if(suppressOngoingUpdate(event.equals("onEntryAdded"),original.getNotification()))return null;
                 Object target=nativeTicker.get(owner.get(chain.getThisObject()));
                 if(target!=null){
@@ -172,7 +174,8 @@ final class TickerLyricHooks {
             deoptimize.accept(eventMethod);
         }
         installer.hook(provider,"checkHeadsUp",chain->{
-            if(displayMode.getAsInt()==1)return false;
+            StatusBarNotification value=(StatusBarNotification)sbn.invoke(chain.getArg(0));
+            if(TickerNotificationPolicy.force(displayMode.getAsInt(),value.getNotification().flags))return false;
             return chain.proceed();
         },entry,boolean.class);
         deoptimize.accept(tickController.getDeclaredMethod("inflateTickerView",
@@ -184,7 +187,7 @@ final class TickerLyricHooks {
         deoptimize.accept(loader.loadClass(provider).getDeclaredMethod("shouldHeadsUpWhenAwake",entry,boolean.class));
     }
     private static boolean suppressOngoingUpdate(boolean added, Notification notification){
-        return !added && (notification.flags & Notification.FLAG_ONGOING_EVENT)!=0;
+        return TickerNotificationPolicy.suppressOngoingUpdate(added,notification.flags);
     }
     private CharSequence tickerText(StatusBarNotification sbn){
         android.app.Notification notification=sbn.getNotification();

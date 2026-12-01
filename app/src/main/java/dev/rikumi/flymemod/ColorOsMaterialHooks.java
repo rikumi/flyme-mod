@@ -26,6 +26,7 @@ final class ColorOsMaterialHooks {
     private final Consumer<Context> settings;
     private final BooleanSupplier contourEnabled, splitNetworkEnabled, notificationEnabled;
     private final IntSupplier notificationLightOpacity, notificationDarkOpacity;
+    private final ToDoubleFunction<View> notificationRadius;
     private final Map<ImageView, ButtonStyle> notificationButtons = new WeakHashMap<>();
     private final Map<ImageView, DeleteBadgeDrawable> deleteBadges = new WeakHashMap<>();
     private final Map<View, Contour> notificationContours = new WeakHashMap<>();
@@ -46,6 +47,7 @@ final class ColorOsMaterialHooks {
             throws ReflectiveOperationException {
         this.corners = corners; this.loader = loader; this.settings = settings; contourEnabled = contour; splitNetworkEnabled = splitNetwork; notificationEnabled = notification; this.log = log;
         this.notificationLightOpacity = notificationLightOpacity; this.notificationDarkOpacity = notificationDarkOpacity;
+        this.notificationRadius = notificationRadius;
         // Carousel clipping follows the card's corner setting, independently of contour lighting.
         mediaSwipeCorners = new MediaSwipeCornerHooks(loader, settings, notificationRadius);
         notificationOutline = loader.loadClass("com.android.systemui.statusbar.notification.row.ExpandableOutlineView");
@@ -599,6 +601,7 @@ final class ColorOsMaterialHooks {
         final boolean circularButton;
         final RuntimeShader round, notificationRound, nativeCurve;
         final Rect visibleBounds = new Rect(), canvasClip = new Rect(), outlineRect = new Rect();
+        final NotificationCornerPath notificationShape = new NotificationCornerPath();
         final RectF mappedClip = new RectF();
         final Matrix toAncestor = new Matrix(), fromAncestor = new Matrix();
         final Outline ancestorOutline = new Outline();
@@ -684,7 +687,12 @@ final class ColorOsMaterialHooks {
                         for (float corner : radii) if (corner != radii[0]) { uniform = false; break; }
                         radius = radii[0];
                     }
-                    if (uniform) shader = round;
+                    if (Double.isFinite(notificationRadius.applyAsDouble(view))) {
+                        float rt=uniform?radius:radii[0], rb=uniform?radius:radii[4];
+                        setNativeMask(notificationShape.update(0,0,bounds.width(),bounds.height(),rt,rb),
+                                bounds,2f*view.getResources().getDisplayMetrics().density);
+                        shader=nativeCurve;
+                    } else if (uniform) shader = round;
                     else {
 
                         shader = notificationRound;

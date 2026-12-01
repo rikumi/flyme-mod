@@ -74,6 +74,9 @@ final class ClockFontHooks {
     private final Map<TextView, Boolean> spacingViews = new WeakHashMap<>();
     private final Map<TextView, Boolean> controlCenterHeaderClocks = new WeakHashMap<>();
     private final Map<TextView, Boolean> originalHeaderFontPadding = new WeakHashMap<>();
+    private java.util.function.BooleanSupplier singleLineHeader = () -> false;
+    void setSingleLineHeader(java.util.function.BooleanSupplier enabled) { singleLineHeader = enabled; }
+
     private final CardIconOverflow headerClockOverflow = new CardIconOverflow();
     private final Map<TextView, Boolean> splitDigitViews = new WeakHashMap<>();
     private final ClockTypefaceLoader fontLoader = new ClockTypefaceLoader();
@@ -286,7 +289,9 @@ final class ClockFontHooks {
                 applyMonospace(view, false);
                 applyColonCenter(view);
             }
-            if (controlCenterHeaderClocks.containsKey(view)) {
+            if (controlCenterHeaderClocks.containsKey(view) && singleLineHeader.getAsBoolean()) {
+                if (view.getIncludeFontPadding()) view.setIncludeFontPadding(false);
+            } else if (controlCenterHeaderClocks.containsKey(view)) {
                 boolean padded = Boolean.TRUE.equals(customFontApplied.get(view))
                         || controlCenterMonospace.getAsBoolean();
                 if (padded) {
@@ -317,8 +322,9 @@ final class ClockFontHooks {
         }, int.class, int.class);
         installer.hook("com.flyme.systemui.statusbar.phone.MzTextClockAlignBottom", "onDraw", chain -> {
             TextView view = (TextView) chain.getThisObject();
+            boolean singleLine = singleLineHeader.getAsBoolean();
             if (!controlCenterHeaderClocks.containsKey(view)
-                    || (!Boolean.TRUE.equals(customFontApplied.get(view))
+                    || (!singleLine && !Boolean.TRUE.equals(customFontApplied.get(view))
                     && !controlCenterMonospace.getAsBoolean())) return chain.proceed();
             android.text.Layout layout = view.getLayout();
             if (layout == null || layout.getLineCount() == 0) return chain.proceed();
@@ -330,8 +336,11 @@ final class ClockFontHooks {
             Canvas canvas = (Canvas) chain.getArg(0);
             int saved = canvas.save();
             try {
-                canvas.translate((view.getWidth() - textWidth) / 2f - left,
-                        view.getHeight() - 3f - layout.getLineBaseline(0));
+                // Flyme's native clock draws its baseline at height - 3 and ignores
+                // TextView gravity. Center the same shaped layout used by date labels.
+                float top = singleLine ? (view.getHeight() - layout.getHeight()) / 2f
+                        : view.getHeight() - 3f - layout.getLineBaseline(0);
+                canvas.translate((view.getWidth() - textWidth) / 2f - left, top);
                 layout.draw(canvas);
             } finally { canvas.restoreToCount(saved); }
             return null;
@@ -602,6 +611,7 @@ final class ClockFontHooks {
                 Object button = field.get(owner);
                 if (button instanceof View view) applyGroupOffset(view, buttonOffset);
             }
+            if (singleLineHeader.getAsBoolean()) return;
             applyControlCenterDateOffset(header);
             TextView clock = (TextView) headerClock.get(owner);
             TextView amPm = (TextView) headerAmPm.get(owner);

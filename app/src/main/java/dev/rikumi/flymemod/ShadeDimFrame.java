@@ -7,9 +7,10 @@ final class ShadeDimFrame {
     private float fraction;
     private int color;
 
-    static float effectiveFraction(float requested, float contentProgress) {
-
-        return contentProgress <= 0f ? 0f : requested;
+    static float effectiveFraction(float blurFraction) {
+        // The native blur flow already contains the reveal/exit timing. Reusing
+        // content visibility as a gate makes the dim surface appear in one step.
+        return Float.isFinite(blurFraction) ? Math.max(0f, Math.min(1f, blurFraction)) : 0f;
     }
 
     static void removeImmediately(Object owner, Field surfaceField) throws ReflectiveOperationException {

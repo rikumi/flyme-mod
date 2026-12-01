@@ -78,16 +78,17 @@ public final class ModuleSettings {
     public static final int GESTURE_BAR_WIDTH_DEFAULT = 100;
     public static int gestureBarWidth(int value) { return Math.max(80, Math.min(120, value)); }
     public static final String NOTIFICATION_CONTOUR = "coloros_notification_contour";
+    public static final String SECONDARY_EXPANSION_FIX = "combined_secondary_expansion_fix";
     public static final String QS_TRANSLATION_ORIGIN = "control_center_translation_origin_fix";
     public static final String SEPARATE_SHADE_SWIPE = "separate_shade_bidirectional_swipe";
     public static final String ADD_PANEL_OPTIMIZE = "add_panel_optimize";
     public static final String ADD_PANEL_NAMES = "add_panel_names";
-    public static final String SECONDARY_EXPANSION_FIX = "combined_secondary_expansion_fix";
     public static final String COMBINED_EMPTY_SHADE_KEEP_OPEN = "combined_empty_shade_keep_open";
     public static final String COMBINED_FILTER_SETTINGS = "combined_filter_button_settings";
     public static final String COMBINED_NOTIFICATION_WIDTH = "combined_notification_width";
     public static final String HOME_ICON_MINIMUM_SIZE = "home_icon_minimum_size";
     public static final String RESTORE_COLLAPSED_CARD_HEIGHT = "restore_combined_collapsed_card_height";
+    public static final String COMBINED_COLLAPSED_TILE_ROW = "combined_collapsed_tile_row";
     public static final String[][] MEDIA_FOLDERS = {
             {"Alarms", "media_folder_block_alarms"},
             {"Audiobooks", "media_folder_block_audiobooks"},
@@ -109,6 +110,7 @@ public final class ModuleSettings {
     public static final String TICKER_DISPLAY_MODE = "ticker_display_mode";
     public static final String TICKER_LEFT_OF_CUTOUT = "ticker_left_of_cutout";
     public static final String TICKER_LYRIC_AVOID = "ticker_lyric_avoid_enabled";
+    public static final String HIDE_STATUS_BAR_LYRIC_ICON = "hide_status_bar_lyric_icon";
     public static final String STATUS_BAR_LYRIC_AVOID = "status_bar_lyric_avoid";
     public static final String STATUS_BAR_CHARGING_INFO = "status_bar_charging_info";
     public static final int STATUS_BAR_CHARGING_INFO_DEFAULT = 0;
@@ -120,6 +122,11 @@ public final class ModuleSettings {
     public static final String CONTROL_CENTER_CLOCK_MONOSPACE = "control_center_clock_monospace";
     public static final String STATUS_BAR_CLOCK_WEIGHT = "status_bar_clock_weight";
     public static final String CONTROL_CENTER_CLOCK_WEIGHT = "control_center_clock_weight";
+    public static final String CONTROL_CENTER_SINGLE_LINE = "control_center_date_time_single_line";
+    public static final String CONTROL_CENTER_SINGLE_LINE_SIZE = "control_center_date_time_single_line_size";
+    public static final int CONTROL_CENTER_SINGLE_LINE_SIZE_DEFAULT = 16;
+    public static final int CONTROL_CENTER_SINGLE_LINE_SIZE_MIN = 10;
+    public static final int CONTROL_CENTER_SINGLE_LINE_SIZE_MAX = 24;
     public static final String CONTROL_CENTER_CLOCK_DATE_UP = "control_center_clock_date_up";
     public static final String CONTROL_CENTER_CLOCK_DATE_UP_DISTANCE = "control_center_clock_date_up_distance";
     public static final int CONTROL_CENTER_CLOCK_DATE_UP_DISTANCE_DEFAULT = 8;
@@ -144,6 +151,12 @@ public final class ModuleSettings {
     public static final int LIGHT_OPACITY_DEFAULT = 12;
     public static final int LIGHT_OPACITY_MAX = 40;
     public static final String TILE_CORNERS = "control_center_tile_corners";
+    public static final String TILE_FOREGROUND_BRIGHTNESS_ENABLED = "tile_foreground_brightness_enabled";
+    public static final String TILE_FOREGROUND_BRIGHTNESS = "tile_foreground_brightness";
+    public static final int TILE_FOREGROUND_BRIGHTNESS_DEFAULT = 70;
+    public static int tileForegroundBrightness(int value) {
+        return Math.round(Math.max(50, Math.min(90, value)) / 5f) * 5;
+    }
     public static final String TILE_CORNER_PERCENT = "control_center_tile_corner_percent";
     public static final int TILE_CORNER_PERCENT_DEFAULT = 30;
     public static final int TILE_CORNER_PERCENT_MIN = 10;
@@ -164,6 +177,7 @@ public final class ModuleSettings {
     }
     public static final String WHITE_ACTIVE = "white_active_tiles";
     public static final String WHITE_ACTIVE_OPACITY = "white_active_opacity";
+    public static final int RADIANT_ACTIVE_OPACITY = 90;
     public static final String HEADS_UP_WIDTH = "wider_heads_up_notifications";
     public static final String NOTIFICATION_LIGHT = "notification_light_background";
     public static final String NOTIFICATION_LIGHT_MODE_ENABLED = "notification_light_background_light_enabled";
@@ -182,7 +196,6 @@ public final class ModuleSettings {
     public static final String ORIGINAL_NOTIFICATION_ICONS = "original_third_party_notification_icons";
     public static final String NATIVE_NOTIFICATION_EXPANSION = "native_notification_pull_expansion";
     public static final String MONOCHROME_NOTIFICATION_ACTIONS = "monochrome_notification_actions";
-    public static final String REMOVE_NOTIFICATION_ACTION_BACKGROUND = "remove_notification_action_background";
     public static final String DISABLE_GOOGLE_NOTIFICATION_SUGGESTIONS = "disable_google_notification_suggestions";
     public static final String MERGE_DUAL_SIGNAL = "merge_dual_sim_signal";
     public static final String SEPARATE_NETWORK_TYPE = "separate_network_type";
@@ -227,6 +240,11 @@ public final class ModuleSettings {
     public static final String NETWORK_SPLIT_STYLE = "network_split_style";
     public static final String SPLIT_NETWORK_CARD = "split_network_card";
     public static final String FOLD_IDLE_MEDIA = "fold_idle_media";
+    public static final String NETWORK_CARD_FOLD_MODE = "network_card_fold_mode";
+    public static int networkCardFoldMode(SharedPreferences preferences) {
+        return Math.max(0, Math.min(2, preferences.getInt(NETWORK_CARD_FOLD_MODE,
+                preferences.getBoolean(FOLD_IDLE_MEDIA, false) ? 1 : 0)));
+    }
     public static final String FIX_MEDIA_STARTUP = "fix_media_startup";
     public static final String FIX_MEDIA_SWIPE = "fix_media_swipe";
     public static final String NOTIFICATION_SWIPE_SEGMENTS = "notification_swipe_segments";
@@ -287,6 +305,10 @@ public final class ModuleSettings {
                     preferences.getInt("ticker_lyric_avoid", 0) == 1).remove("ticker_lyric_avoid").commit();
         }
         DesktopFeatureDefaults.initialize(preferences);
+        if (!preferences.contains(NETWORK_CARD_FOLD_MODE)) {
+            preferences.edit().putInt(NETWORK_CARD_FOLD_MODE,
+                    preferences.getBoolean(FOLD_IDLE_MEDIA, false) ? 1 : 0).commit();
+        }
         NotificationBackgroundOpacity.initialize(preferences);
         if (!preferences.contains(NOTIFICATION_LIGHT_MODE_ENABLED) || !preferences.contains(NOTIFICATION_DARK_MODE_ENABLED)) {
             boolean enabled = preferences.getBoolean(NOTIFICATION_LIGHT, false);

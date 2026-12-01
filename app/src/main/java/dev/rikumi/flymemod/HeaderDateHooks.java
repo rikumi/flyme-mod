@@ -12,7 +12,9 @@ import java.util.function.Consumer;
 final class HeaderDateHooks {
     private static final String HEADER = "com.flyme.systemui.statusbar.phone.StatusBarHeaderView";
     private final Consumer<Context> settings;
-    private final BooleanSupplier enabled;
+    private final BooleanSupplier enabled, singleLine;
+    private final java.util.function.IntSupplier singleLineSize;
+    private final HeaderSingleLineLayout singleLineLayout = new HeaderSingleLineLayout();
     private final java.util.Map<View, Snapshot> originals = new java.util.WeakHashMap<>();
     private final java.util.Set<View> headers = java.util.Collections.newSetFromMap(new java.util.WeakHashMap<>());
     private final ThreadLocal<Integer> depth = ThreadLocal.withInitial(() -> 0);
@@ -21,6 +23,7 @@ final class HeaderDateHooks {
                             int clockGravity, int dateGravity, int dateBottom) {}
 
     private void restore(View header) throws ReflectiveOperationException {
+        singleLineLayout.restore(header);
         Snapshot old = originals.remove(header);
         if (old == null) return;
         Class<?> type = header.getClass();
@@ -49,18 +52,26 @@ final class HeaderDateHooks {
     }
     private final java.util.function.BiConsumer<String, Throwable> log;
 
-    HeaderDateHooks(Consumer<Context> settings, BooleanSupplier enabled,
+    HeaderDateHooks(Consumer<Context> settings, BooleanSupplier enabled, BooleanSupplier singleLine,
+                    java.util.function.IntSupplier singleLineSize,
                     java.util.function.BiConsumer<String, Throwable> log) {
         this.log = log;
         this.settings = settings;
-        this.enabled = enabled;
+        this.enabled = enabled; this.singleLine = singleLine; this.singleLineSize = singleLineSize;
     }
 
     void install(SignalHooks.Installer installer) {
-        for (String method : new String[]{"onFinishInflate", "updateVisibilities", "updateResources", "updateDateLocation"}) {
+        for (String method : new String[]{"onFinishInflate", "updateVisibilities", "updateResources", "updateDateLocation", "updateConfigurationChange", "refreshFont"}) {
             installer.hook(HEADER, method, chain -> {
                 View header = (View) chain.getThisObject();
-                headers.add(header);
+                if (headers.add(header)) {
+                    java.lang.ref.WeakReference<View> reference = new java.lang.ref.WeakReference<>(header);
+                    header.getViewTreeObserver().addOnPreDrawListener(() -> {
+                        View current = reference.get();
+                        if (current != null && singleLine.getAsBoolean()) singleLineLayout.align(current);
+                        return true;
+                    });
+                }
                 int previous = depth.get();
                 if (previous == 0) restore(header);
                 depth.set(previous + 1);
@@ -75,6 +86,10 @@ final class HeaderDateHooks {
 
     private void apply(View header) throws ReflectiveOperationException {
         settings.accept(header.getContext());
+        if (singleLine.getAsBoolean()) {
+            singleLineLayout.apply(header, singleLineSize.getAsInt(), enabled.getAsBoolean());
+            return;
+        }
         if (!enabled.getAsBoolean()) return;
         Class<?> type = header.getClass();
         TextView lunar = (TextView) type.getField("mLunarView").get(header);

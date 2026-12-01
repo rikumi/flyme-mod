@@ -105,6 +105,15 @@ final class FoldIdleMediaHooks {
         startPolling();
     }
 
+    void restoreAll() throws ReflectiveOperationException {
+        for (Map.Entry<ViewGroup, Plan> entry : new ArrayList<>(plans.entrySet())) {
+            restore(entry.getKey());
+            if (entry.getValue()!=null) split.setHorizontal(entry.getValue().network,false);
+            entry.getKey().requestLayout();
+        }
+        plans.clear();
+    }
+
     private void rememberController(Object controller) throws ReflectiveOperationException {
         View view = (View) controllerView.invoke(controller);
         if (view == null) return;
