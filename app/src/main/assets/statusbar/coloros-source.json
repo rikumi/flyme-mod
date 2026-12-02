@@ -1,0 +1,131 @@
+{
+  "package": "com.android.systemui",
+  "versionName": "16.99.12",
+  "versionCode": 169912,
+  "apkSha256": "974a4e5efb9b8e1d4f0e607e66fc7ac7d7119d6d6fd9fe893a8f5a7b324a8996",
+  "extraction": "apktool 3.0.3; vector XML paths, groups and alpha preserved",
+  "resources": [
+    {
+      "source": "res/drawable/stat_signal_wifi_signal_0.xml",
+      "destination": "res/drawable/status_bar_coloros_wifi_0.xml",
+      "sha256": "87a8bcae3f555f3303f665de8e5f09c9e3d21505ba07bb4efa17dfefa95f8cfc"
+    },
+    {
+      "source": "res/drawable/stat_signal_signal_lte_single_0.xml",
+      "destination": "res/drawable/status_bar_coloros_mobile_0.xml",
+      "sha256": "4a2a444bcd6ebe50623fe64304b179b0eae96a52134c7e56cf409e73ad5f1126"
+    },
+    {
+      "source": "res/drawable/stat_signal_wifi_signal_1.xml",
+      "destination": "res/drawable/status_bar_coloros_wifi_1.xml",
+      "sha256": "93159653e1671f180ba6cf2d217272354b08ac95b952597ff937aea8b6ef8f3e"
+    },
+    {
+      "source": "res/drawable/stat_signal_signal_lte_single_1.xml",
+      "destination": "res/drawable/status_bar_coloros_mobile_1.xml",
+      "sha256": "7fde7ea64829433c1fb73d11519326f11117963c16b4b49c289dede5fd1f81b8"
+    },
+    {
+      "source": "res/drawable/stat_signal_wifi_signal_2.xml",
+      "destination": "res/drawable/status_bar_coloros_wifi_2.xml",
+      "sha256": "7410326ad8611c7788f79abbaf7078dc176541147a75e4571d44d0309be38425"
+    },
+    {
+      "source": "res/drawable/stat_signal_signal_lte_single_2.xml",
+      "destination": "res/drawable/status_bar_coloros_mobile_2.xml",
+      "sha256": "e5637af716cdb88fca2d926deb2642b78978d1b51da054a7b728c1acd0a9d798"
+    },
+    {
+      "source": "res/drawable/stat_signal_wifi_signal_3.xml",
+      "destination": "res/drawable/status_bar_coloros_wifi_3.xml",
+      "sha256": "5ff0f7307d7342946b2671ca2751cf395565fea18825ee3cfa8e57a0458f570e"
+    },
+    {
+      "source": "res/drawable/stat_signal_signal_lte_single_3.xml",
+      "destination": "res/drawable/status_bar_coloros_mobile_3.xml",
+      "sha256": "30212ab6d7406b57e7522477c75c1165cf1c2a142044ac27752afcb016241998"
+    },
+    {
+      "source": "res/drawable/stat_signal_wifi_signal_4.xml",
+      "destination": "res/drawable/status_bar_coloros_wifi_4.xml",
+      "sha256": "9d0c8a5aeb4525e275a2bcc6cc2301889251c2fa45c8520c185c615f70bbeb2b"
+    },
+    {
+      "source": "res/drawable/stat_signal_signal_lte_single_4.xml",
+      "destination": "res/drawable/status_bar_coloros_mobile_4.xml",
+      "sha256": "ed23fb0c0aafac652cf4fa9ef9958226878e1ea6e2dfa27dac86ea12bfc97f0e"
+    },
+    {
+      "source": "res/drawable/stat_signal_signal_null_lte.xml",
+      "destination": "res/drawable/status_bar_coloros_mobile_unavailable.xml",
+      "sha256": "4afc1dc84b7189e1faf140e6ce73986b64922e4ea2f40bf7854aae0f896ae0cc"
+    },
+    {
+      "source": "res/drawable/ic_no_internet_wifi_signal_0.xml",
+      "destination": "res/drawable/status_bar_coloros_wifi_unavailable_0.xml",
+      "sha256": "64f45c8784a13b68c677613fada3a24d02e4e60b66ebeeab7d30f672abaa723a"
+    },
+    {
+      "source": "res/drawable/ic_no_internet_wifi_signal_1.xml",
+      "destination": "res/drawable/status_bar_coloros_wifi_unavailable_1.xml",
+      "sha256": "c82a4909b49769658f09eec8e7dff8c9a08e3afae090820d1e39e616a642d8e9"
+    },
+    {
+      "source": "res/drawable/ic_no_internet_wifi_signal_2.xml",
+      "destination": "res/drawable/status_bar_coloros_wifi_unavailable_2.xml",
+      "sha256": "2fbbf849e77a0c5cc22c5fc27f2cd1827dd07d971fc6436cc4f185fb959f4269"
+    },
+    {
+      "source": "res/drawable/ic_no_internet_wifi_signal_3.xml",
+      "destination": "res/drawable/status_bar_coloros_wifi_unavailable_3.xml",
+      "sha256": "bcaa7704547b639efc4c87923d6007b06a912c73bdffe4cbaf0ae8ea04a8498a"
+    },
+    {
+      "source": "res/drawable/ic_no_internet_wifi_signal_4.xml",
+      "destination": "res/drawable/status_bar_coloros_wifi_unavailable_4.xml",
+      "sha256": "7730b04d45e5b5de160ebf6f55d5f312c16b2bb9fe489caf3fc9e6330e0a112a"
+    },
+    {
+      "source": "res/drawable/stat_battery_horizontal_frame.xml",
+      "destination": "res/drawable/status_bar_coloros_battery_frame.xml",
+      "sha256": "95013a55cb2b3acf77f95c750aa0c9bdc8414ccbb5d893a7b3505cfe8c301fe7"
+    },
+    {
+      "source": "res/drawable/stat_battery_horizontal_bg.xml",
+      "destination": "res/drawable/status_bar_coloros_battery_fill.xml",
+      "sha256": "d6d8244c19195c1f6e8b8ff886a67b5306c82f4026641b7de75190e4e3780e76"
+    },
+    {
+      "source": "res/drawable/stat_battery_vertical_frame.xml",
+      "destination": "res/drawable/status_bar_coloros_vertical_battery_frame.xml",
+      "sha256": "e98f8892de8750d0c62ada9b5619fad33d195e435bdea5a1a6bb63e2de55b149"
+    },
+    {
+      "source": "res/drawable/stat_battery_vertical_bg.xml",
+      "destination": "res/drawable/status_bar_coloros_vertical_battery_fill.xml",
+      "sha256": "605beeee158a9528e985e7d1102d1f43ef985983cb4488f4bd651b89ab5833de"
+    },
+    {
+      "source": "res/drawable/icon_battery_charging.xml",
+      "destination": "res/drawable/status_bar_coloros_battery_charging.xml",
+      "sha256": "184957bb3ebf90b8e2f7a069f532fe6a83d0f580edf630d27f3ceac775fafe76"
+    }
+  ],
+  "colors": [
+    {
+      "source": "res/values/colors.xml#separate_battery_charging",
+      "destination": "res/values/status_bar_coloros_colors.xml#status_bar_coloros_battery_charging_color",
+      "value": "#00bd13"
+    },
+    {
+      "source": "res/values/colors.xml#battery_progress_bar_color_save_mode",
+      "destination": "res/values/status_bar_coloros_colors.xml#status_bar_coloros_battery_power_save_color",
+      "value": "#ffb200"
+    },
+    {
+      "source": "res/values/colors.xml#battery_progress_bar_color_low_mode",
+      "destination": "res/values/status_bar_coloros_colors.xml#status_bar_coloros_battery_low_color",
+      "value": "#eb3b2f"
+    }
+  ]
+}

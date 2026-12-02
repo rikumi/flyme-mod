@@ -103,6 +103,10 @@ public final class SettingsProvider extends ContentProvider {
                 ModuleSettings.ORIGINAL_NOTIFICATION_ICONS, ModuleSettings.MONOCHROME_NOTIFICATION_ACTIONS,
                 ModuleSettings.MERGE_DUAL_SIGNAL, ModuleSettings.SEPARATE_NETWORK_TYPE, ModuleSettings.HIDE_DISABLED_APPS, ModuleSettings.HIDE_LUNAR, ModuleSettings.BLOCK_STORE_SPLASH, ModuleSettings.BLOCK_WEATHER_RECOMMENDATIONS, ModuleSettings.SLIDER_ACTIVE_CORNERS, ModuleSettings.STORE_HIDE_FEATURED, ModuleSettings.STORE_HIDE_GAMES, ModuleSettings.STORE_HIDE_POPULAR, ModuleSettings.STORE_HIDE_COMMUNITY, ModuleSettings.STORE_HIDE_DAILY, ModuleSettings.BLOCK_WEATHER_ADS, ModuleSettings.WEATHER_DARK_BACKGROUND, ModuleSettings.STORE_HIDE_SEARCH_HOT, ModuleSettings.STORE_EMPTY_APPLICATION_PAGE, ModuleSettings.INSTALLER_SKIP_WARNINGS, ModuleSettings.STORE_DETAIL_HIDE_SAME_MODEL, ModuleSettings.STORE_DETAIL_HIDE_TOPICS, ModuleSettings.STORE_HIDE_SEARCH_RECOMMENDATIONS, ModuleSettings.STORE_DETAIL_HIDE_REVIEWS, ModuleSettings.COMBINED_PULL_ANIMATION, ModuleSettings.LIMIT_AOD_MOVEMENT, ModuleSettings.COMBINED_COLLAPSE_FIX, ModuleSettings.VOLUME_FIRST_FOUR, ModuleSettings.RESTORE_COLLAPSED_CARD_HEIGHT, ModuleSettings.QS_TRANSLATION_ORIGIN, ModuleSettings.COMBINED_EMPTY_SHADE_KEEP_OPEN, ModuleSettings.COMBINED_FILTER_SETTINGS, ModuleSettings.HOME_ICON_MINIMUM_SIZE}));
         columns.add(ModuleSettings.ADD_PANEL_OPTIMIZE);
+        columns.add(ModuleSettings.WIFI_ACTIVITY);
+        columns.add(ModuleSettings.WIFI_VERSION);
+        columns.add(ModuleSettings.STATUS_BAR_ICON_STYLE);
+        columns.add(ModuleSettings.NETWORK_ICON_ORDER);
         columns.add(ModuleSettings.COMBINED_COLLAPSED_TILE_ROW);
         columns.add(ModuleSettings.SECONDARY_EXPANSION_FIX);
         columns.add(ModuleSettings.ADD_PANEL_NAMES);
@@ -167,6 +171,7 @@ public final class SettingsProvider extends ContentProvider {
         columns.add(ModuleSettings.TILE_CORNER_PERCENT);
         columns.add(ModuleSettings.TILE_BACKGROUND_COLOR);
         columns.add(ModuleSettings.TILE_BACKGROUND_SATURATION);
+        columns.add(ModuleSettings.CONTROL_CENTER_BUTTON_BACKGROUND);
         columns.add(ModuleSettings.CONTROL_CENTER_BUTTONS_UP);
         columns.add(ModuleSettings.CONTROL_CENTER_BUTTONS_UP_DISTANCE);
         columns.add(ModuleSettings.NATIVE_NOTIFICATION_EXPANSION);
@@ -280,6 +285,10 @@ public final class SettingsProvider extends ContentProvider {
                 prefs.getBoolean(ModuleSettings.COMBINED_FILTER_SETTINGS, false) ? 1 : 0,
                 prefs.getBoolean(ModuleSettings.HOME_ICON_MINIMUM_SIZE, false) ? 1 : 0}));
         values.add(prefs.getBoolean(ModuleSettings.ADD_PANEL_OPTIMIZE, false) ? 1 : 0);
+        values.add(prefs.getBoolean(ModuleSettings.WIFI_ACTIVITY, false) ? 1 : 0);
+        values.add(prefs.getBoolean(ModuleSettings.WIFI_VERSION, false) ? 1 : 0);
+        values.add(StatusBarIconStyle.clamp(prefs.getInt(ModuleSettings.STATUS_BAR_ICON_STYLE, 0)));
+        values.add(prefs.getBoolean(ModuleSettings.MOBILE_SIGNAL_LEFT, false) ? 2 : 0);
         values.add(prefs.getBoolean(ModuleSettings.COMBINED_COLLAPSED_TILE_ROW, false) ? 1 : 0);
         values.add(prefs.getBoolean(ModuleSettings.SECONDARY_EXPANSION_FIX, false) ? 1 : 0);
         values.add(prefs.getBoolean(ModuleSettings.ADD_PANEL_NAMES, false) ? 1 : 0);
@@ -357,6 +366,7 @@ public final class SettingsProvider extends ContentProvider {
         values.add(Math.max(ModuleSettings.TILE_BACKGROUND_SATURATION_MIN,
                 Math.min(ModuleSettings.TILE_BACKGROUND_SATURATION_MAX,
                         prefs.getInt(ModuleSettings.TILE_BACKGROUND_SATURATION, ModuleSettings.TILE_BACKGROUND_SATURATION_DEFAULT))));
+        values.add(prefs.getBoolean(ModuleSettings.CONTROL_CENTER_BUTTON_BACKGROUND, false) ? 1 : 0);
         values.add(prefs.getBoolean(ModuleSettings.CONTROL_CENTER_BUTTONS_UP, false) ? 1 : 0);
         values.add(Math.max(0, Math.min(40, prefs.getInt(ModuleSettings.CONTROL_CENTER_BUTTONS_UP_DISTANCE, 8))));
         values.add(prefs.getBoolean(ModuleSettings.NATIVE_NOTIFICATION_EXPANSION, false) ? 1 : 0);

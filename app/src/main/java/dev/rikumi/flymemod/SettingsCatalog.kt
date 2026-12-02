@@ -115,7 +115,7 @@ internal val SETTINGS_GROUPS: Map<String, List<SettingsGroup>> = mapOf(
                     unit = "dp",
                 ),
             ),
-            SwitchItem(ModuleSettings.CONTROL_CENTER_SINGLE_LINE, "控制中心日期时间单行",
+            SwitchItem(ModuleSettings.CONTROL_CENTER_SINGLE_LINE, "控制中心时钟日期单行",
                 slider = SliderSpec(
                     ModuleSettings.CONTROL_CENTER_SINGLE_LINE_SIZE, ModuleSettings.CONTROL_CENTER_SINGLE_LINE_SIZE_DEFAULT,
                     ModuleSettings.CONTROL_CENTER_SINGLE_LINE_SIZE_MIN, ModuleSettings.CONTROL_CENTER_SINGLE_LINE_SIZE_MAX,
@@ -138,6 +138,7 @@ internal val SETTINGS_GROUPS: Map<String, List<SettingsGroup>> = mapOf(
             SwitchItem(ModuleSettings.WIFI_LABEL, "无线网络替换为 Wi-Fi"),
             SwitchItem(ModuleSettings.ANIMATED_MUTE_SLASH, "动画式斜划线静音图标"),
             SwitchItem(ModuleSettings.OPTIMIZE_2X1_TEXT, "2×1 卡片文字布局优化"),
+            SwitchItem(ModuleSettings.CONTROL_CENTER_BUTTON_BACKGROUND, "右上角设置按钮增加背景"),
             SwitchItem(ModuleSettings.CONTROL_CENTER_BUTTONS_UP, "控制中心设置按钮上移",
                 slider = SliderSpec(
                     ModuleSettings.CONTROL_CENTER_BUTTONS_UP_DISTANCE, 8, 0, 40,
@@ -223,6 +224,10 @@ internal val SETTINGS_GROUPS: Map<String, List<SettingsGroup>> = mapOf(
             SwitchItem(ModuleSettings.DISABLE_GOOGLE_NOTIFICATION_SUGGESTIONS, "禁用 Google 通知建议操作"),
         )),
         SettingsGroup("状态栏图标", listOf(
+            SelectItem(ModuleSettings.STATUS_BAR_ICON_STYLE, "状态栏图标风格", listOf("主题默认", "ColorOS", "ColorOS 垂直电池", "HyperOS"), values = listOf(0, 1, 2, 4)),
+            SwitchItem(ModuleSettings.WIFI_ACTIVITY, "Wi-Fi 左侧显示上下行箭头"),
+            SwitchItem(ModuleSettings.WIFI_VERSION, "Wi-Fi 右侧显示版本号"),
+            SwitchItem(ModuleSettings.MOBILE_SIGNAL_LEFT, "数据信号图标移到 Wi-Fi 左侧"),
             SwitchItem(ModuleSettings.ORIGINAL_NOTIFICATION_ICONS, "恢复原生第三方通知图标"),
             SwitchItem(ModuleSettings.MERGE_DUAL_SIGNAL, "合并双卡信号"),
             SwitchItem(ModuleSettings.SEPARATE_NETWORK_TYPE, "独立显示网络制式"),

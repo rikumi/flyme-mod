@@ -10,6 +10,7 @@ import android.graphics.drawable.Drawable;
 import android.net.ConnectivityManager;
 import android.net.Network;
 import android.net.NetworkCapabilities;
+import android.net.NetworkRequest;
 import android.os.Handler;
 import android.os.Looper;
 import android.telephony.SubscriptionManager;
@@ -44,21 +45,30 @@ final class SignalHooks {
     private final Consumer<Context> settings;
     private final Consumer<TextView> statusBarFont;
     private final BooleanSupplier merge, network;
+    private final java.util.function.IntSupplier iconStyle;
+    private final MobileIconLayout mobileLayout = new MobileIconLayout();
+    private final ClockTypefaceLoader typeTypefaceLoader = new ClockTypefaceLoader();
     private final BiConsumer<String, Throwable> log;
     private final Map<View, Mobile> mobiles = new WeakHashMap<>();
     private boolean receiverRegistered;
     private TelephonyCallback dataCallback;
     private ConnectivityManager.NetworkCallback networkCallback;
+    private ConnectivityManager.NetworkCallback wifiCallback;
+    private final java.util.Set<Network> wifiNetworks = new java.util.HashSet<>();
+    private boolean wifiConnected;
     private boolean wifiDefault;
+    private boolean writingTypeVisibility;
 
     SignalHooks(ClassLoader loader, Installer installer, Consumer<Context> settings, Consumer<TextView> statusBarFont,
-                BooleanSupplier merge, BooleanSupplier network, BiConsumer<String, Throwable> log) {
+                BooleanSupplier merge, BooleanSupplier network, java.util.function.IntSupplier iconStyle,
+                BiConsumer<String, Throwable> log) {
         this.loader = loader;
         this.installer = installer;
         this.settings = settings;
         this.statusBarFont = statusBarFont;
         this.merge = merge;
         this.network = network;
+        this.iconStyle = iconStyle;
         this.log = log;
     }
 
@@ -68,7 +78,7 @@ final class SignalHooks {
         installer.hook("com.flyme.systemui.statusbar.net.mobile.ui.binder.FlymeMobileIconBinder", "bind", chain -> {
             ViewGroup root = (ViewGroup) chain.getArg(0);
             settings.accept(root.getContext());
-            if (merge.getAsBoolean() || network.getAsBoolean()) initialize(root);
+            if (merge.getAsBoolean() || network.getAsBoolean() || iconStyle.getAsInt() != 0) initialize(root);
             Object result = chain.proceed();
             root.requestLayout();
             return result;
@@ -94,11 +104,31 @@ final class SignalHooks {
             for (Mobile mobile : new ArrayList<>(mobiles.values())) {
                 if (mobile.type == image) {
                     mobile.rat = ratName(image.getContext(), (Integer) chain.getArg(0));
+                    mobile.nativeType = image.getDrawable();
                     requestUpdate(mobile);
                     break;
                 }
             }
             return result;
+        }, int.class);
+        installer.hook("android.widget.ImageView", "setImageDrawable", chain -> {
+            Object result = chain.proceed();
+            Drawable drawable = (Drawable) chain.getArg(0);
+            if (!(drawable instanceof NetworkTypeDrawable)) for (Mobile mobile : new ArrayList<>(mobiles.values())) {
+                if (mobile.type == chain.getThisObject()) {
+                    mobile.nativeType = drawable; requestUpdate(mobile); break;
+                }
+            }
+            return result;
+        }, Drawable.class);
+        installer.hook("android.view.View", "setVisibility", chain -> {
+            if (!writingTypeVisibility) for (Mobile mobile : new ArrayList<>(mobiles.values())) {
+                if (mobile.type == chain.getThisObject()) {
+                    mobile.nativeTypeVisibility = (Integer) chain.getArg(0);
+                    return chain.proceed(new Object[]{typeVisibility(mobile)});
+                }
+            }
+            return chain.proceed();
         }, int.class);
         installer.hook("android.widget.ImageView", "invalidateDrawable", chain -> {
             Object result = chain.proceed();
@@ -106,6 +136,13 @@ final class SignalHooks {
             for (Mobile mobile : new ArrayList<>(mobiles.values())) {
                 if (mobile.signal == image || mobile.type == image) {
                     if (mobile.primary != null) mobile.primary.signal.invalidate();
+                    if (mobile.signal == image) {
+                        boolean unavailable = StatusBarSignalDrawable.unavailable(mobile.signal.getDrawable());
+                        if (mobile.unavailable != unavailable) {
+                            mobile.unavailable = unavailable;
+                            requestUpdate(mobile);
+                        }
+                    }
                     updateTint(mobile);
                     break;
                 }
@@ -122,6 +159,12 @@ final class SignalHooks {
                 }
             }
             if (combined == null) return chain.proceed();
+            // A live drawable can change after measurement. Never paint an empty
+            // SIM on either row while waiting for the next layout to split them.
+            if (!canMerge(combined.signal, combined.mergedSecond.signal)) {
+                requestUpdate(combined);
+                return chain.proceed();
+            }
             Canvas canvas = (Canvas) chain.getArg(0);
             int save = canvas.save();
             Object result;
@@ -139,7 +182,11 @@ final class SignalHooks {
     }
 
     private void initialize(ViewGroup root) throws ReflectiveOperationException {
-        if (mobiles.containsKey(root)) return;
+        if (mobiles.containsKey(root)) {
+            ensureNetworkLabel(mobiles.get(root));
+            if (network.getAsBoolean() || iconStyle.getAsInt() != 0) observeDefaultNetwork(root.getContext());
+            return;
+        }
         ImageView signal = root.findViewById(id(root, "mobile_signal"));
         ImageView type = root.findViewById(id(root, "mobile_type"));
         LinearLayout group = root.findViewById(id(root, "mobile_group"));
@@ -147,18 +194,12 @@ final class SignalHooks {
         ImageView inout = root.findViewById(id(root, "mobile_inout"));
         Mobile mobile = new Mobile(root, signal, type, inout, group);
         mobiles.put(root, mobile);
-        if (network.getAsBoolean()) {
-            mobile.label = new TextView(root.getContext());
-            mobile.label.setGravity(Gravity.CENTER_VERTICAL);
-            int sizeId = root.getResources().getIdentifier("status_bar_clock_size", "dimen", "com.android.systemui");
-            mobile.label.setTextSize(TypedValue.COMPLEX_UNIT_PX, 0.9f * (sizeId != 0
-                    ? root.getResources().getDimension(sizeId) : 13 * root.getResources().getDisplayMetrics().density));
-            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT);
-            params.setMarginEnd(Math.round(2 * root.getResources().getDisplayMetrics().density));
-            statusBarFont.accept(mobile.label);
-            group.addView(mobile.label, 0, params);
-            type.setVisibility(View.GONE);
-        }
+        try {
+            java.lang.reflect.Field resource = ImageView.class.getDeclaredField("mResource");
+            resource.setAccessible(true);
+            mobile.rat = ratName(root.getContext(), resource.getInt(type));
+        } catch (ReflectiveOperationException ignored) { }
+        ensureNetworkLabel(mobile);
         if (!receiverRegistered) {
             IntentFilter filter = new IntentFilter("android.intent.action.ACTION_DEFAULT_DATA_SUBSCRIPTION_CHANGED");
             filter.addAction("android.telephony.action.SUBSCRIPTION_CARRIER_IDENTITY_CHANGED");
@@ -168,7 +209,6 @@ final class SignalHooks {
                 }
             }, filter, Context.RECEIVER_NOT_EXPORTED);
             receiverRegistered = true;
-            if (network.getAsBoolean()) observeDefaultNetwork(root.getContext());
             TelephonyManager telephony = root.getContext().getSystemService(TelephonyManager.class);
             if (network.getAsBoolean() && telephony != null) {
                 dataCallback = new DataSubscriptionCallback(() -> {
@@ -181,6 +221,22 @@ final class SignalHooks {
                 }
             }
         }
+        if (network.getAsBoolean() || iconStyle.getAsInt() != 0) observeDefaultNetwork(root.getContext());
+    }
+
+    private void ensureNetworkLabel(Mobile mobile) {
+        if (network.getAsBoolean() && mobile.label == null) {
+            mobile.label = new TextView(mobile.root.getContext());
+            mobile.label.setGravity(Gravity.CENTER_VERTICAL);
+            int sizeId = mobile.root.getResources().getIdentifier("status_bar_clock_size", "dimen", "com.android.systemui");
+            mobile.label.setTextSize(TypedValue.COMPLEX_UNIT_PX, 0.9f * (sizeId != 0
+                    ? mobile.root.getResources().getDimension(sizeId) : 13 * mobile.root.getResources().getDisplayMetrics().density));
+            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT);
+            params.setMarginEnd(Math.round(2 * mobile.root.getResources().getDisplayMetrics().density));
+            statusBarFont.accept(mobile.label);
+            mobile.group.addView(mobile.label, 0, params);
+            setTypeVisibility(mobile, View.GONE);
+        }
     }
 
     private void prepare(ViewGroup container) throws ReflectiveOperationException {
@@ -190,11 +246,22 @@ final class SignalHooks {
             View child = container.getChildAt(i);
             if (!child.getClass().getName().equals(MOBILE)) continue;
             settings.accept(child.getContext());
-            if (!merge.getAsBoolean() && !network.getAsBoolean()) continue;
+            if (!merge.getAsBoolean() && !network.getAsBoolean() && iconStyle.getAsInt() == 0) {
+                Mobile old = mobiles.get(child);
+                if (old != null) {
+                    applyTypeText(old);
+                    if (old.label != null) old.label.setVisibility(View.GONE);
+                    setTypeVisibility(old, old.nativeTypeVisibility);
+                    mobileLayout.apply(old.signal, false, false);
+                    restoreActivity(old);
+                }
+                continue;
+            }
             initialize((ViewGroup) child);
             Mobile mobile = mobiles.get(child);
             if (mobile == null) continue;
             members.add(mobile);
+            mobile.unavailable = StatusBarSignalDrawable.unavailable(mobile.signal.getDrawable());
             mobile.secondary = false;
             mobile.primary = null;
             mobile.mergedSecond = null;
@@ -203,7 +270,8 @@ final class SignalHooks {
                     && !(Boolean) child.getClass().getMethod("isIconBlocked").invoke(child)) visible.add(mobile);
         }
         Mobile primary = null;
-        if (merge.getAsBoolean() && visible.size() == 2) {
+        if (merge.getAsBoolean() && visible.size() == 2
+                && canMerge(visible.get(0).signal, visible.get(1).signal)) {
             primary = visible.get(0);
             Mobile secondary = visible.get(1);
             secondary.secondary = true;
@@ -217,13 +285,14 @@ final class SignalHooks {
         }
         for (Mobile mobile : members) {
             mobile.group.setAlpha(mobile.secondary ? 0f : 1f);
+            if (iconStyle.getAsInt() == 0) mobileLayout.apply(mobile.signal, false, network.getAsBoolean());
             if (mobile.inout != null && mobile.inout.getLayoutParams() instanceof FrameLayout.LayoutParams params) {
-                int margin = mobile == primary
+                int margin = network.getAsBoolean() ? 0 : mobile == primary
                         ? Math.round(3f * mobile.root.getResources().getDisplayMetrics().density)
                         : mobile.inoutMarginStart;
                 int topMargin = mobile.inoutMarginTop + (mobile == primary
                         ? Math.round(0.5f * mobile.root.getResources().getDisplayMetrics().density) : 0);
-                int gravity = mobile == primary ? Gravity.LEFT | Gravity.TOP : mobile.inoutGravity;
+                int gravity = network.getAsBoolean() || mobile == primary ? Gravity.LEFT | Gravity.TOP : mobile.inoutGravity;
                 if (params.getMarginStart() != margin || params.topMargin != topMargin || params.gravity != gravity) {
                     params.setMarginStart(margin);
                     params.topMargin = topMargin;
@@ -231,33 +300,102 @@ final class SignalHooks {
                     mobile.inout.setLayoutParams(params);
                 }
             }
+            applyTypeText(mobile);
+            setTypeVisibility(mobile, typeVisibility(mobile));
+            if (iconStyle.getAsInt() != 0) mobileLayout.apply(mobile.signal, true, network.getAsBoolean());
             if (mobile.label == null) continue;
+            if (!network.getAsBoolean()) { mobile.label.setVisibility(View.GONE); continue; }
             Mobile source = primary == mobile ? data : (!mobile.secondary && mobile == data ? mobile : null);
             String label = source == null || wifiDefault ? "" : source.rat;
             if (!android.text.TextUtils.equals(mobile.label.getText(), label)) mobile.label.setText(label);
             mobile.label.setVisibility(label.isEmpty() ? View.GONE : View.VISIBLE);
-            mobile.type.setVisibility(View.GONE);
+            setTypeVisibility(mobile, View.GONE);
             updateTint(mobile);
         }
     }
 
+    private static void restoreActivity(Mobile mobile) {
+        if (mobile.inout != null && mobile.inout.getLayoutParams() instanceof FrameLayout.LayoutParams lp) {
+            lp.setMarginStart(mobile.inoutMarginStart); lp.topMargin = mobile.inoutMarginTop; lp.gravity = mobile.inoutGravity;
+            mobile.inout.setLayoutParams(lp);
+        }
+    }
+
+    private void setTypeVisibility(Mobile mobile, int visibility) {
+        if (mobile.type.getVisibility() == visibility) return;
+        boolean previous = writingTypeVisibility; writingTypeVisibility = true;
+        try { mobile.type.setVisibility(visibility); }
+        finally { writingTypeVisibility = previous; }
+    }
+
+    private int typeVisibility(Mobile mobile) {
+        return network.getAsBoolean() || iconStyle.getAsInt() != 0 && wifiConnected
+                ? View.GONE : mobile.nativeTypeVisibility;
+    }
+
+    private void applyTypeText(Mobile mobile) {
+        if (iconStyle.getAsInt() == 0 || network.getAsBoolean()) {
+            if (mobile.type.getDrawable() instanceof NetworkTypeDrawable) mobile.type.setImageDrawable(mobile.nativeType);
+            return;
+        }
+        if (mobile.nativeType == null) return;
+        if (mobile.typeFont == null) {
+            try {
+                mobile.typeFont = typeTypefaceLoader.resolve(mobile.root.getContext(), 3, 400, null);
+            } catch (Exception e) {
+                log.accept("Cannot load Rubik for network type", e);
+                return;
+            }
+        }
+        if (mobile.typeText == null) mobile.typeText = new NetworkTypeDrawable();
+        Drawable signal = mobile.signal.getDrawable();
+        int width = signal == null ? 0 : signal.getIntrinsicWidth();
+        boolean changed = mobile.typeText.update(mobile.rat, mobile.typeFont,
+                5f * mobile.root.getResources().getDisplayMetrics().scaledDensity, width);
+        if (mobile.type.getDrawable() != mobile.typeText) mobile.type.setImageDrawable(mobile.typeText);
+        else if (changed) mobile.type.requestLayout();
+    }
+
     private void observeDefaultNetwork(Context context) {
+        if (networkCallback != null && wifiCallback != null) return;
         ConnectivityManager connectivity = context.getSystemService(ConnectivityManager.class);
         if (connectivity == null) return;
         try {
             NetworkCapabilities capabilities = connectivity.getNetworkCapabilities(connectivity.getActiveNetwork());
             wifiDefault = capabilities != null && capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI);
-            networkCallback = new ConnectivityManager.NetworkCallback() {
-                @Override public void onCapabilitiesChanged(Network current, NetworkCapabilities capabilities) {
-                    setWifiDefault(capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI));
-                }
+            if (networkCallback == null) {
+                networkCallback = new ConnectivityManager.NetworkCallback() {
+                    @Override public void onCapabilitiesChanged(Network current, NetworkCapabilities capabilities) {
+                        setWifiDefault(capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI));
+                    }
 
-                @Override public void onLost(Network current) { setWifiDefault(false); }
-            };
-            connectivity.registerDefaultNetworkCallback(networkCallback, new Handler(Looper.getMainLooper()));
+                    @Override public void onLost(Network current) { setWifiDefault(false); }
+                };
+                connectivity.registerDefaultNetworkCallback(networkCallback, new Handler(Looper.getMainLooper()));
+            }
+            if (wifiCallback == null) {
+                for (Network current : connectivity.getAllNetworks()) {
+                    NetworkCapabilities caps = connectivity.getNetworkCapabilities(current);
+                    if (caps != null && caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) wifiNetworks.add(current);
+                }
+                updateWifiConnected();
+                wifiCallback = new ConnectivityManager.NetworkCallback() {
+                    @Override public void onAvailable(Network current) { wifiNetworks.add(current); updateWifiConnected(); }
+                    @Override public void onLost(Network current) { wifiNetworks.remove(current); updateWifiConnected(); }
+                };
+                connectivity.registerNetworkCallback(new NetworkRequest.Builder().addTransportType(NetworkCapabilities.TRANSPORT_WIFI).build(),
+                        wifiCallback, new Handler(Looper.getMainLooper()));
+            }
         } catch (RuntimeException e) {
             log.accept("Cannot observe default network for RAT visibility", e);
         }
+    }
+
+    private void updateWifiConnected() {
+        boolean connected = !wifiNetworks.isEmpty();
+        if (wifiConnected == connected) return;
+        wifiConnected = connected;
+        for (Mobile mobile : new ArrayList<>(mobiles.values())) requestUpdate(mobile);
     }
 
     private void setWifiDefault(boolean wifi) {
@@ -312,8 +450,12 @@ final class SignalHooks {
         final LinearLayout group;
         final int inoutMarginStart, inoutMarginTop, inoutGravity;
         TextView label;
+        android.graphics.Typeface typeFont;
+        NetworkTypeDrawable typeText;
+        Drawable nativeType;
+        int nativeTypeVisibility;
         Mobile primary, mergedSecond;
-        boolean secondary;
+        boolean secondary, unavailable;
         String rat = "";
 
         Mobile(ViewGroup root, ImageView signal, ImageView type, ImageView inout, LinearLayout group) {
@@ -322,6 +464,7 @@ final class SignalHooks {
             this.type = type;
             this.inout = inout;
             this.group = group;
+            nativeType = type.getDrawable(); nativeTypeVisibility = type.getVisibility();
             FrameLayout.LayoutParams params = inout != null && inout.getLayoutParams() instanceof FrameLayout.LayoutParams
                     ? (FrameLayout.LayoutParams) inout.getLayoutParams() : null;
             inoutMarginStart = params == null ? 0 : params.getMarginStart();
@@ -339,6 +482,11 @@ final class SignalHooks {
         @Override public void onActiveDataSubscriptionIdChanged(int subId) { update.run(); }
     }
 
+    private static boolean canMerge(ImageView first, ImageView second) {
+        return !StatusBarSignalDrawable.unavailable(first.getDrawable())
+                && !StatusBarSignalDrawable.unavailable(second.getDrawable());
+    }
+
     private static void drawLowerSignal(Canvas canvas, ImageView upper, ImageView lower) {
         Drawable drawable = lower.getDrawable();
         int width = upper.getWidth(), height = upper.getHeight();
@@ -347,7 +495,10 @@ final class SignalHooks {
         int save = canvas.save();
         try {
 
-            canvas.clipRect(0, height * 0.65f, width, height);
+            float inset = drawable instanceof StatusBarSignalDrawable styled && styled.colorOs()
+                    ? lower.getResources().getDisplayMetrics().density : 0f;
+            float bottom = Math.max(0f, height - inset);
+            canvas.clipRect(0, Math.min(bottom, height * 0.65f + inset), width, bottom);
             canvas.scale((float) width / lower.getWidth(), (float) height / lower.getHeight());
             canvas.translate(lower.getPaddingLeft(), lower.getPaddingTop());
             canvas.concat(lower.getImageMatrix());

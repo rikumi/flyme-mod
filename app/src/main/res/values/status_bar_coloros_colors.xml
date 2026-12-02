@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="status_bar_coloros_battery_charging_color">#00bd13</color>
+    <color name="status_bar_coloros_battery_power_save_color">#ffb200</color>
+    <color name="status_bar_coloros_battery_low_color">#eb3b2f</color>
+</resources>

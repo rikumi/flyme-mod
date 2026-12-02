@@ -130,6 +130,7 @@ public final class ModuleSettings {
     public static final String CONTROL_CENTER_CLOCK_DATE_UP = "control_center_clock_date_up";
     public static final String CONTROL_CENTER_CLOCK_DATE_UP_DISTANCE = "control_center_clock_date_up_distance";
     public static final int CONTROL_CENTER_CLOCK_DATE_UP_DISTANCE_DEFAULT = 8;
+    public static final String CONTROL_CENTER_BUTTON_BACKGROUND = "control_center_button_background";
     public static final String CONTROL_CENTER_BUTTONS_UP = "control_center_buttons_up";
     public static final String CONTROL_CENTER_BUTTONS_UP_DISTANCE = "control_center_buttons_up_distance";
     public static final String CLOCK_FONT_WEIGHT = "clock_font_weight";
@@ -175,6 +176,12 @@ public final class ModuleSettings {
         return Math.max(0, Math.min(2, preferences.getInt(CONTROL_CENTER_STYLE,
                 preferences.getBoolean(WHITE_ACTIVE, false) ? 1 : 0)));
     }
+    public static final String WIFI_ACTIVITY = "status_bar_wifi_activity";
+    public static final String WIFI_VERSION = "status_bar_wifi_version";
+    public static final String STATUS_BAR_ICON_STYLE = "status_bar_icon_style";
+    public static final String NETWORK_ICON_ORDER_ENABLED = "network_icon_order_enabled";
+    public static final String MOBILE_SIGNAL_LEFT = "mobile_signal_left_of_wifi";
+    public static final String NETWORK_ICON_ORDER = "network_icon_order";
     public static final String WHITE_ACTIVE = "white_active_tiles";
     public static final String WHITE_ACTIVE_OPACITY = "white_active_opacity";
     public static final int RADIANT_ACTIVE_OPACITY = 90;
@@ -300,6 +307,21 @@ public final class ModuleSettings {
     public static SharedPreferences preferences(Context context) {
         SharedPreferences preferences = context.createDeviceProtectedStorageContext()
                 .getSharedPreferences(FILE, Context.MODE_PRIVATE);
+        if (preferences.getInt(STATUS_BAR_ICON_STYLE, 0) == 3) {
+            preferences.edit().putInt(STATUS_BAR_ICON_STYLE, 0).commit();
+        }
+        if (preferences.contains(NETWORK_ICON_ORDER_ENABLED)) {
+            int order = preferences.getBoolean(NETWORK_ICON_ORDER_ENABLED, false)
+                    ? preferences.getInt(NETWORK_ICON_ORDER, 2) == 1 ? 1 : 2 : 0;
+            preferences.edit().putInt(NETWORK_ICON_ORDER, order).remove(NETWORK_ICON_ORDER_ENABLED).commit();
+        }
+        if (preferences.contains(NETWORK_ICON_ORDER)) {
+            SharedPreferences.Editor editor = preferences.edit();
+            if (!preferences.contains(MOBILE_SIGNAL_LEFT)) {
+                editor.putBoolean(MOBILE_SIGNAL_LEFT, preferences.getInt(NETWORK_ICON_ORDER, 0) == 2);
+            }
+            editor.remove(NETWORK_ICON_ORDER).commit();
+        }
         if (!preferences.contains(TICKER_LYRIC_AVOID) && preferences.contains("ticker_lyric_avoid")) {
             preferences.edit().putBoolean(TICKER_LYRIC_AVOID,
                     preferences.getInt("ticker_lyric_avoid", 0) == 1).remove("ticker_lyric_avoid").commit();

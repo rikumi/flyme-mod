@@ -1,0 +1,159 @@
+{
+  "package": "com.android.systemui",
+  "versionName": "17.03.260226.r",
+  "versionCode": 202602260,
+  "androidSdk": 37,
+  "sourceUrl": "https://github.com/mariusarva/miui-systemui-17.03.260226-diff/releases/download/v1.0.0/SystemUI-original-17.03.260226.r.apk",
+  "sourceEvidence": "https://github.com/GreenTeodoro839/StatusLyric-HyperOS4#readme",
+  "apkSha256": "551aa3584bdcffdb5747e10bf6b1c344f0d4b776b617ad3b085e66890e30d5c9",
+  "verifiedSignerSha256": "c9009d01ebf9f5d0302bc71b2fe9aa9a47a432bba17308a3111b75d7b2149025",
+  "extraction": "apktool 3.0.3; original vector paths, groups, alpha and dimensions preserved; color/dimension references renamed into module namespace",
+  "battery": {
+    "viewport": [
+      28,
+      20
+    ],
+    "normalCore": [
+      4.954,
+      6.47,
+      21.515,
+      13.531
+    ],
+    "insideCore": [
+      2.6,
+      3.88,
+      25.594,
+      16.12
+    ],
+    "insideTextSizeDp": 9.599976,
+    "insideTextTranslationXDp": 1.3399963
+  },
+  "resources": [
+    {
+      "source": "res/drawable/stat_sys_wifi_signal_0.xml",
+      "destination": "res/drawable/status_bar_hyperos_wifi_0.xml",
+      "sourceDecodedSha256": "eed2b961f407e2e0357c5da69cf26c0ff438e83c9210980f289a746c15d832dc",
+      "sha256": "06224af8ecb0f9244234f5ba326b58884291470edd19283ad940b7d0cf3bd732"
+    },
+    {
+      "source": "res/drawable/stat_sys_signal_0.xml",
+      "destination": "res/drawable/status_bar_hyperos_mobile_0.xml",
+      "sourceDecodedSha256": "ddd940b999630dabe2e3168ed0ce3abf9a522ede4639fffbeee284381a95bf6a",
+      "sha256": "3a4751cbcaafbc0bcc38d20d57943d8254aad766aea748b61467d5f2980dbed0"
+    },
+    {
+      "source": "res/drawable/stat_sys_wifi_signal_unavailable_0.xml",
+      "destination": "res/drawable/status_bar_hyperos_wifi_unavailable_0.xml",
+      "sourceDecodedSha256": "9a6f0e93fba36570be37732eba2eeb8d9af603120218751b0f11293039aca3cc",
+      "sha256": "73f2a96a791b347786c668a2a6566abc8d7a5f6290eed90a338fad11c0a9b47c"
+    },
+    {
+      "source": "res/drawable/stat_sys_wifi_signal_1.xml",
+      "destination": "res/drawable/status_bar_hyperos_wifi_1.xml",
+      "sourceDecodedSha256": "3b8cc31fe6d650eb21ab5299038fda53dc1e6aa94da7b34733490118eec2681a",
+      "sha256": "c936efdadef208b9069a5032b1cfafd59ed2f3c6cfed1b1135a8ce4e8b968b45"
+    },
+    {
+      "source": "res/drawable/stat_sys_signal_1.xml",
+      "destination": "res/drawable/status_bar_hyperos_mobile_1.xml",
+      "sourceDecodedSha256": "e27f62ad7fe82055c03ef0fe73e114aac830f3e465d40c173994ba289b06437c",
+      "sha256": "f3ff26ade0a93db022a07ccdb85d2f398e04eecc1f56926923fe471cad656b01"
+    },
+    {
+      "source": "res/drawable/stat_sys_wifi_signal_unavailable_1.xml",
+      "destination": "res/drawable/status_bar_hyperos_wifi_unavailable_1.xml",
+      "sourceDecodedSha256": "fd94c235a82542688e5df119b530f4b10faacc36277df1ded8bff43b915f1b6c",
+      "sha256": "c45f734adf4f8967432dbc00bc21b7290f8a26464ea0fd18b1c3abf99a92e273"
+    },
+    {
+      "source": "res/drawable/stat_sys_wifi_signal_2.xml",
+      "destination": "res/drawable/status_bar_hyperos_wifi_2.xml",
+      "sourceDecodedSha256": "b636afda3cb35da6c0851fb1c3b2fcfc257a483b350303e39e77d49ba2783fa7",
+      "sha256": "2f9262c5d47cd772309c90f8bd5d2680d4f22d944b079299db8b65351afb3e8f"
+    },
+    {
+      "source": "res/drawable/stat_sys_signal_2.xml",
+      "destination": "res/drawable/status_bar_hyperos_mobile_2.xml",
+      "sourceDecodedSha256": "e4352952518bd0327debf0c3b76413f0c6bf7fb1b954c3f2b8f8eb0e15f0c9b0",
+      "sha256": "cbff72e4c468f2fe7ce82ed615b0fa4a6ca039adbdf59c68ff1556c308211502"
+    },
+    {
+      "source": "res/drawable/stat_sys_wifi_signal_unavailable_2.xml",
+      "destination": "res/drawable/status_bar_hyperos_wifi_unavailable_2.xml",
+      "sourceDecodedSha256": "7ecf17d37add8a64a429a30c2c2e807217b7885b410d6666a66f67886038356b",
+      "sha256": "33f9f4c17bc63adffc76af59e1fb2b0a7357106b0bcb43360dd616dbc2ad82dd"
+    },
+    {
+      "source": "res/drawable/stat_sys_wifi_signal_3.xml",
+      "destination": "res/drawable/status_bar_hyperos_wifi_3.xml",
+      "sourceDecodedSha256": "b42417e6f0d47f4e8424e9ca7931c4f3439b6e8133bf8b2cdfe13154bde280aa",
+      "sha256": "6075de3018555fbf357811d60a44c23ae18137422fc2095c86157f4776343bfb"
+    },
+    {
+      "source": "res/drawable/stat_sys_signal_3.xml",
+      "destination": "res/drawable/status_bar_hyperos_mobile_3.xml",
+      "sourceDecodedSha256": "5a71cc49713d0b6c1c99ae0949170095b3a8dbe9f15dd652a30114870358639d",
+      "sha256": "1481695a9ef4c7af374ca1a04e0e55eacadd58ef269d5f912bfa3a0cea1ca049"
+    },
+    {
+      "source": "res/drawable/stat_sys_wifi_signal_unavailable_3.xml",
+      "destination": "res/drawable/status_bar_hyperos_wifi_unavailable_3.xml",
+      "sourceDecodedSha256": "9db1bebf8a768dc976c4655a61e32fccb9bff68588831565b4ac7fe4d1eeb2af",
+      "sha256": "ac20bead39790e11ab614eb622a3a1edd4a0c2a822f0b3430b8c66872d575cc7"
+    },
+    {
+      "source": "res/drawable/stat_sys_wifi_signal_3.xml",
+      "destination": "res/drawable/status_bar_hyperos_wifi_4.xml",
+      "sourceDecodedSha256": "b42417e6f0d47f4e8424e9ca7931c4f3439b6e8133bf8b2cdfe13154bde280aa",
+      "sha256": "6075de3018555fbf357811d60a44c23ae18137422fc2095c86157f4776343bfb"
+    },
+    {
+      "source": "res/drawable/stat_sys_signal_4.xml",
+      "destination": "res/drawable/status_bar_hyperos_mobile_4.xml",
+      "sourceDecodedSha256": "efd26308939072854b86a2f581e2b4404bc61fedfec26044b9beefaa9f8ad00a",
+      "sha256": "ce7f9ba20ac1d2f0ad3f595e7e8b5896b33080a8eb335c7aee06c684ae063655"
+    },
+    {
+      "source": "res/drawable/stat_sys_wifi_signal_unavailable_3.xml",
+      "destination": "res/drawable/status_bar_hyperos_wifi_unavailable_4.xml",
+      "sourceDecodedSha256": "9db1bebf8a768dc976c4655a61e32fccb9bff68588831565b4ac7fe4d1eeb2af",
+      "sha256": "ac20bead39790e11ab614eb622a3a1edd4a0c2a822f0b3430b8c66872d575cc7"
+    },
+    {
+      "source": "res/drawable/stat_sys_signal_null.xml",
+      "destination": "res/drawable/status_bar_hyperos_mobile_unavailable.xml",
+      "sourceDecodedSha256": "e724546477a8dd87334ec761b6db13b8361a46cfb94dd036d55980afae84262a",
+      "sha256": "e0defe11b7ec6aa0d2e26e2e5217cab3a278bb5eed77417a1919d2b1bfeed74c"
+    },
+    {
+      "source": "res/drawable/battery_meter_bg.xml",
+      "destination": "res/drawable/status_bar_hyperos_battery_frame.xml",
+      "sourceDecodedSha256": "d0b905ffc82a76e6eee50f19b3f08b4a07b5c8e9d967b2d0843b2c75cde650f7",
+      "sha256": "18bdd307741b5ef24e0a73a29ce76ea4bbf45ba66c6eefe8bcc3497a65b61011"
+    },
+    {
+      "source": "res/drawable/battery_meter_progress_normal.xml",
+      "destination": "res/drawable/status_bar_hyperos_battery_fill.xml",
+      "sourceDecodedSha256": "21ba30ac5446156805384155530cabd3f1f0293b1d2e6071d2524777c61d141d",
+      "sha256": "dacffd7ee98e0fb97dd705e2de1a226e2384aad1c9d1b7318b95b3059e18614d"
+    },
+    {
+      "source": "res/drawable/battery_meter_charging.xml",
+      "destination": "res/drawable/status_bar_hyperos_battery_charging.xml",
+      "sourceDecodedSha256": "19bd151e7c47fc885a2e54e5e25912411b48eadc2d596089362d751a699e30e9",
+      "sha256": "a1f9b92f26b34d0c05da7a50bf8c7256b5821031011676060bf0c8e8ca231033"
+    },
+    {
+      "source": "res/drawable/hollow_battery_meter_normal.xml",
+      "destination": "res/drawable/status_bar_hyperos_battery_inside_frame.xml",
+      "sourceDecodedSha256": "5648a08bc3943d9dd744f955bf540a8b4c745cb19aeed4667fe012142b8386a1",
+      "sha256": "b181b45b15a73de4d1aa27ff4f68e1f69bdc608767a53d19c0afa142dd6de377"
+    },
+    {
+      "source": "res/drawable/hollow_battery_meter_progress_normal.xml",
+      "destination": "res/drawable/status_bar_hyperos_battery_inside_fill.xml",
+      "sourceDecodedSha256": "d5a5b6ac3e90002b66a8dfa53c22ed0709156ff57c51fb31de1d075544b69b43",
+      "sha256": "05061cbc2f2a2b3b1f60bf93122d20ccc6f3b7766607b5c04266d2d43176dab1"
+    }
+  ]
+}

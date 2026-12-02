@@ -3,6 +3,7 @@ package dev.rikumi.flymemod;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
+import android.view.ViewGroup;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import java.util.ArrayList;
@@ -28,7 +29,8 @@ final class HeaderSingleLineLayout {
         LinearLayout clock = (LinearLayout) type.getField("mClockView").get(header);
         LinearLayout group = (LinearLayout) type.getField("mDateGroup").get(header);
         LinearLayout container = (LinearLayout) type.getField("mTimeContainer").get(header);
-        if (time == null || date == null || lunar == null || clock == null || group == null || container == null) return;
+        if (time == null || date == null || lunar == null || clock == null || group == null || container == null
+                || container.getLayoutParams() == null) return;
         State state = states.computeIfAbsent(header, ignored -> new State(container, clock, group, time, amPm, date, lunar));
         container.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
         container.setBaselineAligned(false);
@@ -41,6 +43,9 @@ final class HeaderSingleLineLayout {
             text.setTextSize(TypedValue.COMPLEX_UNIT_SP, sizeSp);
             text.setIncludeFontPadding(false);
             text.setMaxLines(1);
+            // Native lunar view is capped at 108dp for the stacked layout.
+            // Let the weighted date group reserve room for the native buttons.
+            text.setMaxWidth(Integer.MAX_VALUE);
             text.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
             LinearLayout.LayoutParams lp = cleanParams(text);
             lp.height = LinearLayout.LayoutParams.WRAP_CONTENT;
@@ -111,6 +116,19 @@ final class HeaderSingleLineLayout {
         return lp;
     }
 
+    private static ViewGroup.LayoutParams copyParams(ViewGroup.LayoutParams params) {
+        try {
+            return (ViewGroup.LayoutParams) params.getClass().getConstructor(params.getClass()).newInstance(params);
+        } catch (ReflectiveOperationException ignored) {
+            try {
+                return (ViewGroup.LayoutParams) params.getClass().getConstructor(ViewGroup.LayoutParams.class).newInstance(params);
+            } catch (ReflectiveOperationException unsupported) {
+                return params instanceof ViewGroup.MarginLayoutParams margins
+                        ? new ViewGroup.MarginLayoutParams(margins) : new ViewGroup.LayoutParams(params);
+            }
+        }
+    }
+
     private static final class State {
         final LinearLayout container, clock, group;
         final TextView time, amPm, date;
@@ -132,28 +150,28 @@ final class HeaderSingleLineLayout {
 
     private static final class SavedView {
         final View view;
-        final LinearLayout.LayoutParams params;
+        final ViewGroup.LayoutParams params;
         final float translation, size;
-        final int gravity, orientation, maxLines;
+        final int gravity, orientation, maxLines, maxWidth;
         final boolean baseline, fontPadding;
         SavedView(View view) {
             this.view = view;
-            params = view.getLayoutParams() instanceof LinearLayout.LayoutParams lp ? new LinearLayout.LayoutParams(lp) : null;
+            params = view.getLayoutParams() == null ? null : copyParams(view.getLayoutParams());
             translation = view.getTranslationY();
             if (view instanceof TextView text) {
-                size = text.getTextSize(); gravity = text.getGravity(); maxLines = text.getMaxLines();
+                size = text.getTextSize(); gravity = text.getGravity(); maxLines = text.getMaxLines(); maxWidth = text.getMaxWidth();
                 fontPadding = text.getIncludeFontPadding(); orientation = 0; baseline = false;
             } else if (view instanceof LinearLayout layout) {
-                size = 0; gravity = layout.getGravity(); maxLines = 0; fontPadding = false;
+                size = 0; gravity = layout.getGravity(); maxLines = 0; maxWidth = 0; fontPadding = false;
                 orientation = layout.getOrientation(); baseline = layout.isBaselineAligned();
             } else throw new IllegalArgumentException("Unsupported header view");
         }
         void restore() {
-            if (params != null) view.setLayoutParams(new LinearLayout.LayoutParams(params));
+            if (params != null) view.setLayoutParams(copyParams(params));
             view.setTranslationY(translation);
             if (view instanceof TextView text) {
                 text.setTextSize(TypedValue.COMPLEX_UNIT_PX, size); text.setGravity(gravity);
-                text.setMaxLines(maxLines); text.setIncludeFontPadding(fontPadding);
+                text.setMaxLines(maxLines); text.setMaxWidth(maxWidth); text.setIncludeFontPadding(fontPadding);
             } else if (view instanceof LinearLayout layout) {
                 layout.setGravity(gravity); layout.setOrientation(orientation); layout.setBaselineAligned(baseline);
             }

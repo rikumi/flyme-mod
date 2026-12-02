@@ -77,6 +77,13 @@ final class ClockFontHooks {
     private java.util.function.BooleanSupplier singleLineHeader = () -> false;
     void setSingleLineHeader(java.util.function.BooleanSupplier enabled) { singleLineHeader = enabled; }
 
+    private final HeaderButtonAppearance headerButtonAppearance = new HeaderButtonAppearance();
+    private java.util.function.BooleanSupplier headerButtonBackground = () -> false, filterIsSettings = () -> false;
+    private IntSupplier headerButtonBackgroundColor = () -> 0x33000000;
+    void setHeaderButtonBackground(java.util.function.BooleanSupplier enabled, java.util.function.BooleanSupplier filter, IntSupplier color) {
+        headerButtonBackground = enabled; filterIsSettings = filter; headerButtonBackgroundColor = color;
+    }
+
     private final CardIconOverflow headerClockOverflow = new CardIconOverflow();
     private final Map<TextView, Boolean> splitDigitViews = new WeakHashMap<>();
     private final ClockTypefaceLoader fontLoader = new ClockTypefaceLoader();
@@ -611,6 +618,10 @@ final class ClockFontHooks {
                 Object button = field.get(owner);
                 if (button instanceof View view) applyGroupOffset(view, buttonOffset);
             }
+            View[] buttons = new View[headerButtons.length];
+            for (int i = 0; i < buttons.length; i++) buttons[i] = (View) headerButtons[i].get(owner);
+            if (headerButtonBackground.getAsBoolean()) headerButtonAppearance.setBackgroundColor(headerButtonBackgroundColor.getAsInt());
+            headerButtonAppearance.apply(header, buttons, headerButtonBackground.getAsBoolean(), buttonOffset != 0f, filterIsSettings.getAsBoolean());
             if (singleLineHeader.getAsBoolean()) return;
             applyControlCenterDateOffset(header);
             TextView clock = (TextView) headerClock.get(owner);

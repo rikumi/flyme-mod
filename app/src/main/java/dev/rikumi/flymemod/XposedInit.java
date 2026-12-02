@@ -85,6 +85,11 @@ public final class XposedInit extends XposedModule {
     private final Set<View> controlCenterDialogRoots = Collections.newSetFromMap(new WeakHashMap<>());
     private final ThreadLocal<Object> blurDimOwner = new ThreadLocal<>();
     private boolean surfaceDarkBackground;
+    private StatusBarIconHooks activeStatusBarIconHooks;
+    private int statusBarIconStyle;
+    private boolean wifiActivityEnabled, wifiVersionEnabled;
+    private int networkIconOrder;
+    private NetworkIconOrderHooks activeNetworkIconOrderHooks;
     private RowRevealHooks activeRowRevealHooks;
     private SecondaryExpansionHooks activeSecondaryExpansionHooks;
     private SeparateShadeSwipeHooks activeSeparateShadeSwipeHooks;
@@ -126,6 +131,7 @@ public final class XposedInit extends XposedModule {
     private boolean controlCenterClockDateUpEnabled;
     private int controlCenterClockDateUpDistance = ModuleSettings.CONTROL_CENTER_CLOCK_DATE_UP_DISTANCE_DEFAULT;
     private boolean controlCenterButtonsUpEnabled;
+    private boolean controlCenterButtonBackgroundEnabled;
     private int controlCenterButtonsUpDistance = 8;
     private int volumeFirstFourMode;
     private boolean combinedCollapseFixEnabled;
@@ -831,6 +837,8 @@ public final class XposedInit extends XposedModule {
                     () -> controlCenterButtonsUpDistance, () -> hideLunarEnabled,
                     (message, error) -> log(Log.ERROR, "FlymeMod", message, error));
             activeClockFontHooks.setSingleLineHeader(() -> controlCenterSingleLineEnabled);
+            activeClockFontHooks.setHeaderButtonBackground(() -> controlCenterButtonBackgroundEnabled, () -> combinedFilterSettingsEnabled,
+                    () -> lightEnabled ? lightBackgroundColor() : 0x33000000);
             activeClockFontHooks.install(
                     (name, method, hooker, parameters) -> install(loader, name, method, hooker, parameters));
         } catch (ReflectiveOperationException | RuntimeException | LinkageError error) {
@@ -1068,12 +1076,23 @@ public final class XposedInit extends XposedModule {
             log(Log.ERROR, "FlymeMod", "Cannot resolve Flyme charging information view", error);
         }
         try {
+            activeNetworkIconOrderHooks = new NetworkIconOrderHooks(this::loadSettings, () -> networkIconOrder, () -> statusBarIconStyle);
+            activeNetworkIconOrderHooks.install(loader,
+                    (name, method, hooker, parameters) -> install(loader, name, method, hooker, parameters), this::deoptimize);
+        } catch (ReflectiveOperationException error) {
+            log(Log.ERROR, "FlymeMod", "Cannot resolve native network icon ordering", error);
+        }
+        try {
+            activeStatusBarIconHooks = new StatusBarIconHooks(loader, this::loadSettings, () -> statusBarIconStyle);
+            activeStatusBarIconHooks.setWifiDetails(() -> wifiActivityEnabled, () -> wifiVersionEnabled);
+            activeStatusBarIconHooks.install(loader,
+                    (name, method, hooker, parameters) -> install(loader, name, method, hooker, parameters), this::deoptimize);
             new SignalHooks(loader,
                     (name, method, hooker, parameters) -> install(loader, name, method, hooker, parameters),
                     this::loadSettings, view -> {
                         if (activeClockFontHooks != null) activeClockFontHooks.applyStatusBarFont(view);
                     },
-                    () -> mergeDualSignalEnabled, () -> separateNetworkTypeEnabled,
+                    () -> mergeDualSignalEnabled, () -> separateNetworkTypeEnabled, () -> statusBarIconStyle,
                     (message, error) -> log(Log.ERROR, "FlymeMod", message, error)).install();
         } catch (ReflectiveOperationException e) {
             log(Log.ERROR, "FlymeMod", "Cannot resolve Flyme mobile signal classes", e);
@@ -2898,6 +2917,8 @@ public final class XposedInit extends XposedModule {
         if (activeHeadsUpWidthHooks != null) activeHeadsUpWidthHooks.refresh();
         if (activeHeaderDateHooks != null) activeHeaderDateHooks.refresh();
         if (activeClockFontHooks != null) activeClockFontHooks.refresh();
+        if (activeStatusBarIconHooks != null) activeStatusBarIconHooks.refresh();
+        if (activeNetworkIconOrderHooks != null) activeNetworkIconOrderHooks.refresh();
         if (activeChargingInfoHooks != null) activeChargingInfoHooks.refresh();
         if (activeStatusBarLyricHooks != null) activeStatusBarLyricHooks.refresh();
         if (activeStatusBarLyricIconHooks != null) activeStatusBarLyricIconHooks.refresh();
@@ -3043,6 +3064,14 @@ public final class XposedInit extends XposedModule {
                         : Math.max(0, Math.min(ModuleSettings.LIGHT_OPACITY_MAX, cursor.getInt(lightOpacityColumn)));
                 int darkenColumn = cursor.getColumnIndex(ModuleSettings.DARKEN);
                 darkenEnabled = darkenColumn >= 0 && cursor.getInt(darkenColumn) != 0;
+                int wifiActivityColumn = cursor.getColumnIndex(ModuleSettings.WIFI_ACTIVITY);
+                wifiActivityEnabled = wifiActivityColumn >= 0 && cursor.getInt(wifiActivityColumn) != 0;
+                int wifiVersionColumn = cursor.getColumnIndex(ModuleSettings.WIFI_VERSION);
+                wifiVersionEnabled = wifiVersionColumn >= 0 && cursor.getInt(wifiVersionColumn) != 0;
+                int iconStyleColumn = cursor.getColumnIndex(ModuleSettings.STATUS_BAR_ICON_STYLE);
+                statusBarIconStyle = iconStyleColumn < 0 ? 0 : StatusBarIconStyle.clamp(cursor.getInt(iconStyleColumn));
+                int orderColumn = cursor.getColumnIndex(ModuleSettings.NETWORK_ICON_ORDER);
+                networkIconOrder = orderColumn < 0 ? 0 : Math.max(0, Math.min(2, cursor.getInt(orderColumn)));
                 int activeColumn = cursor.getColumnIndex(ModuleSettings.WHITE_ACTIVE);
                 int styleColumn = cursor.getColumnIndex(ModuleSettings.CONTROL_CENTER_STYLE);
                 controlCenterStyle = styleColumn >= 0 ? Math.max(0, Math.min(2, cursor.getInt(styleColumn)))
@@ -3159,6 +3188,8 @@ public final class XposedInit extends XposedModule {
                 int controlCenterDateUpDistanceColumn = cursor.getColumnIndex(ModuleSettings.CONTROL_CENTER_CLOCK_DATE_UP_DISTANCE);
                 controlCenterClockDateUpDistance = controlCenterDateUpDistanceColumn < 0 ? ModuleSettings.CONTROL_CENTER_CLOCK_DATE_UP_DISTANCE_DEFAULT
                         : Math.max(0, Math.min(40, cursor.getInt(controlCenterDateUpDistanceColumn)));
+                int buttonBackgroundColumn = cursor.getColumnIndex(ModuleSettings.CONTROL_CENTER_BUTTON_BACKGROUND);
+                controlCenterButtonBackgroundEnabled = buttonBackgroundColumn >= 0 && cursor.getInt(buttonBackgroundColumn) != 0;
                 int buttonsUpColumn = cursor.getColumnIndex(ModuleSettings.CONTROL_CENTER_BUTTONS_UP);
                 controlCenterButtonsUpEnabled = buttonsUpColumn >= 0 && cursor.getInt(buttonsUpColumn) != 0;
                 int buttonsDistanceColumn = cursor.getColumnIndex(ModuleSettings.CONTROL_CENTER_BUTTONS_UP_DISTANCE);

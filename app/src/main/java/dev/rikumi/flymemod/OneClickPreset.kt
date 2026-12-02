@@ -22,6 +22,8 @@ internal object OneClickPreset {
 
         // Hide lunar switch is left disabled by default.
         ModuleSettings.HIDE_LUNAR,
+        ModuleSettings.CONTROL_CENTER_BUTTONS_UP,
+        ModuleSettings.MOBILE_SIGNAL_LEFT,
     )
 
     // Legacy and custom controls have no SwitchItem in the settings catalog.
@@ -72,6 +74,7 @@ internal object OneClickPreset {
     val values = mapOf(
         ModuleSettings.AUTO_BRIGHTNESS_OFFSET to ModuleSettings.AUTO_BRIGHTNESS_OFFSET_DEFAULT,
         ModuleSettings.STATUS_BAR_CHARGING_INFO to 1,
+        ModuleSettings.STATUS_BAR_ICON_STYLE to StatusBarIconStyle.COLOR_OS_VERTICAL,
         ModuleSettings.AOD_CLOCK_FONT to 2,
         ModuleSettings.AOD_CLOCK_SPACING to 0,
         ModuleSettings.BACK_GESTURE_DARK_OPACITY to ModuleSettings.BACK_GESTURE_DARK_OPACITY_DEFAULT,
@@ -107,6 +110,7 @@ internal object OneClickPreset {
         ModuleSettings.VOLUME_FIRST_FOUR to 1,
     )
     private val modeKeys = setOf(
+        ModuleSettings.STATUS_BAR_ICON_STYLE,
         ModuleSettings.TICKER_DISPLAY_MODE,
         ModuleSettings.STATUS_BAR_CHARGING_INFO,
         ModuleSettings.CONTROL_CENTER_STYLE, ModuleSettings.VOLUME_FIRST_FOUR,

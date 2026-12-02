@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+  <color name="status_bar_hyperos_source_light_mode_icon_color_single_tone">#ffffffff</color>
+  <color name="status_bar_hyperos_source_light_mode_icon_transparent_color_single_tone">#66ffffff</color>
+  <dimen name="status_bar_hyperos_source_battery_meter_charging_height">20.0dp</dimen>
+  <dimen name="status_bar_hyperos_source_battery_meter_charging_width">28.0dp</dimen>
+  <dimen name="status_bar_hyperos_source_battery_meter_height">20.0dp</dimen>
+  <dimen name="status_bar_hyperos_source_battery_meter_progress_height">20.0dp</dimen>
+  <dimen name="status_bar_hyperos_source_battery_meter_progress_width">28.0dp</dimen>
+  <dimen name="status_bar_hyperos_source_battery_meter_width">28.0dp</dimen>
+  <color name="status_bar_hyperos_battery_charging_color">#1dcd3a</color>
+  <color name="status_bar_hyperos_battery_power_save_color">#ff9f05</color>
+  <color name="status_bar_hyperos_battery_low_color">#fa382e</color>
+</resources>
