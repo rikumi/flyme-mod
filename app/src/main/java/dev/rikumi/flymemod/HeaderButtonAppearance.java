@@ -19,6 +19,13 @@ final class HeaderButtonAppearance {
     private int backgroundColor = 0x33000000;
     void setBackgroundColor(int color) { backgroundColor = color; }
 
+    void restore(View[] candidates) {
+        for (View view : candidates) if (view instanceof ImageView image) {
+            Saved saved = buttons.remove(image);
+            if (saved != null) saved.restore(image);
+        }
+    }
+
     void apply(View header, View[] candidates, boolean enabled, boolean moved, boolean filterIsSettings) {
         int visible = 0;
         for (View view : candidates) if (view != null && (view != candidates[2] || filterIsSettings) && view.getVisibility() == View.VISIBLE) visible++;
@@ -27,7 +34,6 @@ final class HeaderButtonAppearance {
             if (enabled && (view != candidates[2] || filterIsSettings)) {
                 Saved saved = buttons.computeIfAbsent(image, Saved::new);
                 if (saved.color != backgroundColor) { saved.color = backgroundColor; saved.circle.setColor(backgroundColor); }
-                if (image.getTranslationX() != saved.appliedX) saved.originalX = image.getTranslationX();
                 saved.appliedX = saved.originalX - 4f * image.getResources().getDisplayMetrics().density;
                 if (image.getTranslationX() != saved.appliedX) image.setTranslationX(saved.appliedX);
                 if (image.getBackground() != saved.background) {
@@ -37,7 +43,6 @@ final class HeaderButtonAppearance {
                 Drawable current = image.getDrawable();
                 if (current != null && !(current instanceof Icon)) image.setImageDrawable(new Icon(current));
                 if (image.getLayoutParams() instanceof ViewGroup.MarginLayoutParams lp) {
-                    if (lp.getMarginEnd() != saved.appliedEnd) saved.originalEnd = lp.getMarginEnd();
                     int extra = image.getVisibility() == View.VISIBLE && --visible > 0
                             ? Math.round(6f * image.getResources().getDisplayMetrics().density) : 0;
                     saved.appliedEnd = saved.originalEnd + extra;
@@ -45,14 +50,7 @@ final class HeaderButtonAppearance {
                 }
             } else {
                 Saved saved = buttons.remove(image);
-                if (saved != null) {
-                    if (image.getTranslationX() == saved.appliedX) image.setTranslationX(saved.originalX);
-                    if (image.getBackground() == saved.background) image.setBackground(saved.originalBackground);
-                    if (image.getDrawable() instanceof Icon icon) image.setImageDrawable(icon.getDrawable());
-                    if (image.getLayoutParams() instanceof ViewGroup.MarginLayoutParams lp && lp.getMarginEnd() == saved.appliedEnd) {
-                        lp.setMarginEnd(saved.originalEnd); image.setLayoutParams(lp);
-                    }
-                }
+                if (saved != null) saved.restore(image);
             }
         }
         if (moved) {
@@ -104,6 +102,14 @@ final class HeaderButtonAppearance {
             mask.setShape(GradientDrawable.OVAL); mask.setColor(0xffffffff);
             background = new RippleDrawable(ColorStateList.valueOf(0x33ffffff), circle, mask);
             if (image.getLayoutParams() instanceof ViewGroup.MarginLayoutParams lp) originalEnd = appliedEnd = lp.getMarginEnd();
+        }
+        void restore(ImageView image) {
+            image.setTranslationX(originalX);
+            if (image.getBackground() == background) image.setBackground(originalBackground);
+            if (image.getDrawable() instanceof Icon icon) image.setImageDrawable(icon.getDrawable());
+            if (image.getLayoutParams() instanceof ViewGroup.MarginLayoutParams lp && lp.getMarginEnd() != originalEnd) {
+                lp.setMarginEnd(originalEnd); image.setLayoutParams(lp);
+            }
         }
     }
 

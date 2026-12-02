@@ -187,10 +187,19 @@ final class ClockFontHooks {
             return result;
         });
         installer.hook("com.flyme.systemui.statusbar.phone.StatusBarHeaderView", "updateDateLocation", chain -> {
+            restoreHeaderButtons(chain.getThisObject());
             Object result = chain.proceed();
             applyControlCenterHeaderClock(chain.getThisObject());
             return result;
         });
+        for (String method : new String[]{"updateResources", "updateConfigurationChange", "updateEditButtonPosition"}) {
+            installer.hook("com.flyme.systemui.statusbar.phone.StatusBarHeaderView", method, chain -> {
+                restoreHeaderButtons(chain.getThisObject());
+                Object result = chain.proceed();
+                scheduleControlCenterHeaderBaseline(chain.getThisObject());
+                return result;
+            });
+        }
         installer.hook("android.widget.RelativeLayout", "onLayout", chain -> {
             Object result = chain.proceed();
             Object owner = chain.getThisObject();
@@ -606,6 +615,12 @@ final class ClockFontHooks {
 
     private void scheduleControlCenterHeaderBaseline(Object owner) {
         if (owner instanceof View header) header.post(() -> applyControlCenterHeaderBaseline(owner));
+    }
+
+    private void restoreHeaderButtons(Object owner) throws IllegalAccessException {
+        View[] buttons = new View[headerButtons.length];
+        for (int i = 0; i < buttons.length; i++) buttons[i] = (View) headerButtons[i].get(owner);
+        headerButtonAppearance.restore(buttons);
     }
 
     private void applyControlCenterHeaderBaseline(Object owner) {
