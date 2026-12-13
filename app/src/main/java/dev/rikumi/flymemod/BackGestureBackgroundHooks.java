@@ -22,6 +22,7 @@ final class BackGestureBackgroundHooks {
     private final Paint arrowPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Path arrowPath = new Path();
     private final RectF curveBounds = new RectF();
+    private float cachedOriginX = Float.NaN, cachedOriginY = Float.NaN, cachedScale = Float.NaN;
     private final Consumer<Context> settings;
     private final BooleanSupplier enabled, arrowEnabled;
     private final IntSupplier opacity;
@@ -47,13 +48,21 @@ final class BackGestureBackgroundHooks {
             View view = (View) chain.getThisObject();
             views.add(view);
             settings.accept(view.getContext());
+            boolean bgOn = enabled.getAsBoolean();
+            boolean arrowOn = arrowEnabled.getAsBoolean();
+            if (!bgOn && !arrowOn) return chain.proceed();
+            if (!bgOn) {
+                Object result = chain.proceed();
+                drawArrow(view, (Canvas) chain.getArg(0));
+                return result;
+            }
             Paint paint = (Paint) fill.get(view);
             int originalColor = paint.getColor();
             try {
-                if (enabled.getAsBoolean()) paint.setColor(Color.argb(Math.round(ModuleSettings.backGestureDarkOpacity(
+                paint.setColor(Color.argb(Math.round(ModuleSettings.backGestureDarkOpacity(
                         opacity.getAsInt()) * 255f / 100f), 0, 0, 0));
                 Object result = chain.proceed();
-                if (arrowEnabled.getAsBoolean()) drawArrow(view, (Canvas) chain.getArg(0));
+                if (arrowOn) drawArrow(view, (Canvas) chain.getArg(0));
                 return result;
             } finally {
                 // Leave native paint state intact for disabling and subsequent native updates.
@@ -72,14 +81,19 @@ final class BackGestureBackgroundHooks {
         float x = curveBounds.centerX(), y = curveBounds.centerY();
         float originX = x - 11.705f * scale, originY = y - 12f * scale;
         arrowPaint.setColor(enabled.getAsBoolean() ? Color.WHITE : Color.rgb(64,64,64));
-        arrowPath.reset();
-        arrowPath.moveTo(originX + 15.41f * scale, originY + 7.41f * scale);
-        arrowPath.lineTo(originX + 14f * scale, originY + 6f * scale);
-        arrowPath.lineTo(originX + 8f * scale, originY + 12f * scale);
-        arrowPath.lineTo(originX + 14f * scale, originY + 18f * scale);
-        arrowPath.lineTo(originX + 15.41f * scale, originY + 16.59f * scale);
-        arrowPath.lineTo(originX + 10.83f * scale, originY + 12f * scale);
-        arrowPath.close();
+        if (originX != cachedOriginX || originY != cachedOriginY || scale != cachedScale) {
+            cachedOriginX = originX;
+            cachedOriginY = originY;
+            cachedScale = scale;
+            arrowPath.reset();
+            arrowPath.moveTo(originX + 15.41f * scale, originY + 7.41f * scale);
+            arrowPath.lineTo(originX + 14f * scale, originY + 6f * scale);
+            arrowPath.lineTo(originX + 8f * scale, originY + 12f * scale);
+            arrowPath.lineTo(originX + 14f * scale, originY + 18f * scale);
+            arrowPath.lineTo(originX + 15.41f * scale, originY + 16.59f * scale);
+            arrowPath.lineTo(originX + 10.83f * scale, originY + 12f * scale);
+            arrowPath.close();
+        }
         int save = canvas.save();
         try {
             canvas.clipPath(background);

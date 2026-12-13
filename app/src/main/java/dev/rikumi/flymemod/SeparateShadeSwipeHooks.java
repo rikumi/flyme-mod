@@ -50,6 +50,7 @@ final class SeparateShadeSwipeHooks {
     private State state;
     private Candidate candidate;
     private boolean drainTouch;
+    private int clockSurfaceId = Integer.MIN_VALUE, keyguardRootId = Integer.MIN_VALUE;
     private BiConsumer<Object, Boolean> contentPose = (owner, visible) -> {};
 
     void setContentPose(BiConsumer<Object, Boolean> pose) { contentPose = pose; }
@@ -136,6 +137,7 @@ final class SeparateShadeSwipeHooks {
         });
         installer.hook(ROOT, "dispatchTouchEvent", chain -> {
             if (Boolean.TRUE.equals(bypass.get())) return chain.proceed();
+            if (state == null && !drainTouch && candidate == null && !enabled.getAsBoolean()) return chain.proceed();
             View root = (View) chain.getThisObject();
             MotionEvent event = (MotionEvent) chain.getArg(0);
             try {
@@ -291,8 +293,11 @@ final class SeparateShadeSwipeHooks {
         View shared = (View) sharedContainer.get(current.panel);
         if (!descendant(shared, (View) panelView.get(current.panel))) current.notificationViews.add(new Foreground(shared));
 
-        for (String id : new String[]{"clock_container_surface", "keyguard_root_view"}) {
-            int resource = current.root.getResources().getIdentifier(id, "id", "com.android.systemui");
+        if (clockSurfaceId == Integer.MIN_VALUE) {
+            clockSurfaceId = current.root.getResources().getIdentifier("clock_container_surface", "id", "com.android.systemui");
+            keyguardRootId = current.root.getResources().getIdentifier("keyguard_root_view", "id", "com.android.systemui");
+        }
+        for (int resource : new int[]{clockSurfaceId, keyguardRootId}) {
             View clock = resource == 0 ? null : current.root.findViewById(resource);
             if (clock != null && current.notificationViews.stream().noneMatch(item -> descendant(clock, item.view))) {
                 current.notificationViews.add(new Foreground(clock));
@@ -349,6 +354,7 @@ final class SeparateShadeSwipeHooks {
     }
 
     private void render(State current) throws ReflectiveOperationException {
+        ShadeMotionBudget.pulseMotion(200L);
         float position = current.frame.position();
         float fraction = SeparateShadeSwipeMotion.fraction(position, current.width);
         for (Foreground item : current.notificationViews) item.move(-position);

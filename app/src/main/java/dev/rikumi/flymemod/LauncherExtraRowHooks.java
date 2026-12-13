@@ -17,7 +17,8 @@ final class LauncherExtraRowHooks {
     private static final String IDP = "com.android.launcher3.InvariantDeviceProfile";
     private final SharedPreferences preferences;
     private final BiConsumer<String, Throwable> log;
-    private boolean decided, preparing, installed;
+    private volatile boolean decided, installed;
+    private boolean preparing;
     private volatile boolean active;
     private Context application;
     private final ThreadLocal<Integer> desiredRows = new ThreadLocal<>();
@@ -27,7 +28,13 @@ final class LauncherExtraRowHooks {
         this.log = log;
     }
 
-    private synchronized boolean enabled(Context context) {
+    private boolean enabled(Context context) {
+        if (!installed) return false;
+        if (decided) return active && PACKAGE.equals(context.getPackageName());
+        return decideEnabled(context);
+    }
+
+    private synchronized boolean decideEnabled(Context context) {
         if (!installed) return false;
         if (!PACKAGE.equals(context.getPackageName())) return false;
         if (decided || preparing) return active;

@@ -24,15 +24,48 @@ final class BackGestureSmartHooks {
     private final Field handlingEnabled, useML, uiThread, edgeLeft, edgeRight, mlWidth;
     private final Method pilfer, updateML, executor, viewContext;
     private final Field startX, startY, triggerBackFlag, dragSlopPassed, swipeThreshold, leftPanel, listenerOwner;
-    private final Method cancelGesture, vibrationEffect, vibrate;
+    private final Method cancelGesture, cancelBack, vibrationEffect, vibrate;
     private final Field displaySize, leftInset, rightInset, vibrator, releaseVibration;
-    private final Map<Object,Object> viewHandlers = Collections.synchronizedMap(new WeakHashMap<>());
-    private final Map<Object,PointF> viewBounds = Collections.synchronizedMap(new WeakHashMap<>());
-    private final Map<Object, Boolean> handlers = Collections.synchronizedMap(new WeakHashMap<>());
-    private final Map<Object, Boolean> handlerFirstMoveHorizontal = Collections.synchronizedMap(new WeakHashMap<>());
-    private final Map<Object, Boolean> viewFirstMoveHorizontal = Collections.synchronizedMap(new WeakHashMap<>());
-    private final Map<Object, Long> serviceDownTimes = Collections.synchronizedMap(new WeakHashMap<>());
-    private final Map<Object, Long> loggedDownTimes = Collections.synchronizedMap(new WeakHashMap<>());
+    private volatile Method cachedThresholdCrossed;
+    private volatile Class<?> cachedBackAnimationClass;
+    private volatile Object cachedVibrationEffect;
+    private final float[] firstMoveScratch = new float[2];
+    private final Map<Object, HandlerState> handlerStates = Collections.synchronizedMap(new WeakHashMap<>());
+    private final Map<Object, ViewState> viewStates = Collections.synchronizedMap(new WeakHashMap<>());
+
+    private static final class HandlerState {
+        long serviceDownTime = Long.MIN_VALUE;
+        int firstMoveVerdict; // 0 = undecided, 1 = accepted, -1 = rejected
+    }
+
+    private static final class ViewState {
+        Object handlerOwner;
+        int firstMoveVerdict; // 0 = undecided, 1 = accepted, -1 = rejected
+        boolean hasBounds;
+        float leftBound, rightBound;
+    }
+
+    private HandlerState handlerState(Object owner) {
+        synchronized (handlerStates) {
+            HandlerState state = handlerStates.get(owner);
+            if (state == null) {
+                state = new HandlerState();
+                handlerStates.put(owner, state);
+            }
+            return state;
+        }
+    }
+
+    private ViewState viewState(Object owner) {
+        synchronized (viewStates) {
+            ViewState state = viewStates.get(owner);
+            if (state == null) {
+                state = new ViewState();
+                viewStates.put(owner, state);
+            }
+            return state;
+        }
+    }
 
     BackGestureSmartHooks(ClassLoader loader, Consumer<Context> settings, BooleanSupplier enabled,
                           BiConsumer<String,Throwable> log) throws ReflectiveOperationException {
@@ -64,6 +97,7 @@ final class BackGestureSmartHooks {
         dragSlopPassed=view.getField("mDragSlopPassed"); swipeThreshold=view.getField("mSwipeThreshold");
         leftPanel=view.getField("mIsLeftPanel");
         cancelGesture=handler.getMethod("cancelGesture",MotionEvent.class);
+        cancelBack=view.getMethod("cancelBack");
         listener=loader.loadClass(handler.getName()+"$SystemUIGestureListener");
         Field outer=null;
         for(Field field:listener.getDeclaredFields()) if(field.getType()==handler) { outer=field; break; }
@@ -106,75 +140,72 @@ final class BackGestureSmartHooks {
         },int.class,int.class,int.class);
         installer.hook(handler.getName(),"isWithinTouchRegion",chain -> {
             Object owner=chain.getThisObject(); prepare(owner);
-            Object result=chain.proceed();
-            MotionEvent event=(MotionEvent)chain.getArg(0);
-            if(enabled.getAsBoolean() && event.getActionMasked()==MotionEvent.ACTION_DOWN
-                    && !Long.valueOf(event.getDownTime()).equals(loggedDownTimes.get(owner))) {
-                loggedDownTimes.put(owner,event.getDownTime());
-                log.accept("SystemUI side gesture admission: x="+event.getX()+" y="+event.getY()
-                        +" left="+edgeLeft.getInt(owner)+" right="+edgeRight.getInt(owner)
-                        +" mlWidth="+mlWidth.getInt(owner)+" useML="+useML.getBoolean(owner)
-                        +" accepted="+result,null);
-            }
-            return result;
+            return chain.proceed();
         },MotionEvent.class);
         installer.hook(listener.getName(),"onGesturePreTrigger",chain -> {
             int type=(Integer)chain.getArg(0);
             MotionEvent event=(MotionEvent)chain.getArg(1);
             if((type==3 || type==4) && event.getActionMasked()==MotionEvent.ACTION_DOWN)
-                serviceDownTimes.put(listenerOwner.get(chain.getThisObject()),event.getDownTime());
+                handlerState(listenerOwner.get(chain.getThisObject())).serviceDownTime=event.getDownTime();
             return chain.proceed();
         },int.class,MotionEvent.class);
         installer.hook(listener.getName(),"onGestureCanceled",chain -> {
             int type=(Integer)chain.getArg(0);
-            if(type==3 || type==4) serviceDownTimes.remove(listenerOwner.get(chain.getThisObject()));
+            if(type==3 || type==4) handlerState(listenerOwner.get(chain.getThisObject())).serviceDownTime=Long.MIN_VALUE;
             return chain.proceed();
         },int.class);
         installer.hook(handler.getName(),"onMotionEvent",chain -> {
-            Object owner=chain.getThisObject(); prepare(owner);
+            Object owner=chain.getThisObject();
             MotionEvent event=(MotionEvent)chain.getArg(0);
             int action=event.getActionMasked();
-            Object ownedView=plugin.get(owner);
-            if(view.isInstance(ownedView))viewHandlers.put(ownedView,owner);
+            if(action==MotionEvent.ACTION_DOWN) prepare(owner);
+            boolean on=enabled.getAsBoolean();
+            HandlerState hState=handlerState(owner);
             if(action==MotionEvent.ACTION_DOWN) {
-                handlerFirstMoveHorizontal.remove(owner);
-                if(!Long.valueOf(event.getDownTime()).equals(serviceDownTimes.get(owner)))
-                    serviceDownTimes.remove(owner);
-            } else if(enabled.getAsBoolean() && action==MotionEvent.ACTION_MOVE
-                    && !handlerFirstMoveHorizontal.containsKey(owner)) {
-                boolean fromService=Long.valueOf(event.getDownTime()).equals(serviceDownTimes.get(owner));
-                PointF origin=(PointF)down.get(owner);
-                PointF first=BackGestureMotion.firstDisplacement(event,origin.x,origin.y,false,fromService?0f:slop.getFloat(owner));
-                if(first!=null) {
-                    // Flyme forwards MOVE only after system_server accepts the real first sample.
-                    boolean horizontal=fromService || (trackpad.getBoolean(owner)
-                            ? BackGestureDirectionPolicy.isHorizontalFirstMove(first.x,first.y)
-                            : BackGestureDirectionPolicy.isInwardFirstMove(first.x,first.y,leftEdge.getBoolean(owner)));
-                    handlerFirstMoveHorizontal.put(owner,horizontal);
-                    log.accept("SystemUI side gesture first move: source="+(fromService?"system_server":"direct")
-                            +" dx="+first.x+" dy="+first.y+" accepted="+horizontal,null);
-                    if(!horizontal && allowed.getBoolean(owner)) cancelGesture.invoke(owner,event);
-                }
-            }
-            if(enabled.getAsBoolean() && action==MotionEvent.ACTION_MOVE) {
-                Boolean verdict=handlerFirstMoveHorizontal.get(owner);
-                Object currentPlugin=plugin.get(owner);
-                if(verdict!=null && view.isInstance(currentPlugin)) viewFirstMoveHorizontal.put(currentPlugin,verdict);
-                if(Boolean.TRUE.equals(verdict) && allowed.getBoolean(owner) && !crossed.getBoolean(owner)) {
+                Object ownedView=plugin.get(owner);
+                if(view.isInstance(ownedView)) viewState(ownedView).handlerOwner=owner;
+                hState.firstMoveVerdict=0;
+                if(event.getDownTime()!=hState.serviceDownTime) hState.serviceDownTime=Long.MIN_VALUE;
+            } else if(on && action==MotionEvent.ACTION_MOVE) {
+                if(hState.firstMoveVerdict==0) {
+                    boolean fromService=event.getDownTime()==hState.serviceDownTime;
                     PointF origin=(PointF)down.get(owner);
-                    if(distance(event.getX(),event.getY(),origin.x,origin.y)>slop.getFloat(owner)) {
-                        Object backAnimation=animation.get(owner);
-                        if(backAnimation==null)pilfer.invoke(owner);
-                        else backAnimation.getClass().getMethod("onThresholdCrossed").invoke(backAnimation);
-                        crossed.setBoolean(owner,true);
+                    float moveSlop=fromService?0f:slop.getFloat(owner);
+                    if(BackGestureMotion.firstDisplacement(event,origin.x,origin.y,false,moveSlop,firstMoveScratch)) {
+                        // Flyme forwards MOVE only after system_server accepts the real first sample.
+                        boolean horizontal=fromService || (trackpad.getBoolean(owner)
+                                ? BackGestureDirectionPolicy.isHorizontalFirstMove(firstMoveScratch[0],firstMoveScratch[1])
+                                : BackGestureDirectionPolicy.isInwardFirstMove(firstMoveScratch[0],firstMoveScratch[1],leftEdge.getBoolean(owner)));
+                        hState.firstMoveVerdict=horizontal?1:-1;
+                        if(!horizontal && allowed.getBoolean(owner)) cancelGesture.invoke(owner,event);
+                    }
+                }
+                int verdict=hState.firstMoveVerdict;
+                if(verdict!=0) {
+                    Object currentPlugin=plugin.get(owner);
+                    if(view.isInstance(currentPlugin)) {
+                        ViewState vState=viewState(currentPlugin);
+                        vState.handlerOwner=owner;
+                        vState.firstMoveVerdict=verdict;
+                    }
+                    if(verdict>0 && allowed.getBoolean(owner) && !crossed.getBoolean(owner)) {
+                        PointF origin=(PointF)down.get(owner);
+                        float dx=event.getX()-origin.x, dy=event.getY()-origin.y;
+                        float s=slop.getFloat(owner);
+                        if(dx*dx+dy*dy>s*s) {
+                            Object backAnimation=animation.get(owner);
+                            if(backAnimation==null) pilfer.invoke(owner);
+                            else invokeThresholdCrossed(backAnimation);
+                            crossed.setBoolean(owner,true);
+                        }
                     }
                 }
             }
             try { return chain.proceed(); }
             finally {
                 if(action==MotionEvent.ACTION_UP || action==MotionEvent.ACTION_CANCEL) {
-                    handlerFirstMoveHorizontal.remove(owner);
-                    serviceDownTimes.remove(owner);
+                    hState.firstMoveVerdict=0;
+                    hState.serviceDownTime=Long.MIN_VALUE;
                 }
             }
         },MotionEvent.class);
@@ -182,34 +213,37 @@ final class BackGestureSmartHooks {
             Object owner=chain.getThisObject();
             MotionEvent event=(MotionEvent)chain.getArg(0);
             int action=event.getActionMasked();
+            boolean on=enabled.getAsBoolean();
+            ViewState vState=viewState(owner);
+            if(!on && action!=MotionEvent.ACTION_DOWN) return chain.proceed();
             synchronized(owner) {
                 if(action==MotionEvent.ACTION_DOWN) {
-                    viewFirstMoveHorizontal.remove(owner);
-                    Object handlerOwner=viewHandlers.get(owner);
-                    if(handlerOwner!=null)viewBounds.put(owner,new PointF(
-                            edgeLeft.getInt(handlerOwner)+leftInset.getInt(handlerOwner),
-                            ((Point)displaySize.get(handlerOwner)).x-edgeRight.getInt(handlerOwner)-rightInset.getInt(handlerOwner)));
+                    vState.firstMoveVerdict=0;
+                    Object handlerOwner=vState.handlerOwner;
+                    if(handlerOwner!=null) {
+                        vState.leftBound=edgeLeft.getInt(handlerOwner)+leftInset.getInt(handlerOwner);
+                        vState.rightBound=((Point)displaySize.get(handlerOwner)).x-edgeRight.getInt(handlerOwner)-rightInset.getInt(handlerOwner);
+                        vState.hasBounds=true;
+                    } else {
+                        vState.hasBounds=false;
+                    }
                 }
-                else if(enabled.getAsBoolean() && action==MotionEvent.ACTION_MOVE
-                        && !viewFirstMoveHorizontal.containsKey(owner)) {
-                    PointF first=BackGestureMotion.firstDisplacement(event,startX.getFloat(owner),startY.getFloat(owner),false,swipeThreshold.getFloat(owner));
-                    if(first!=null)viewFirstMoveHorizontal.put(owner,
-                            BackGestureDirectionPolicy.isInwardFirstMove(first.x,first.y,leftPanel.getBoolean(owner)));
+                else if(on && action==MotionEvent.ACTION_MOVE && vState.firstMoveVerdict==0) {
+                    if(BackGestureMotion.firstDisplacement(event,startX.getFloat(owner),startY.getFloat(owner),false,swipeThreshold.getFloat(owner),firstMoveScratch)) {
+                        vState.firstMoveVerdict=BackGestureDirectionPolicy.isInwardFirstMove(firstMoveScratch[0],firstMoveScratch[1],leftPanel.getBoolean(owner))?1:-1;
+                    }
                 }
-                if(enabled.getAsBoolean() && action==MotionEvent.ACTION_UP) updateBoundary(owner,event,false);
-                if(enabled.getAsBoolean() && action==MotionEvent.ACTION_UP)
-                    log.accept("SystemUI back gesture release: x="+event.getX()+" y="+event.getY()
-                            +" trigger="+triggerBackFlag.getBoolean(owner),null);
-                Object handlerOwner=viewHandlers.get(owner);
-                boolean suppress=enabled.getAsBoolean() && action==MotionEvent.ACTION_UP && handlerOwner!=null;
+                if(on && action==MotionEvent.ACTION_UP) updateBoundary(owner,vState,event,false);
+                Object handlerOwner=vState.handlerOwner;
+                boolean suppress=on && action==MotionEvent.ACTION_UP && handlerOwner!=null;
                 boolean previous=suppress && releaseVibration.getBoolean(handlerOwner);
                 if(suppress)releaseVibration.setBoolean(handlerOwner,false);
                 try { return chain.proceed(); }
                 finally {
                     if(suppress)releaseVibration.setBoolean(handlerOwner,previous);
                     if(action==MotionEvent.ACTION_UP || action==MotionEvent.ACTION_CANCEL) {
-                        viewFirstMoveHorizontal.remove(owner);
-                        viewBounds.remove(owner);
+                        vState.firstMoveVerdict=0;
+                        vState.hasBounds=false;
                     }
                 }
             }
@@ -217,11 +251,13 @@ final class BackGestureSmartHooks {
         // Admission inside the native 12dp band must never bypass our final verdict.
         installer.hook(view.getName(),"triggerBack",chain -> {
             Object owner=chain.getThisObject();
-            if(enabled.getAsBoolean() && (!Boolean.TRUE.equals(viewFirstMoveHorizontal.get(owner))
-                    || !viewBounds.containsKey(owner) || !triggerBackFlag.getBoolean(owner))) {
-                triggerBackFlag.setBoolean(owner,false);
-                view.getMethod("cancelBack").invoke(owner);
-                return null;
+            if(enabled.getAsBoolean()) {
+                ViewState vState=viewState(owner);
+                if(vState.firstMoveVerdict<=0 || !vState.hasBounds || !triggerBackFlag.getBoolean(owner)) {
+                    triggerBackFlag.setBoolean(owner,false);
+                    cancelBack.invoke(owner);
+                    return null;
+                }
             }
             return chain.proceed();
         });
@@ -229,43 +265,60 @@ final class BackGestureSmartHooks {
             Object owner=chain.getThisObject(); settings.accept((Context)viewContext.invoke(owner));
             if(!enabled.getAsBoolean())return chain.proceed();
             MotionEvent event=(MotionEvent)chain.getArg(0);
+            ViewState vState=viewState(owner);
             synchronized(owner) {
-                if(Boolean.FALSE.equals(viewFirstMoveHorizontal.get(owner))) {
+                if(vState.firstMoveVerdict<0) {
                     triggerBackFlag.setBoolean(owner,false);
                     return null;
                 }
-                if(!Boolean.TRUE.equals(viewFirstMoveHorizontal.get(owner)))return null;
-                updateBoundary(owner,event,true);
+                if(vState.firstMoveVerdict<=0)return null;
+                updateBoundary(owner,vState,event,true);
                 return null;
             }
         },MotionEvent.class);
         log.accept("SystemUI side gesture hooks registered: enabled="+enabled.getAsBoolean()+" ML bypass independent of width",null);
     }
 
-    private void updateBoundary(Object owner, MotionEvent event, boolean feedback) throws ReflectiveOperationException {
-        PointF bounds=viewBounds.get(owner);
-        Object handlerOwner=viewHandlers.get(owner);
-        if(bounds==null || handlerOwner==null) {
+    private void invokeThresholdCrossed(Object backAnimation) throws ReflectiveOperationException {
+        Class<?> cls=backAnimation.getClass();
+        Method method=cachedThresholdCrossed;
+        if(method==null || cachedBackAnimationClass!=cls) {
+            method=cls.getMethod("onThresholdCrossed");
+            cachedThresholdCrossed=method;
+            cachedBackAnimationClass=cls;
+        }
+        method.invoke(backAnimation);
+    }
+
+    private void updateBoundary(Object owner, ViewState vState, MotionEvent event, boolean feedback) throws ReflectiveOperationException {
+        Object handlerOwner=vState.handlerOwner;
+        if(!vState.hasBounds || handlerOwner==null) {
             triggerBackFlag.setBoolean(owner,false);
             return;
         }
         boolean wasOutside=triggerBackFlag.getBoolean(owner);
-        boolean outside=Boolean.TRUE.equals(viewFirstMoveHorizontal.get(owner))
-                && (leftPanel.getBoolean(owner)?event.getX()>bounds.x:event.getX()<bounds.y);
+        boolean outside=vState.firstMoveVerdict>0
+                && (leftPanel.getBoolean(owner)?event.getX()>vState.leftBound:event.getX()<vState.rightBound);
         triggerBackFlag.setBoolean(owner,outside);
         if(outside)dragSlopPassed.setBoolean(owner,true);
-        if(feedback && outside && !wasOutside)
-            vibrate.invoke(vibrator.get(handlerOwner),vibrationEffect.invoke(null,31025));
+        if(feedback && outside && !wasOutside) {
+            Object effect=cachedVibrationEffect;
+            if(effect==null) {
+                effect=vibrationEffect.invoke(null,31025);
+                cachedVibrationEffect=effect;
+            }
+            vibrate.invoke(vibrator.get(handlerOwner),effect);
+        }
     }
 
     private void prepare(Object owner) throws IllegalAccessException {
-        handlers.put(owner,true);
+        handlerState(owner);
         settings.accept((Context)context.get(owner));
     }
 
     void refresh() {
         ArrayList<Object> current;
-        synchronized(handlers) { current=new ArrayList<>(handlers.keySet()); }
+        synchronized(handlerStates) { current=new ArrayList<>(handlerStates.keySet()); }
         for(Object owner:current) {
             try {
                 ((Executor)executor.invoke(uiThread.get(owner))).execute(() -> {

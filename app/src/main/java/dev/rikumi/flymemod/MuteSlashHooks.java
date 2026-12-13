@@ -28,12 +28,14 @@ final class MuteSlashHooks {
     private final Consumer<Context> settings;
     private final BooleanSupplier enabled;
     private final ToIntFunction<ImageView> foreground;
-    private final Field iconField, streamField;
+    private final Field iconField, streamField, scaleSizeField;
     private final Map<ImageView, State> states = new WeakHashMap<>();
     private final Path speaker = speakerPath();
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Matrix matrix = new Matrix();
     private final Path transformed = new Path();
+    private float cachedSide = -1f, cachedLeft, cachedTop;
+    private int mediaMuteId = -1, mediaNormalId = -1, ringMuteId = -1, ringNormalId = -1;
     private final PorterDuffXfermode clear = new PorterDuffXfermode(PorterDuff.Mode.CLEAR);
 
     MuteSlashHooks(ClassLoader loader, Consumer<Context> settings, BooleanSupplier enabled,
@@ -43,11 +45,11 @@ final class MuteSlashHooks {
         Class<?> controller = loader.loadClass(CONTROLLER);
         iconField = controller.getField("mIcon");
         streamField = controller.getField("mCurrentStreamType");
+        scaleSizeField = controller.getField("SCALE_SIZE");
         controller.getMethod("onInit");
         controller.getMethod("onViewAttached");
         controller.getMethod("changeIconResource", int.class);
         controller.getMethod("setUpIconFrame", int.class, int.class, int.class);
-        controller.getField("SCALE_SIZE");
         controller.getMethod("onProgressChanged", int.class, int.class, int.class, int.class,
                 int.class, boolean.class, boolean.class, boolean.class, String.class);
         controller.getMethod("getTypeIconResId", int.class, boolean.class);
@@ -71,7 +73,7 @@ final class MuteSlashHooks {
             if (icon != null) {
                 dispatch(icon, speakerStream(stream) && value <= minimum);
                 State state = states.get(icon);
-                int scale = chain.getThisObject().getClass().getField("SCALE_SIZE").getInt(chain.getThisObject());
+                int scale = scaleSizeField.getInt(chain.getThisObject());
 
                 if (state != null) state.nativeMuteFrame = speakerStream(stream)
                         && (value == minimum || value / Math.max(1, scale) == 0);
@@ -92,13 +94,17 @@ final class MuteSlashHooks {
             settings.accept(icon.getContext());
             if (!enabled.getAsBoolean()) return chain.proceed();
             int resource = (Integer) chain.getArg(0);
-            for (String type : new String[]{"media", "ring"}) {
-                int muted = icon.getResources().getIdentifier("ic_qs_volume_" + type + "_mute", "drawable", "com.android.systemui");
-                if (muted != 0 && resource == muted) {
-                    int normal = icon.getResources().getIdentifier("ic_qs_volume_" + type, "drawable", "com.android.systemui");
-                    if (normal != 0) return chain.proceed(new Object[]{normal});
-                }
+            if (mediaMuteId < 0) {
+                android.content.res.Resources res = icon.getResources();
+                mediaMuteId = res.getIdentifier("ic_qs_volume_media_mute", "drawable", "com.android.systemui");
+                mediaNormalId = res.getIdentifier("ic_qs_volume_media", "drawable", "com.android.systemui");
+                ringMuteId = res.getIdentifier("ic_qs_volume_ring_mute", "drawable", "com.android.systemui");
+                ringNormalId = res.getIdentifier("ic_qs_volume_ring", "drawable", "com.android.systemui");
             }
+            if (mediaMuteId != 0 && resource == mediaMuteId && mediaNormalId != 0)
+                return chain.proceed(new Object[]{mediaNormalId});
+            if (ringMuteId != 0 && resource == ringMuteId && ringNormalId != 0)
+                return chain.proceed(new Object[]{ringNormalId});
             return chain.proceed();
         }, int.class);
         installer.hook(CONTROLLER, "getTypeIconResId", chain -> {
@@ -110,9 +116,10 @@ final class MuteSlashHooks {
                     ? chain.proceed(new Object[]{stream, false}) : chain.proceed();
         }, int.class, boolean.class);
         installer.hook(ImageView.class.getName(), "onDraw", chain -> {
+            if (!enabled.getAsBoolean() || states.isEmpty()) return chain.proceed();
             ImageView icon = (ImageView) chain.getThisObject();
             State state = states.get(icon);
-            if (state == null || !enabled.getAsBoolean()) return chain.proceed();
+            if (state == null) return chain.proceed();
             Canvas canvas = (Canvas) chain.getArg(0);
             int save = canvas.save();
 
@@ -195,22 +202,27 @@ final class MuteSlashHooks {
         int color = foreground.applyAsInt(icon);
         // View alpha is applied to the final composite by the existing slider tint.
         paint.setColor(color); paint.setStyle(Paint.Style.FILL); paint.setXfermode(null);
-        matrix.setScale(side / 24f, side / 24f); matrix.postTranslate(left, top);
-        speaker.transform(matrix, transformed);
+        if (cachedSide != side || cachedLeft != left || cachedTop != top) {
+            matrix.setScale(side / 24f, side / 24f); matrix.postTranslate(left, top);
+            speaker.transform(matrix, transformed);
+            cachedSide = side; cachedLeft = left; cachedTop = top;
+        }
+        if (progress <= 0f) {
+            canvas.drawPath(transformed, paint);
+            return;
+        }
         int layer = canvas.saveLayer(0, 0, icon.getWidth(), icon.getHeight(), null);
         canvas.drawPath(transformed, paint);
-        if (progress > 0f) {
-            float stroke = 2f * icon.getResources().getDisplayMetrics().density;
-            float startX = left + side * .15f, startY = top + side * .15f;
-            float endX = startX + side * .7f * progress, endY = startY + side * .7f * progress;
-            float offset = stroke / (float) Math.sqrt(2);
-            paint.setStyle(Paint.Style.STROKE); paint.setStrokeWidth(stroke); paint.setStrokeCap(Paint.Cap.ROUND);
+        float stroke = 2f * icon.getResources().getDisplayMetrics().density;
+        float startX = left + side * .15f, startY = top + side * .15f;
+        float endX = startX + side * .7f * progress, endY = startY + side * .7f * progress;
+        float offset = stroke / (float) Math.sqrt(2);
+        paint.setStyle(Paint.Style.STROKE); paint.setStrokeWidth(stroke); paint.setStrokeCap(Paint.Cap.ROUND);
 
-            paint.setXfermode(clear);
-            canvas.drawLine(startX - offset, startY + offset, endX - offset, endY + offset, paint);
-            paint.setXfermode(null);
-            canvas.drawLine(startX, startY, endX, endY, paint);
-        }
+        paint.setXfermode(clear);
+        canvas.drawLine(startX - offset, startY + offset, endX - offset, endY + offset, paint);
+        paint.setXfermode(null);
+        canvas.drawLine(startX, startY, endX, endY, paint);
         canvas.restoreToCount(layer);
         paint.setXfermode(null);
     }

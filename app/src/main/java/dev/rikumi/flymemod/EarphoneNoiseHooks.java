@@ -36,7 +36,7 @@ final class EarphoneNoiseHooks {
     private final BiConsumer<String,Throwable> log;
     private final Field iconField,streamField,seekBarField;
     private final Handler main=new Handler(Looper.getMainLooper());
-    private final Handler worker;
+    private volatile Handler worker;
     private final Map<ImageView,WeakReference<Object>> icons=new WeakHashMap<>();
     private final Map<ImageView,Drawable> originals=new WeakHashMap<>();
     private final Map<ImageView,Drawable> replacements=new WeakHashMap<>();
@@ -44,6 +44,13 @@ final class EarphoneNoiseHooks {
     private final Map<ViewGroup,EarphoneNoiseTouchGesture> touchGestures=new WeakHashMap<>();
     private final EarphoneNoiseState noiseState=new EarphoneNoiseState();
     private final EarphoneNoisePreview preview=new EarphoneNoisePreview();
+    private final Rect scratchRect=new Rect();
+    private Method getDevicesForStreamMethod;
+    private Method cancelAnimationMethod;
+    private Class<?> cancelAnimationClass;
+    private Context earphoneAppContext;
+    private int ancOffResId, ancOnResId, ancTransparentResId;
+    private boolean ancResIdsLoaded;
     private boolean audioCallbackRegistered;
     private final HeyMelodyNoiseController melody;
     private final Map<ImageView,Drawable> foregrounds=new WeakHashMap<>();
@@ -74,7 +81,7 @@ final class EarphoneNoiseHooks {
         public void onServiceConnected(ComponentName name,IBinder service){
             if(name.getClassName().endsWith("RemotePrefService"))appBinder=service;else binder=service;
             log.accept("Earphone service connected: " + name.getClassName(),null);
-            if(service==binder)worker.post(()->connectSystemService(service));
+            if(service==binder)worker().post(()->connectSystemService(service));
         }
         public void onServiceDisconnected(ComponentName name){
             if(name.getClassName().endsWith("RemotePrefService"))appBinder=null;else binder=null;
@@ -104,7 +111,20 @@ final class EarphoneNoiseHooks {
         seekBarField=owner.getField("mSeekBar");
         owner.getDeclaredMethod("changeIconResource",int.class);
         owner.getDeclaredMethod("setUpIconFrame",int.class,int.class,int.class);
-        HandlerThread thread=new HandlerThread("FlymeModEarphone");thread.start();worker=new Handler(thread.getLooper());
+        try { getDevicesForStreamMethod = AudioManager.class.getMethod("getDevicesForStream", int.class); }
+        catch (NoSuchMethodException ignored) {}
+    }
+    private Handler worker() {
+        Handler h = worker;
+        if (h != null) return h;
+        synchronized (this) {
+            if (worker == null) {
+                HandlerThread thread = new HandlerThread("FlymeModEarphone");
+                thread.start();
+                worker = new Handler(thread.getLooper());
+            }
+            return worker;
+        }
     }
     void install(SignalHooks.Installer installer,ClassLoader loader,Consumer<Method> deoptimizer) throws ReflectiveOperationException {
         installer.hook(OWNER,"changeIconResource",chain->{
@@ -128,14 +148,14 @@ final class EarphoneNoiseHooks {
             return chain.proceed();
         },int.class,int.class,int.class);
         installer.hook("android.widget.ImageView","onDraw",chain->{
-            if(icons.containsKey(chain.getThisObject())&&enabled.getAsBoolean()&&!polling)start();
+            if(!polling && enabled.getAsBoolean() && !icons.isEmpty() && icons.containsKey(chain.getThisObject()))start();
             return chain.proceed();
         },android.graphics.Canvas.class);
         installer.hook("android.view.View","performClick",chain->{
-            if(chain.getThisObject() instanceof ImageView icon&&icons.containsKey(icon)
-                    &&enabled.getAsBoolean()&&deviceId!=null&&mode>=1&&media(icon)){
+            if(deviceId!=null&&mode>=1&&enabled.getAsBoolean()&&!icons.isEmpty()
+                    &&chain.getThisObject() instanceof ImageView icon&&icons.containsKey(icon)&&media(icon)){
                 String id=deviceId;
-                worker.post(()->{
+                worker().post(()->{
                     try{
                         if(!enabled.getAsBoolean()||!id.equals(deviceId))return;
                         if(id.startsWith("melody:")){
@@ -160,6 +180,8 @@ final class EarphoneNoiseHooks {
             return chain.proceed();
         });
         installer.hook("android.view.ViewGroup","dispatchTouchEvent",chain->{
+            if(touchGestures.isEmpty()&&(clickable.isEmpty()||deviceId==null||mode<1||!enabled.getAsBoolean()))
+                return chain.proceed();
             ViewGroup parent=(ViewGroup)chain.getThisObject();
             MotionEvent event=(MotionEvent)chain.getArg(0);
             int action=event.getActionMasked();
@@ -192,9 +214,13 @@ final class EarphoneNoiseHooks {
             return true;
         },MotionEvent.class);
 
-        for(Method method:loader.loadClass(OWNER).getDeclaredMethods())
+        for(Method method:loader.loadClass(OWNER).getDeclaredMethods()) {
+            String mName=method.getName();
             if(!java.lang.reflect.Modifier.isAbstract(method.getModifiers())
-                    &&!java.lang.reflect.Modifier.isNative(method.getModifiers()))deoptimizer.accept(method);
+                    &&!java.lang.reflect.Modifier.isNative(method.getModifiers())
+                    &&(mName.contains("Icon")||mName.contains("icon")||mName.contains("Volume")||mName.contains("Stream")||mName.contains("update")))
+                deoptimizer.accept(method);
+        }
         log.accept("Earphone noise-control hooks registered",null);
     }
     private void track(ImageView icon,Object owner){
@@ -265,9 +291,9 @@ final class EarphoneNoiseHooks {
     private final Runnable tick=new Runnable(){public void run(){
         if(!enabled.getAsBoolean()){polling=false;return;}
         boolean visible=false;
-        for(ImageView icon:icons.keySet())if(icon.isShown()&&icon.getGlobalVisibleRect(new Rect())&&media(icon)){visible=true;break;}
+        for(ImageView icon:icons.keySet())if(icon.isShown()&&icon.getGlobalVisibleRect(scratchRect)&&media(icon)){visible=true;break;}
         if(!visible){polling=false;deviceId=null;mode=0;apply(0);return;}
-        worker.post(()->{
+        worker().post(()->{
             try{read();}catch(Exception error){
                 status("State query failed: "+error.getClass().getSimpleName()+": "+error.getMessage());
                 if(!showCachedOutput()){deviceId=null;mode=0;main.post(()->apply(0));}
@@ -391,10 +417,12 @@ final class EarphoneNoiseHooks {
     private String string(int code,String id) throws Exception{Parcel reply=request(code,id,null);try{return reply.readString();}finally{reply.recycle();}}
     private boolean media(ImageView icon){
         try{
-            Object owner=icons.get(icon).get();
+            WeakReference<Object> ref=icons.get(icon);
+            Object owner=ref==null?null:ref.get();
             if(owner==null||streamField.getInt(owner)!=AudioManager.STREAM_MUSIC)return false;
+            if(getDevicesForStreamMethod==null)return false;
             AudioManager audio=icon.getContext().getSystemService(AudioManager.class);
-            int devices=(Integer)AudioManager.class.getMethod("getDevicesForStream",int.class).invoke(audio,AudioManager.STREAM_MUSIC);
+            int devices=(Integer)getDevicesForStreamMethod.invoke(audio,AudioManager.STREAM_MUSIC);
             return (devices&(0x80|0x100|0x200|0x20000000))!=0;
         }catch(ReflectiveOperationException|RuntimeException error){return false;}
     }
@@ -413,9 +441,18 @@ final class EarphoneNoiseHooks {
     private void paint(ImageView icon,int value){
         if(!media(icon))return;
         try{
-            Context app=icon.getContext().createPackageContext("com.meizu.earphone",0);
-            String name=value==3?"dc_icon_anc_transparent_normal":value==2?"dc_icon_anc_on_normal":"dc_icon_anc_off_normal";
-            int res=app.getResources().getIdentifier(name,"drawable","com.meizu.earphone");
+            Context app=earphoneAppContext;
+            if(app==null){
+                app=icon.getContext().createPackageContext("com.meizu.earphone",0);
+                earphoneAppContext=app;
+            }
+            if(!ancResIdsLoaded){
+                ancOffResId=app.getResources().getIdentifier("dc_icon_anc_off_normal","drawable","com.meizu.earphone");
+                ancOnResId=app.getResources().getIdentifier("dc_icon_anc_on_normal","drawable","com.meizu.earphone");
+                ancTransparentResId=app.getResources().getIdentifier("dc_icon_anc_transparent_normal","drawable","com.meizu.earphone");
+                ancResIdsLoaded=true;
+            }
+            int res=value==3?ancTransparentResId:value==2?ancOnResId:ancOffResId;
             if(res==0)return;
             if(!clickable.containsKey(icon)){
                 clickable.put(icon,icon.isClickable());
@@ -423,7 +460,12 @@ final class EarphoneNoiseHooks {
                 icon.setForeground(EarphoneNoiseRipple.create());
             }
             icon.setClickable(true);
-            icon.getClass().getMethod("cancelAnimation").invoke(icon);
+            Class<?> iconCls=icon.getClass();
+            if(cancelAnimationMethod==null||cancelAnimationClass!=iconCls){
+                cancelAnimationMethod=iconCls.getMethod("cancelAnimation");
+                cancelAnimationClass=iconCls;
+            }
+            cancelAnimationMethod.invoke(icon);
             Drawable replacement=app.getDrawable(res);
             replacements.put(icon,replacement);icon.setImageDrawable(replacement);
         }catch(Exception error){log.accept("Cannot load Meizu noise-control icon",error);}

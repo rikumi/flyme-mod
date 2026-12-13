@@ -27,9 +27,12 @@ final class DndTileHooks {
         installer.hook(specs, "isDndTile", chain -> matches(chain.getArg(0)) ? true : chain.proceed(), String.class);
         installer.hook(types, "getTileType", chain -> matches(chain.getArg(0))
                 ? chain.proceed(new Object[]{"dnd"}) : chain.proceed(), String.class);
+        installer.hook("com.android.systemui.qs.tileimpl.QSIconViewImpl", "getCircleIconBgColor", chain ->
+                matches(chain.getArg(0)) ? chain.proceed(new Object[]{"dnd", chain.getArg(1)}) : chain.proceed(),
+                String.class, int.class);
         for (String name : new String[]{factory, specs, types,
                 "com.flyme.systemui.controlcenter.phone.MzQSPanelController",
-                "com.flyme.systemui.qs.tileimpl.QSTileViewImpl"}) {
+                "com.android.systemui.qs.tileimpl.QSTileViewImpl"}) {
             for (Method method : loader.loadClass(name).getDeclaredMethods()) {
                 if (method.getName().equals("createTile") || method.getName().equals("createTileInternal")
                         || method.getName().equals("isDndTile") || method.getName().equals("getTileType")

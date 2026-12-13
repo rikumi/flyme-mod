@@ -14,14 +14,20 @@ import java.util.function.Consumer;
 
 final class CardIconLayoutHooks {
     private static final String TILE = "com.android.systemui.qs.tileimpl.QSTileViewImpl";
+    private static final String SQUARE = "com.flyme.systemui.qs.tileimpl.SquareQSTileViewImpl";
     private static final String DEVICE = "com.flyme.systemui.qs.tileimpl.DeviceCenterQSTileViewImpl";
     private static final String ICON = "com.android.systemui.qs.tileimpl.QSIconViewImpl";
+    private static final String EDIT_PANEL = "com.flyme.systemui.controlcenter.qs.customize.TileWidgetLayoutContainer";
     private final Consumer<Context> settings;
     private final BooleanSupplier optimize;
     private final BiConsumer<String, Throwable> log;
-    private final Class<?> stateClass, tileClass;
-    private final Field iconState, glyphField;
-    private final Method circleTint, circleColor;
+    private final Class<?> stateClass, tileClass, tileViewClass, squareClass, deviceClass, recordClass;
+    private final Field iconState, glyphField, addCircleIconBgField, circleIconFrameField,
+            circleBgSizeField, circleBgSizeForMaxField, isMaxField, recordSpecField, recordTileViewField;
+    private final Method circleTint, circleColor, setShouldAddCircleIconBg, iconAttached, iconDetached,
+            getTileOrientationMethod;
+    private int circleIconSizeId = Integer.MIN_VALUE;
+    private int qsIconSizeId = Integer.MIN_VALUE;
     private final CardIconOverflow overflow = new CardIconOverflow();
     private final Map<View, Boolean> cards = new WeakHashMap<>();
     private final Map<View, Saved> originals = new WeakHashMap<>();
@@ -31,27 +37,60 @@ final class CardIconLayoutHooks {
         this.settings = settings; this.optimize = optimize; this.log = log;
         stateClass = loader.loadClass("com.android.systemui.plugins.qs.QSTile$State");
         tileClass = loader.loadClass("com.android.systemui.plugins.qs.QSTile");
+        recordClass = loader.loadClass("com.android.systemui.qs.QSPanelControllerBase$TileRecord");
+        recordSpecField = recordClass.getField("spec");
+        recordTileViewField = recordClass.getField("tileView");
         Class<?> icon = loader.loadClass(ICON);
         iconState = icon.getField("mIconState"); glyphField = icon.getField("mIcon");
+        addCircleIconBgField = icon.getField("mAddCircleIconBg");
+        circleIconFrameField = icon.getField("mCircleIconFrame");
+        circleBgSizeField = icon.getField("mCircleBgSize");
+        circleBgSizeForMaxField = icon.getField("mCircleBgSizeForMax");
+        isMaxField = icon.getField("mIsMax");
         circleTint = icon.getMethod("setCircleIconBg", int.class);
         circleColor = icon.getMethod("getCircleIconBgColor", String.class, int.class);
+        setShouldAddCircleIconBg = icon.getMethod("setShouldAddCircleIconBg", boolean.class);
+        iconAttached = icon.getDeclaredMethod("onAttachedToWindow");
+        iconAttached.setAccessible(true);
+        iconDetached = icon.getDeclaredMethod("onDetachedFromWindow");
+        iconDetached.setAccessible(true);
         Class<?> tile = loader.loadClass(TILE);
-        for (String name : new String[]{"tileSpec", "labelContainer"}) tile.getField(name);
+        tileViewClass = tile;
+        squareClass = loader.loadClass(SQUARE);
+        getTileOrientationMethod = tile.getMethod("getTileOrientation");
+        tile.getField("labelContainer");
         Class<?> device = loader.loadClass(DEVICE);
+        deviceClass = device;
         for (String name : new String[]{"container", "deviceCenterText", "tileIcon", "secondIcon", "thirdIcon"}) device.getField(name);
     }
 
     void install(SignalHooks.Installer installer) {
+        installer.hook(EDIT_PANEL, "createTileView", chain -> {
+            Object result = chain.proceed();
+            Object record = chain.getArg(0);
+            if (record != null) {
+                String spec = (String) recordSpecField.get(record);
+                Object tileView = recordTileViewField.get(record);
+                if (isDndSpec(spec) && tileView instanceof View view && isHorizontalTile(view)) {
+                    ensureDndCircleIcon(view);
+                }
+            }
+            return result;
+        }, recordClass);
         installer.hook(TILE, "init", chain -> {
             View tile = (View) chain.getThisObject();
-            Object spec = tileClass.getMethod("getTileSpec").invoke(chain.getArg(0));
-            if ("dnd".equals(spec)) cards.put(tile, true);
+            if (isHorizontalTile(tile)) cards.put(tile, true);
             return chain.proceed();
         }, tileClass);
         for (String type : new String[]{TILE, DEVICE}) {
             installer.hook(type, "handleStateChanged", chain -> {
                 View card = (View) chain.getThisObject();
-                if ("dnd".equals(stateClass.getField("spec").get(chain.getArg(0)))) cards.put(card, true);
+                if (TILE.equals(type) && isHorizontalTile(card)) {
+                    Object state = chain.getArg(0);
+                    String spec = state == null ? null : (String) stateClass.getField("spec").get(state);
+                    if (isDndSpec(spec)) ensureDndCircleIcon(card);
+                }
+                if (target(card)) cards.put(card, true);
                 Object result = chain.proceed(); apply(card); return result;
             }, stateClass);
             installer.hook(type, "updateResources", chain -> {
@@ -77,6 +116,28 @@ final class CardIconLayoutHooks {
         }
     }
 
+    private static boolean isDndSpec(String spec) {
+        return "dnd".equals(spec) || DndTileService.SPEC.equals(spec) || DndTileService.FULL_SPEC.equals(spec);
+    }
+
+    private void ensureDndCircleIcon(View card) {
+        try {
+            View icon = (View) field(card, "icon");
+            if (icon == null) return;
+            boolean already = addCircleIconBgField.getBoolean(icon);
+            if (!already) {
+                setShouldAddCircleIconBg.invoke(icon, true);
+            }
+            if (icon.isAttachedToWindow() && circleIconFrameField.get(icon) == null) {
+                iconDetached.invoke(icon);
+                iconAttached.invoke(icon);
+                icon.requestLayout();
+            }
+        } catch (ReflectiveOperationException | RuntimeException error) {
+            log.accept("Cannot enable circle icon background on DND 2x1 tile", error);
+        }
+    }
+
     void refresh() {
         for (View card : new ArrayList<>(cards.keySet())) if (card != null) {
             try { card.getClass().getMethod("updateResources").invoke(card); }
@@ -84,11 +145,15 @@ final class CardIconLayoutHooks {
         }
     }
 
-    private boolean target(View view) {
-        if (DEVICE.equals(view.getClass().getName()) || cards.containsKey(view)) return true;
-        if (!TILE.equals(view.getClass().getName())) return false;
-        try { return "dnd".equals(view.getClass().getField("tileSpec").get(view)); }
+    private boolean isHorizontalTile(View view) {
+        if (!tileViewClass.isInstance(view) || squareClass.isInstance(view)) return false;
+        try { return (Integer) getTileOrientationMethod.invoke(view) == 0; }
         catch (ReflectiveOperationException ignored) { return false; }
+    }
+
+    private boolean target(View view) {
+        if (deviceClass.isInstance(view)) return true;
+        return isHorizontalTile(view);
     }
 
     private View ancestor(View view) {
@@ -100,18 +165,40 @@ final class CardIconLayoutHooks {
     private void apply(View card) throws ReflectiveOperationException {
         if (!target(card)) return;
         cards.put(card, true); settings.accept(card.getContext());
-        boolean device = DEVICE.equals(card.getClass().getName());
+        boolean device = deviceClass.isInstance(card);
         View padding = device ? (View) field(card, "container") : card;
         View label = device ? (View) field(card, "deviceCenterText") : (View) field(card, "labelContainer");
         if (padding == null || label == null) return;
+        boolean optimized = optimize.getAsBoolean();
         restore(padding); restore(label);
         if (!device && label.getLayoutParams() instanceof ViewGroup.MarginLayoutParams params) {
-
-            int circleId = card.getResources().getIdentifier("circle_qs_icon_size", "dimen", "com.android.systemui");
-            if (circleId != 0) {
-                int gap = labelGap(card);
-                int margin = card.getResources().getDimensionPixelSize(circleId) + gap;
-                if (params.getMarginStart() != margin) { params.setMarginStart(margin); label.setLayoutParams(params); }
+            View iconView = (View) field(card, "icon");
+            boolean hasCircle = iconView != null && addCircleIconBgField.getBoolean(iconView);
+            int leadingSize = 0;
+            if (hasCircle) {
+                int measuredCircle = isMaxField.getBoolean(iconView)
+                        ? circleBgSizeForMaxField.getInt(iconView) : circleBgSizeField.getInt(iconView);
+                if (measuredCircle > 0) {
+                    leadingSize = measuredCircle;
+                } else {
+                    if (circleIconSizeId == Integer.MIN_VALUE) {
+                        circleIconSizeId = card.getResources().getIdentifier("circle_qs_icon_size", "dimen", "com.android.systemui");
+                    }
+                    if (circleIconSizeId != 0) leadingSize = card.getResources().getDimensionPixelSize(circleIconSizeId);
+                }
+            } else if (optimized) {
+                if (qsIconSizeId == Integer.MIN_VALUE) {
+                    qsIconSizeId = card.getResources().getIdentifier("qs_icon_size", "dimen", "com.android.systemui");
+                }
+                if (qsIconSizeId != 0) leadingSize = card.getResources().getDimensionPixelSize(qsIconSizeId);
+            }
+            if (leadingSize > 0) {
+                int margin = leadingSize + labelGap(card);
+                if (params.getMarginStart() != margin) {
+                    if (optimized) remember(label);
+                    params.setMarginStart(margin);
+                    label.setLayoutParams(params);
+                }
             }
         }
         for (String name : device ? new String[]{"tileIcon", "secondIcon", "thirdIcon"} : new String[]{"icon"}) {
@@ -119,7 +206,6 @@ final class CardIconLayoutHooks {
             if (icon == null) continue;
             View glyph = (View) glyphField.get(icon);
             if (glyph == null) continue;
-            boolean optimized = optimize.getAsBoolean();
             overflow.apply(icon, card, optimized);
             View circle = (View) field(icon, "mCircleIconBg");
             if (optimized && circle != null) {

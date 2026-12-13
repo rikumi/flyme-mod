@@ -29,7 +29,7 @@ final class NightModeBlacklistHooks {
                  BiConsumer<String, Throwable> log) throws ReflectiveOperationException {
         Class<?> type = Class.forName(TYPE, false, loader);
         Field application = type.getDeclaredField("mApplication"); application.setAccessible(true);
-        Method refresh = type.getDeclaredMethod("onBlackListChanged");
+        Method refresh = type.getDeclaredMethod("onBlackListChanged"); refresh.setAccessible(true);
         Field mode = type.getDeclaredField("mMzNightModeUseOf"); mode.setAccessible(true);
         Field initialized = type.getDeclaredField("mHaveInit"); initialized.setAccessible(true);
         Field black = type.getDeclaredField("mAppBlackList"); black.setAccessible(true);

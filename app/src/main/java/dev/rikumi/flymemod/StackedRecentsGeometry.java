@@ -4,6 +4,8 @@ final class StackedRecentsGeometry {
     private static final double LOG_TWO = Math.log(2d);
     private static final float LEFT_EFFECT_START = 1.25f;
     private static final float LEFT_CULL_DISTANCE = 3f;
+    private static final float RIGHT_SCALE_STEP = .05f;
+    private static final float RIGHT_SCALE_MAX = 1.14f;
 
     static float curve(float distance) {
         return Float.isFinite(distance) ? (float) (Math.log1p(Math.abs(distance)) / LOG_TWO) : 0f;
@@ -23,7 +25,7 @@ final class StackedRecentsGeometry {
     static float scale(float distance) {
         float amount = curve(distance);
         return distance < 0f ? Math.max(.72f, 1f - .065f * amount)
-                : Math.min(1.22f, 1f + .08f * amount);
+                : Math.min(RIGHT_SCALE_MAX, 1f + RIGHT_SCALE_STEP * amount);
     }
 
     static float entryScale(float nativeScale, float startScale, float stackScale,
@@ -83,7 +85,7 @@ final class StackedRecentsGeometry {
             this.inset = inset;
             float amount = curve(distance);
             scale = distance < 0f ? Math.max(.72f, 1f - .065f * amount)
-                    : Math.min(1.22f, 1f + .08f * amount);
+                    : Math.min(RIGHT_SCALE_MAX, 1f + RIGHT_SCALE_STEP * amount);
             offset = distance < 0f ? -(anchor + inset) * (amount / (amount + 3f))
                     : size * .425f * distance * (1f + amount);
             float fade = distance < -LEFT_EFFECT_START ? curve(distance + LEFT_EFFECT_START) : 0f;

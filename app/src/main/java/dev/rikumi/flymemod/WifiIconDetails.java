@@ -8,6 +8,8 @@ import android.graphics.Typeface;
 
 /** Small status indicators kept within the Wi-Fi icon's existing measured slot. */
 final class WifiIconDetails {
+    private static final Typeface BOLD_SANS = Typeface.create("sans-serif", Typeface.BOLD);
+    private static final java.util.regex.Pattern VERSION_PATTERN = java.util.regex.Pattern.compile("stat_sys_wifi_(\\d+)_signal_.*");
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Path path = new Path();
     boolean incoming, outgoing, showActivity, showVersion;
@@ -29,7 +31,7 @@ final class WifiIconDetails {
             if (incoming) triangle(canvas, bounds.left + unit + activityOffset, bottom - activityOffsetY - 2f * unit, unit, false);
         }
         if (showVersion && version > 0) {
-            paint.setTypeface(Typeface.create("sans-serif", Typeface.BOLD));
+            paint.setTypeface(BOLD_SANS);
             paint.setTextSize(5f * unit);
             paint.setTextAlign(Paint.Align.RIGHT);
             canvas.drawText(Integer.toString(version), bounds.right - unit - versionOffset, bottom - versionOffsetY - paint.descent(), paint);
@@ -46,7 +48,7 @@ final class WifiIconDetails {
     }
 
     static int version(String resource) {
-        java.util.regex.Matcher match = java.util.regex.Pattern.compile("stat_sys_wifi_(\\d+)_signal_.*").matcher(resource);
+        java.util.regex.Matcher match = VERSION_PATTERN.matcher(resource);
         return match.matches() ? Integer.parseInt(match.group(1)) : 0;
     }
 }

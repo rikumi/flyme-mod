@@ -22,8 +22,15 @@ final class RecentsThumbnailBorderHooks {
     private final Object outlines;
     private final Paint stroke=new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Map<View,Boolean> views=Collections.synchronizedMap(new WeakHashMap<>());
+    private final Map<View,CachedPath> legacyPaths=new WeakHashMap<>();
+    private volatile boolean enabled;
+    private volatile boolean deoptimized;
+    private Consumer<Method> deoptimizer;
     private final SharedPreferences.OnSharedPreferenceChangeListener changes=(prefs,key) -> {
         if(key!=null && !ModuleSettings.DARK_SYSTEM_APP_BLACK_BACKGROUND.equals(key))return;
+        boolean next=prefs.getBoolean(ModuleSettings.DARK_SYSTEM_APP_BLACK_BACKGROUND, false);
+        enabled=next;
+        if(next)ensureDeoptimized();
         ArrayList<View> current;
         synchronized(views) { current=new ArrayList<>(views.keySet()); }
         for(View view:current)if(view!=null)view.postInvalidate();
@@ -43,30 +50,40 @@ final class RecentsThumbnailBorderHooks {
         outlinePath=paths.getMethod("getPath",int.class,int.class,int.class,int.class,float.class,float.class);
         stroke.setStyle(Paint.Style.STROKE);
         stroke.setColor(Color.argb(20,255,255,255));
+        enabled=preferences.getBoolean(ModuleSettings.DARK_SYSTEM_APP_BLACK_BACKGROUND, false);
         preferences.registerOnSharedPreferenceChangeListener(changes);
     }
 
+    private void ensureDeoptimized() {
+        Consumer<Method> target=deoptimizer;
+        if(deoptimized || target==null)return;
+        deoptimized=true;
+        try {
+            target.accept(View.class.getDeclaredMethod("draw",Canvas.class));
+            target.accept(View.class.getDeclaredMethod("updateDisplayListIfDirty"));
+        } catch(ReflectiveOperationException ignored) {}
+    }
+
     void install(SignalHooks.Installer installer,Consumer<Method> deoptimize) throws ReflectiveOperationException {
+        deoptimizer=deoptimize;
         installer.hook(legacy.getName(),"onDraw",chain -> {
             Object result=chain.proceed();
-            draw((View)chain.getThisObject(),(Canvas)chain.getArg(0),false);
+            if(enabled)draw((View)chain.getThisObject(),(Canvas)chain.getArg(0),false);
             return result;
         },Canvas.class);
         // Refactored thumbnails inherit FrameLayout's dispatchDraw rather than onDraw.
         installer.hook("android.view.ViewGroup","dispatchDraw",chain -> {
             Object result=chain.proceed();
-            if(modern.isInstance(chain.getThisObject()))
+            if(enabled && modern.isInstance(chain.getThisObject()))
                 draw((View)chain.getThisObject(),(Canvas)chain.getArg(0),true);
             return result;
         },Canvas.class);
-        deoptimize.accept(View.class.getDeclaredMethod("draw",Canvas.class));
-        deoptimize.accept(View.class.getDeclaredMethod("updateDisplayListIfDirty"));
+        if(enabled)ensureDeoptimized();
     }
 
     private void draw(View view,Canvas canvas,boolean refactored) throws ReflectiveOperationException {
-        views.put(view,true);
-        if(!preferences.getBoolean(ModuleSettings.DARK_SYSTEM_APP_BLACK_BACKGROUND, false)
-                || view.getWidth()<=0 || view.getHeight()<=0)return;
+        if(view.getWidth()<=0 || view.getHeight()<=0)return;
+        views.put(view,Boolean.TRUE);
         Path path;
         if(refactored) {
             if((Float)modernCorner.invoke(view)<=0f)return;
@@ -77,7 +94,14 @@ final class RecentsThumbnailBorderHooks {
             if(params==null)return;
             float radius=(Float)corner.invoke(params);
             if(radius<=0f)return;
-            path=(Path)outlinePath.invoke(outlines,0,0,view.getWidth(),view.getHeight(),.2f,radius);
+            CachedPath cached=legacyPaths.get(view);
+            int w=view.getWidth(),h=view.getHeight();
+            if(cached==null || cached.width!=w || cached.height!=h || cached.radius!=radius) {
+                path=(Path)outlinePath.invoke(outlines,0,0,w,h,.2f,radius);
+                legacyPaths.put(view,new CachedPath(w,h,radius,path));
+            } else {
+                path=cached.path;
+            }
         }
         if(path==null || path.isEmpty())return;
         int save=canvas.save();
@@ -88,4 +112,6 @@ final class RecentsThumbnailBorderHooks {
             canvas.drawPath(path,stroke);
         } finally { canvas.restoreToCount(save); }
     }
+
+    private record CachedPath(int width,int height,float radius,Path path) {}
 }

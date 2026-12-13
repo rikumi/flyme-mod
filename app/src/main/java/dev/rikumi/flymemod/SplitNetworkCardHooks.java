@@ -29,8 +29,17 @@ final class SplitNetworkCardHooks {
     interface IconTint { void apply(ImageView icon, int color) throws ReflectiveOperationException; }
     private final IconTint iconTint;
     private final BiConsumer<String, Throwable> log;
-    private final Class<?> stateClass, tileClass, expandableClass;
+    private final Class<?> networkClass, stateClass, tileClass, expandableClass;
     private final Method fromView, backgroundColor, circleColor, circleTint, iconColor;
+    private final Method labelColor, secondaryLabelColor, updateAllColorsMethod, updateResourcesMethod;
+    private final Field wifiContainerField, mobileContainerField, bluetoothContainerField;
+    private final Field wifiTextContainerField, bluetoothTextContainerField;
+    private final Field wifiIconField, bluetoothIconField, wifiChevronField, bluetoothChevronField;
+    private final Field lastWifiSnapshotField, lastBluetoothSnapshotField;
+    private final Field iconGlyphField, iconCircleBgField;
+    private volatile Field snapshotStateField, snapshotShowSideViewField;
+    private int verticalGapDimenId = -1, horizontalGapDimenId = -1;
+    private int tileBgDrawableId = -1, bgLayerId = -1, cornerRadiusDimenId = -1;
     private final Object companion;
     private final java.lang.reflect.Constructor<?> smoothDrawable;
     private final Method smoothRadius, smoothOutline;
@@ -60,8 +69,22 @@ final class SplitNetworkCardHooks {
         gridClass = loader.loadClass("com.flyme.systemui.controlcenter.qs.UnifiedTileLayout");
         horizontalGap = gridClass.getField("mCellMarginHorizontal");
         Class<?> network = loader.loadClass(NETWORK);
-        for (String field : new String[]{"wifiContainer", "mobileContainer", "bluetoothContainer",
-                "wifiIcon", "bluetoothIcon", "wifiChevron", "bluetoothChevron", "lastWifiSnapshot", "lastBluetoothSnapshot"}) network.getField(field);
+        networkClass = network;
+        wifiContainerField = network.getField("wifiContainer");
+        mobileContainerField = network.getField("mobileContainer");
+        bluetoothContainerField = network.getField("bluetoothContainer");
+        wifiTextContainerField = network.getField("wifiTextContainer");
+        bluetoothTextContainerField = network.getField("bluetoothTextContainer");
+        wifiIconField = network.getField("wifiIcon");
+        bluetoothIconField = network.getField("bluetoothIcon");
+        wifiChevronField = network.getField("wifiChevron");
+        bluetoothChevronField = network.getField("bluetoothChevron");
+        lastWifiSnapshotField = network.getField("lastWifiSnapshot");
+        lastBluetoothSnapshotField = network.getField("lastBluetoothSnapshot");
+        labelColor = network.getMethod("getLabelColorForState", int.class);
+        secondaryLabelColor = network.getMethod("getSecondaryLabelColorForState", int.class);
+        updateAllColorsMethod = network.getMethod("updateAllColors", String.class, int.class, int.class);
+        updateResourcesMethod = network.getMethod("updateResources");
         stateClass = loader.loadClass("com.android.systemui.plugins.qs.QSTile$State");
         tileClass = loader.loadClass("com.android.systemui.plugins.qs.QSTile");
         expandableClass = loader.loadClass("com.android.systemui.animation.Expandable");
@@ -69,6 +92,8 @@ final class SplitNetworkCardHooks {
         fromView = companion.getClass().getMethod("fromView", View.class);
         backgroundColor = network.getMethod("getBackgroundColorForState", int.class);
         Class<?> icon = loader.loadClass("com.android.systemui.qs.tileimpl.QSIconViewImpl");
+        iconGlyphField = icon.getField("mIcon");
+        iconCircleBgField = icon.getField("mCircleIconBg");
         circleColor = icon.getMethod("getCircleIconBgColor", String.class, int.class);
         circleTint = icon.getMethod("setCircleIconBg", int.class);
         iconColor = icon.getMethod("getIconColorForState", int.class);
@@ -110,8 +135,9 @@ final class SplitNetworkCardHooks {
             String prefix = "wifi".equals(spec) ? "wifi" : "bt".equals(spec) ? "bluetooth" : null;
             if (style.getAsInt() == 0 || prefix == null) return chain.proceed();
             Object[] args = chain.getArgs().toArray();
-            args[1] = card.getClass().getMethod("getLabelColorForState", int.class).invoke(card, state(card,prefix));
-            args[2] = card.getClass().getMethod("getSecondaryLabelColorForState", int.class).invoke(card, state(card,prefix));
+            int currentState = state(card, prefix);
+            args[1] = labelColor.invoke(card, currentState);
+            args[2] = secondaryLabelColor.invoke(card, currentState);
             Object result = chain.proceed(args);
             tintRow(card, prefix);
             return result;
@@ -128,7 +154,7 @@ final class SplitNetworkCardHooks {
                         (instance, invoked, args) -> {
                             settings.accept(card.getContext());
                             Object delegate = style.getAsInt() != 0
-                                    ? fromView.invoke(companion, field(card, prefix + "Container")) : original;
+                                    ? fromView.invoke(companion, ("wifi".equals(prefix) ? wifiContainerField : bluetoothContainerField).get(card)) : original;
                             try { return invoked.invoke(delegate, args); }
                             catch (java.lang.reflect.InvocationTargetException error) { throw error.getCause(); }
                         });
@@ -143,7 +169,7 @@ final class SplitNetworkCardHooks {
             if (card == null) continue;
             try {
                 // Native resource refresh also restores the foreground after disabling.
-                card.getClass().getMethod("updateResources").invoke(card);
+                updateResourcesMethod.invoke(card);
             } catch (ReflectiveOperationException | RuntimeException error) {
                 log.accept("Cannot refresh split network card", error);
             }
@@ -153,23 +179,26 @@ final class SplitNetworkCardHooks {
     private void apply(View card) throws ReflectiveOperationException {
         cards.put(card, true);
         settings.accept(card.getContext());
-        LinearLayout wifi = (LinearLayout) field(card, "wifiContainer");
-        LinearLayout mobile = (LinearLayout) field(card, "mobileContainer");
-        LinearLayout bt = (LinearLayout) field(card, "bluetoothContainer");
+        LinearLayout wifi = (LinearLayout) wifiContainerField.get(card);
+        LinearLayout mobile = (LinearLayout) mobileContainerField.get(card);
+        LinearLayout bt = (LinearLayout) bluetoothContainerField.get(card);
         if (wifi == null || mobile == null || bt == null || !(wifi.getParent() instanceof View wrapper)) return;
         if (style.getAsInt() == 0) {
             restore(card); restore(wrapper); restore(wifi); restore(bt); restore(mobile);
             horizontalCards.remove(card);
-            for (String prefix : new String[]{"wifi", "bluetooth"}) {
-                Object icon = field(card, prefix + "Icon");
-                restore((View) field(card, prefix + "TextContainer"));
-                View chevron = (View) field(card, prefix + "Chevron");
+            for (int idx = 0; idx < 2; idx++) {
+                boolean isWifi = idx == 0;
+                String prefix = isWifi ? "wifi" : "bluetooth";
+                Object icon = (isWifi ? wifiIconField : bluetoothIconField).get(card);
+                restore((View) (isWifi ? wifiTextContainerField : bluetoothTextContainerField).get(card));
+                View chevron = (View) (isWifi ? wifiChevronField : bluetoothChevronField).get(card);
                 restore(chevron);
-                Object snapshot = field(card, prefix.equals("wifi") ? "lastWifiSnapshot" : "lastBluetoothSnapshot");
-                if (snapshot != null) chevron.setVisibility(snapshot.getClass().getField("showSideView").getBoolean(snapshot) ? View.VISIBLE : View.GONE);
+                Object snapshot = (isWifi ? lastWifiSnapshotField : lastBluetoothSnapshotField).get(card);
+                if (snapshot != null) chevron.setVisibility(snapshotShowSideView(snapshot) ? View.VISIBLE : View.GONE);
                 restoreIcon((View) icon);
-                circleTint.invoke(icon, circleColor.invoke(icon, prefix.equals("wifi") ? "wifi" : "bt", state(card, prefix)));
-                restoreIconColor((View) icon, state(card, prefix));
+                int currentState = state(card, prefix);
+                circleTint.invoke(icon, circleColor.invoke(icon, isWifi ? "wifi" : "bt", currentState));
+                restoreIconColor((View) icon, currentState);
             }
             updateContours(card);
             return;
@@ -187,19 +216,20 @@ final class SplitNetworkCardHooks {
             int orientation = horizontal ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL;
             if (linear.getOrientation() != orientation) linear.setOrientation(orientation);
         }
-        int gap = horizontal ? horizontalGap(card) : resourceGap(card, "qs_tile_margin_vertical");
+        int gap = horizontal ? horizontalGap(card) : verticalGap(card);
         if (horizontal) horizontalCards.put(card, gap);
-        for (String prefix : new String[]{"wifi", "bluetooth"}) {
-            LinearLayout row = prefix.equals("wifi") ? wifi : bt;
-            View chevron = (View) field(card, prefix + "Chevron");
+        for (int idx = 0; idx < 2; idx++) {
+            boolean isWifi = idx == 0;
+            String prefix = isWifi ? "wifi" : "bluetooth";
+            LinearLayout row = isWifi ? wifi : bt;
+            View chevron = (View) (isWifi ? wifiChevronField : bluetoothChevronField).get(card);
             remember(chevron);
-            Object snapshot = field(card, prefix.equals("wifi") ? "lastWifiSnapshot" : "lastBluetoothSnapshot");
-            boolean showChevron = !optimizeText.getAsBoolean() && snapshot != null
-                    && snapshot.getClass().getField("showSideView").getBoolean(snapshot);
+            Object snapshot = (isWifi ? lastWifiSnapshotField : lastBluetoothSnapshotField).get(card);
+            boolean showChevron = !optimizeText.getAsBoolean() && snapshot != null && snapshotShowSideView(snapshot);
             chevron.setVisibility(showChevron ? View.VISIBLE : View.GONE);
             LinearLayout.LayoutParams params = (LinearLayout.LayoutParams) row.getLayoutParams();
-            int top = !horizontal && prefix.equals("bluetooth") ? gap : 0;
-            int start = horizontal && prefix.equals("bluetooth") ? gap : 0;
+            int top = !horizontal && !isWifi ? gap : 0;
+            int start = horizontal && !isWifi ? gap : 0;
             int width = horizontal ? 0 : ViewGroup.LayoutParams.MATCH_PARENT;
             int height = horizontal ? ViewGroup.LayoutParams.MATCH_PARENT : 0;
             if (params.width != width || params.height != height || params.weight != 1f
@@ -216,7 +246,7 @@ final class SplitNetworkCardHooks {
                 row.setPaddingRelative(startPadding, rowOriginal.top,
                         rtl ? rowOriginal.left : rowOriginal.right, rowOriginal.bottom);
             }
-            View textGroup = (View) field(card, prefix + "TextContainer");
+            View textGroup = (View) (isWifi ? wifiTextContainerField : bluetoothTextContainerField).get(card);
             remember(textGroup);
             LinearLayout.LayoutParams textParams = (LinearLayout.LayoutParams) textGroup.getLayoutParams();
             int textMargin = originals.get(textGroup).params.getMarginStart();
@@ -224,16 +254,15 @@ final class SplitNetworkCardHooks {
                 textParams.setMarginStart(textMargin);
                 textGroup.setLayoutParams(textParams);
             }
-            View icon = (View) field(card, prefix + "Icon");
+            View icon = (View) (isWifi ? wifiIconField : bluetoothIconField).get(card);
             restoreIcon(icon);
-            circleTint.invoke(icon, circleColor.invoke(icon, prefix.equals("wifi") ? "wifi" : "bt", state(card, prefix)));
-            restoreIconColor(icon, state(card, prefix));
+            int currentState = state(card, prefix);
+            circleTint.invoke(icon, circleColor.invoke(icon, isWifi ? "wifi" : "bt", currentState));
+            restoreIconColor(icon, currentState);
             if (optimizeText.getAsBoolean()) enlargeIcon(icon);
-            int currentState = state(card,prefix);
-            int label = (Integer) card.getClass().getMethod("getLabelColorForState", int.class).invoke(card, currentState);
-            int secondary = (Integer) card.getClass().getMethod("getSecondaryLabelColorForState", int.class).invoke(card, currentState);
-            card.getClass().getMethod("updateAllColors", String.class, int.class, int.class)
-                    .invoke(card, prefix.equals("wifi") ? "wifi" : "bt", label, secondary);
+            int label = (Integer) labelColor.invoke(card, currentState);
+            int secondary = (Integer) secondaryLabelColor.invoke(card, currentState);
+            updateAllColorsMethod.invoke(card, isWifi ? "wifi" : "bt", label, secondary);
         }
         updateContours(card);
     }
@@ -247,17 +276,27 @@ final class SplitNetworkCardHooks {
              current = current.getParent() instanceof View parent ? parent : null) {
             if (gridClass.isInstance(current)) return Math.max(0, horizontalGap.getInt(current));
         }
-        return resourceGap(card, "qs_tile_margin_horizontal");
+        int id = horizontalGapDimenId;
+        if (id < 0) {
+            id = card.getResources().getIdentifier("qs_tile_margin_horizontal", "dimen", "com.android.systemui");
+            horizontalGapDimenId = id;
+        }
+        return id == 0 ? Math.round(16f * card.getResources().getDisplayMetrics().density)
+                : card.getResources().getDimensionPixelSize(id);
     }
 
-    private static int resourceGap(View card, String name) {
-        int id = card.getResources().getIdentifier(name, "dimen", "com.android.systemui");
+    private int verticalGap(View card) {
+        int id = verticalGapDimenId;
+        if (id < 0) {
+            id = card.getResources().getIdentifier("qs_tile_margin_vertical", "dimen", "com.android.systemui");
+            verticalGapDimenId = id;
+        }
         return id == 0 ? Math.round(16f * card.getResources().getDisplayMetrics().density)
                 : card.getResources().getDimensionPixelSize(id);
     }
 
     private void enlargeIcon(View icon) throws ReflectiveOperationException {
-        View glyph = (View) field(icon, "mIcon");
+        View glyph = (View) iconGlyphField.get(icon);
         if (glyph == null) return;
         remember(glyph);
         Saved saved = originals.get(glyph);
@@ -265,7 +304,7 @@ final class SplitNetworkCardHooks {
         float scale = optimizeText.getAsBoolean() ? 1.2f : 1f;
         glyph.setScaleX(saved.scaleX * scale);
         glyph.setScaleY(saved.scaleY * scale);
-        View circle = (View) field(icon, "mCircleIconBg");
+        View circle = (View) iconCircleBgField.get(icon);
         if (circle != null) {
             remember(circle);
             Saved background = originals.get(circle);
@@ -287,10 +326,10 @@ final class SplitNetworkCardHooks {
 
     private void restoreIcon(View icon) throws ReflectiveOperationException {
         overflow.apply(icon, cardAncestor(icon), false);
-        View glyph = (View) field(icon, "mIcon");
+        View glyph = (View) iconGlyphField.get(icon);
         if (glyph == null) return;
         restore(glyph);
-        View circle = (View) field(icon, "mCircleIconBg");
+        View circle = (View) iconCircleBgField.get(icon);
         if (circle != null) restore(circle);
         for (View current = glyph.getParent() instanceof View parent ? parent : null;
              current != null; current = current.getParent() instanceof View parent ? parent : null) {
@@ -300,45 +339,68 @@ final class SplitNetworkCardHooks {
     }
 
     private void restoreIconColor(View icon, int state) throws ReflectiveOperationException {
-        ImageView glyph = (ImageView) field(icon, "mIcon");
+        ImageView glyph = (ImageView) iconGlyphField.get(icon);
         if (glyph != null) iconTint.apply(glyph, (Integer) iconColor.invoke(icon, state));
     }
 
     private void tintRow(View card, String prefix) throws ReflectiveOperationException {
-        View row = (View) field(card, prefix + "Container");
+        View row = (View) ("wifi".equals(prefix) ? wifiContainerField : bluetoothContainerField).get(card);
         if (!originals.containsKey(row)) return;
         int color = (Integer) backgroundColor.invoke(card, 1);
+        int bgId = bgLayerId;
+        if (bgId < 0) {
+            bgId = card.getResources().getIdentifier("background", "id", "com.android.systemui");
+            bgLayerId = bgId;
+        }
         if (!(row.getBackground() instanceof LayerDrawable)) {
-            int id = card.getResources().getIdentifier("qs_tile_background", "drawable", "com.android.systemui");
+            int id = tileBgDrawableId;
+            if (id < 0) {
+                id = card.getResources().getIdentifier("qs_tile_background", "drawable", "com.android.systemui");
+                tileBgDrawableId = id;
+            }
             if (id != 0) {
                 LayerDrawable layers = (LayerDrawable) card.getContext().getDrawable(id).mutate();
-                int backgroundId = card.getResources().getIdentifier("background", "id", "com.android.systemui");
-                int radiusId = card.getResources().getIdentifier("qs_corner_radius", "dimen", "com.android.systemui");
+                int radiusId = cornerRadiusDimenId;
+                if (radiusId < 0) {
+                    radiusId = card.getResources().getIdentifier("qs_corner_radius", "dimen", "com.android.systemui");
+                    cornerRadiusDimenId = radiusId;
+                }
                 float radius = card.getResources().getDimensionPixelSize(radiusId);
                 Drawable surface = (Drawable) smoothDrawable.newInstance();
                 smoothRadius.invoke(surface, radius);
-                layers.setDrawableByLayerId(backgroundId, surface);
+                layers.setDrawableByLayerId(bgId, surface);
                 row.setBackground(layers);
                 smoothOutline.invoke(null, row, radius);
             }
         }
         if (row.getBackground() instanceof LayerDrawable layers) {
-            int id = card.getResources().getIdentifier("background", "id", "com.android.systemui");
-            Drawable surface = layers.findDrawableByLayerId(id);
+            Drawable surface = layers.findDrawableByLayerId(bgId);
             if (surface != null) surface.setTint(color);
         }
     }
 
-    private int state(View card, String prefix) throws ReflectiveOperationException {
-        Object state = field(card, prefix.equals("wifi") ? "lastWifiSnapshot" : "lastBluetoothSnapshot");
-        return state == null ? 1 : state.getClass().getField("state").getInt(state);
+    private boolean snapshotShowSideView(Object snapshot) throws ReflectiveOperationException {
+        Field f = snapshotShowSideViewField;
+        if (f == null) {
+            f = snapshot.getClass().getField("showSideView");
+            snapshotShowSideViewField = f;
+        }
+        return f.getBoolean(snapshot);
     }
-    private Object field(Object target, String name) throws ReflectiveOperationException {
-        return target.getClass().getField(name).get(target);
+
+    private int state(View card, String prefix) throws ReflectiveOperationException {
+        Object state = ("wifi".equals(prefix) ? lastWifiSnapshotField : lastBluetoothSnapshotField).get(card);
+        if (state == null) return 1;
+        Field f = snapshotStateField;
+        if (f == null) {
+            f = state.getClass().getField("state");
+            snapshotStateField = f;
+        }
+        return f.getInt(state);
     }
     private View cardAncestor(View view) {
         for (View current = view; current != null; current = current.getParent() instanceof View parent ? parent : null) {
-            if (NETWORK.equals(current.getClass().getName())) return current;
+            if (networkClass.isInstance(current)) return current;
         }
         return null;
     }

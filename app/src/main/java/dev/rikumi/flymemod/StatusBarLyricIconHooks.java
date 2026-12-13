@@ -19,7 +19,7 @@ final class StatusBarLyricIconHooks {
     private final BooleanSupplier enabled;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final Map<View, State> icons = new WeakHashMap<>();
-    private final ThreadLocal<Boolean> applying = ThreadLocal.withInitial(() -> false);
+    private final ThreadLocal<Boolean> applying = new ThreadLocal<>();
 
     StatusBarLyricIconHooks(Consumer<Context> settings, BooleanSupplier enabled) {
         this.settings = settings; this.enabled = enabled;
@@ -39,9 +39,10 @@ final class StatusBarLyricIconHooks {
             return result;
         });
         installer.hook("android.view.View", "setVisibility", chain -> {
+            if (icons.isEmpty()) return chain.proceed();
             View view = (View) chain.getThisObject();
             State state = icons.get(view);
-            if (state == null || applying.get()) return chain.proceed();
+            if (state == null || Boolean.TRUE.equals(applying.get())) return chain.proceed();
             settings.accept(view.getContext());
             int visibility = (Integer) chain.getArg(0);
             state.nativeVisibility = visibility;
@@ -64,8 +65,8 @@ final class StatusBarLyricIconHooks {
             View icon = owner.get(); if (icon == null) return;
             int target = enabled.getAsBoolean() ? View.GONE : nativeVisibility;
             if (icon.getVisibility() == target) return;
-            applying.set(true);
-            try { icon.setVisibility(target); } finally { applying.set(false); }
+            applying.set(Boolean.TRUE);
+            try { icon.setVisibility(target); } finally { applying.remove(); }
         }
         @Override public void onViewAttachedToWindow(View view) { apply(); }
         @Override public void onViewDetachedFromWindow(View view) { }

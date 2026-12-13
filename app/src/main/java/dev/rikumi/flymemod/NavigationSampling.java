@@ -41,6 +41,29 @@ final class NavigationSampling {
         return line.color(LINE_VARIANCE_LIMIT);
     }
 
+    Integer sample(int[] pixels, int stride) {
+        int inset = Math.min(SIDE_INSET, (width - 1) / 2);
+        int sideWidth = Math.min(SIDE_WIDTH, (width - 2 * inset) / 2);
+        if (sideWidth > 0) {
+            NavigationColorSampler sides = new NavigationColorSampler();
+            collect(sides, pixels, stride, inset, inset + sideWidth, 0, captureHeight);
+            collect(sides, pixels, stride, width - inset - sideWidth, width - inset, 0, captureHeight);
+            Integer color = sides.color(SIDE_VARIANCE_LIMIT);
+            if (color != null) return color;
+        }
+        NavigationColorSampler line = new NavigationColorSampler();
+        collect(line, pixels, stride, 0, width, Math.max(0, captureHeight - LINE_HEIGHT), captureHeight);
+        return line.color(LINE_VARIANCE_LIMIT);
+    }
+
+    private static void collect(NavigationColorSampler sample, int[] pixels, int stride,
+            int left, int right, int top, int bottom) {
+        for (int y = top; y < bottom; y++) {
+            int row = y * stride;
+            for (int x = left; x < right; x++) sample.add(pixels[row + x]);
+        }
+    }
+
     private static void collect(NavigationColorSampler sample, PixelReader pixels,
             int left, int right, int top, int bottom) {
         for (int y = top; y < bottom; y++) {

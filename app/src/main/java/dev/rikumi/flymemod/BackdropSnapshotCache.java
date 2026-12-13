@@ -17,6 +17,12 @@ final class BackdropSnapshotCache {
     void install(ClassLoader loader, Set<Long> ownedIds, SignalHooks.Installer installer,
             Consumer<Method> deoptimize, BiConsumer<String, Throwable> log)
             throws ReflectiveOperationException {
+        install(loader, ownedIds, null, installer, deoptimize, log);
+    }
+
+    void install(ClassLoader loader, Set<Long> ownedIds, BiConsumer<Object, Object> onSnapshot,
+            SignalHooks.Installer installer, Consumer<Method> deoptimize, BiConsumer<String, Throwable> log)
+            throws ReflectiveOperationException {
         Class<?> drawable = loader.loadClass("com.android.internal.graphics.drawable.FlymeEffectDrawable");
         Class<?> aggregator = loader.loadClass(drawable.getName() + "$Aggregator");
         Class<?> region = loader.loadClass(drawable.getName() + "$FlymeEffectRegion");
@@ -29,6 +35,7 @@ final class BackdropSnapshotCache {
         Method updated = aggregator.getDeclaredMethod("onFlymeEffectDrawableUpdated", drawable);
         Method snapshot = aggregator.getDeclaredMethod("getFlymeEffectRegionsCopyForRT");
         installer.hook(aggregator.getName(), updated.getName(), chain -> {
+            if (ownedIds.isEmpty()) return chain.proceed();
             Object effect = chain.getArg(0);
             if (ownedIds.contains(effectId.getLong(effect))) {
                 synchronized (snapshots) { snapshots.remove(effect); }
@@ -36,27 +43,29 @@ final class BackdropSnapshotCache {
             return chain.proceed();
         }, drawable);
         installer.hook(aggregator.getName(), snapshot.getName(), chain -> {
+            if (ownedIds.isEmpty()) return chain.proceed();
             Object owner = chain.getThisObject();
             if (!changed.getBoolean(owner)) return chain.proceed();
             try {
                 Collection<?> active = (Collection<?>) drawables.get(owner);
                 boolean hasOwned = false;
-                for (Object effect : active) hasOwned |= ownedIds.contains(effectId.getLong(effect));
+                for (Object effect : active) {
+                    if (ownedIds.contains(effectId.getLong(effect))) { hasOwned = true; break; }
+                }
                 if (!hasOwned) return chain.proceed();
                 Object result = Array.newInstance(region, active.size());
                 int index = 0;
-                synchronized (snapshots) {
-                    for (Object effect : active) {
-                        Object copy;
-                        if (ownedIds.contains(effectId.getLong(effect))) {
-                            copy = snapshots.get(effect);
-                            if (copy == null) {
-                                copy = constructor.newInstance(effect);
-                                snapshots.put(effect, copy);
-                            }
-                        } else copy = constructor.newInstance(effect);
-                        Array.set(result, index++, copy);
-                    }
+                for (Object effect : active) {
+                    Object copy;
+                    if (ownedIds.contains(effectId.getLong(effect))) {
+                        synchronized (snapshots) { copy = snapshots.get(effect); }
+                        if (copy == null) {
+                            copy = constructor.newInstance(effect);
+                            synchronized (snapshots) { snapshots.put(effect, copy); }
+                        }
+                        if (onSnapshot != null) onSnapshot.accept(effect, copy);
+                    } else copy = constructor.newInstance(effect);
+                    Array.set(result, index++, copy);
                 }
 
                 current.set(owner, result);
@@ -69,7 +78,11 @@ final class BackdropSnapshotCache {
             }
         });
         // Uniform/alpha setters can inline the invalidation callback on optimized ROMs.
-        for (Method method : drawable.getDeclaredMethods()) deoptimize.accept(method);
+        for (Method method : drawable.getDeclaredMethods()) {
+            String name = method.getName();
+            if (name.startsWith("set") || name.startsWith("update") || name.startsWith("notify") || name.startsWith("onBounds"))
+                deoptimize.accept(method);
+        }
         deoptimize.accept(updated);
         deoptimize.accept(snapshot);
         // The pre-draw lambda calls the snapshot accessor and may have it inlined.

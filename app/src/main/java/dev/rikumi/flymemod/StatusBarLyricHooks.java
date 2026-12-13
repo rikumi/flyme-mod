@@ -21,7 +21,7 @@ final class StatusBarLyricHooks {
     private final Consumer<Context> settings;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final Map<View, State> clocks = new WeakHashMap<>();
-    private final ThreadLocal<Boolean> applying = ThreadLocal.withInitial(() -> false);
+    private final ThreadLocal<Boolean> applying = new ThreadLocal<>();
     private List<StatusBarOverlayFrames.Frame> overlays = List.of();
     private Context observedContext;
     private final ContentObserver observer = new ContentObserver(handler) {
@@ -41,9 +41,10 @@ final class StatusBarLyricHooks {
             return result;
         });
         installer.hook("android.view.View", "setVisibility", chain -> {
+            if (clocks.isEmpty()) return chain.proceed();
             View view = (View) chain.getThisObject();
             State state = clocks.get(view);
-            if (state == null || applying.get()) return chain.proceed();
+            if (state == null || Boolean.TRUE.equals(applying.get())) return chain.proceed();
             int requested = (Integer) chain.getArg(0);
             state.nativeVisibility = requested;
             if (requested == View.VISIBLE && state.covered()) return chain.proceed(new Object[]{View.GONE});
@@ -124,8 +125,8 @@ final class StatusBarLyricHooks {
             if (c == null) return;
             int target = nativeVisibility == View.VISIBLE && covered() ? View.GONE : nativeVisibility;
             if (c.getVisibility() == target) return;
-            applying.set(true);
-            try { c.setVisibility(target); } finally { applying.set(false); }
+            applying.set(Boolean.TRUE);
+            try { c.setVisibility(target); } finally { applying.remove(); }
         }
         @Override public void onViewAttachedToWindow(View view) { refresh(); }
         @Override public void onViewDetachedFromWindow(View view) { observeLayout(false); refresh(); }

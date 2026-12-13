@@ -86,6 +86,18 @@ final class ClockFontHooks {
 
     private final CardIconOverflow headerClockOverflow = new CardIconOverflow();
     private final Map<TextView, Boolean> splitDigitViews = new WeakHashMap<>();
+    private final java.util.Set<TextView> nonClockViews = java.util.Collections.newSetFromMap(new WeakHashMap<>());
+    private final View.OnAttachStateChangeListener nonClockReset = new View.OnAttachStateChangeListener() {
+        @Override public void onViewAttachedToWindow(View v) { if (v instanceof TextView tv) nonClockViews.remove(tv); }
+        @Override public void onViewDetachedFromWindow(View v) { if (v instanceof TextView tv) nonClockViews.remove(tv); }
+    };
+    private final Rect colonDigitBounds = new Rect();
+    private final Rect colonGlyphBounds = new Rect();
+    private Typeface lastColonTypeface;
+    private float lastColonTextSize = -1f;
+    private float lastColonShift;
+    private static final java.util.regex.Pattern TNUM_PATTERN = java.util.regex.Pattern.compile("(?i)(?:,\\s*)?'tnum'");
+    private final View[] headerButtonScratch;
     private final ClockTypefaceLoader fontLoader = new ClockTypefaceLoader();
     private final ThreadLocal<Boolean> applying = ThreadLocal.withInitial(() -> false);
     private boolean failed;
@@ -141,6 +153,7 @@ final class ClockFontHooks {
         headerDateGroup = statusBarHeader.getField("mDateGroup");
         headerButtons = new Field[]{statusBarHeader.getField("mQsTilesSettingButton"),
                 statusBarHeader.getField("mQSTilesEditButton"), statusBarHeader.getField("mQSNotificationFilterBtn")};
+        headerButtonScratch = new View[headerButtons.length];
         Class<?> statusBarController = loader.loadClass("com.android.systemui.statusbar.phone.PhoneStatusBarViewController");
         statusBarBatteryPercent = statusBarController.getField("batteryPercent");
         statusBarClock = statusBarController.getField("clock");
@@ -575,6 +588,7 @@ final class ClockFontHooks {
                 headerObservers.put(header, true);
 
                 android.view.ViewTreeObserver.OnPreDrawListener observer = () -> {
+                    if (!header.isShown()) return true;
                     applyControlCenterHeaderBaseline(owner);
                     return true;
                 };
@@ -633,7 +647,7 @@ final class ClockFontHooks {
                 Object button = field.get(owner);
                 if (button instanceof View view) applyGroupOffset(view, buttonOffset);
             }
-            View[] buttons = new View[headerButtons.length];
+            View[] buttons = headerButtonScratch;
             for (int i = 0; i < buttons.length; i++) buttons[i] = (View) headerButtons[i].get(owner);
             if (headerButtonBackground.getAsBoolean()) headerButtonAppearance.setBackgroundColor(headerButtonBackgroundColor.getAsInt());
             headerButtonAppearance.apply(header, buttons, headerButtonBackground.getAsBoolean(), buttonOffset != 0f, filterIsSettings.getAsBoolean());
@@ -765,24 +779,42 @@ final class ClockFontHooks {
     private void applyColonCenter(TextView view) {
         CharSequence current = view.getText();
         if (current == null) return;
-        ColonCenterSpan[] existing = current instanceof Spanned spanned
-                ? spanned.getSpans(0, current.length(), ColonCenterSpan.class) : new ColonCenterSpan[0];
         boolean enabled = Boolean.TRUE.equals(customFontApplied.get(view));
-        Rect digitBounds = new Rect();
-        Rect colonBounds = new Rect();
-        Paint paint = view.getPaint();
-        paint.getTextBounds("8", 0, 1, digitBounds);
-        paint.getTextBounds(":", 0, 1, colonBounds);
-        float shift = ((digitBounds.top + digitBounds.bottom) - (colonBounds.top + colonBounds.bottom)) / 2f;
         int colonCount = 0;
-        for (int i = 0; i < current.length(); i++) if (current.charAt(i) == ':') colonCount++;
-        if ((!enabled && existing.length == 0) || (enabled && existing.length == colonCount
-                && java.util.Arrays.stream(existing).allMatch(span -> Math.abs(span.verticalOffset - shift) < 0.25f))) return;
+        for (int i = 0, len = current.length(); i < len; i++) if (current.charAt(i) == ':') colonCount++;
+        ColonCenterSpan[] existing = current instanceof Spanned spanned
+                ? spanned.getSpans(0, current.length(), ColonCenterSpan.class) : null;
+        int existingCount = existing == null ? 0 : existing.length;
+        if (!enabled && existingCount == 0) return;
+        if (enabled && colonCount == 0 && existingCount == 0) return;
+        Paint paint = view.getPaint();
+        Typeface tf = paint.getTypeface();
+        float size = paint.getTextSize();
+        float shift;
+        if (tf == lastColonTypeface && size == lastColonTextSize) {
+            shift = lastColonShift;
+        } else {
+            paint.getTextBounds("8", 0, 1, colonDigitBounds);
+            paint.getTextBounds(":", 0, 1, colonGlyphBounds);
+            shift = ((colonDigitBounds.top + colonDigitBounds.bottom) - (colonGlyphBounds.top + colonGlyphBounds.bottom)) / 2f;
+            lastColonTypeface = tf;
+            lastColonTextSize = size;
+            lastColonShift = shift;
+        }
+        if (enabled && existingCount == colonCount) {
+            boolean allMatch = true;
+            if (existing != null) {
+                for (ColonCenterSpan span : existing) {
+                    if (Math.abs(span.verticalOffset - shift) >= 0.25f) { allMatch = false; break; }
+                }
+            }
+            if (allMatch) return;
+        }
         SpannableString text = new SpannableString(current);
-        existing = text.getSpans(0, text.length(), ColonCenterSpan.class);
-        for (ColonCenterSpan span : existing) text.removeSpan(span);
+        ColonCenterSpan[] spans = text.getSpans(0, text.length(), ColonCenterSpan.class);
+        for (ColonCenterSpan span : spans) text.removeSpan(span);
         if (enabled) {
-            for (int i = 0; i < text.length(); i++) {
+            for (int i = 0, len = text.length(); i < len; i++) {
                 if (text.charAt(i) == ':') text.setSpan(new ColonCenterSpan(shift), i, i + 1,
                         Spannable.SPAN_EXCLUSIVE_EXCLUSIVE);
             }
@@ -836,7 +868,9 @@ final class ClockFontHooks {
             enabled = aod ? aodMonospace.getAsBoolean() : lockMonospace.getAsBoolean();
         }
         String features = nativeFeatures == null ? "" : nativeFeatures.trim();
-        features = features.replaceAll("(?i)(?:,\\s*)?'tnum'", "").trim();
+        if (!features.isEmpty() && (features.indexOf('t') >= 0 || features.indexOf('T') >= 0)) {
+            features = TNUM_PATTERN.matcher(features).replaceAll("").trim();
+        }
         if (enabled) return features.isEmpty() ? "'tnum'" : features + ", 'tnum'";
         return features.isEmpty() ? null : features;
     }
@@ -899,10 +933,17 @@ final class ClockFontHooks {
 
     private boolean isClockDigit(TextView view) {
         if (knownClockKinds.containsKey(view)) return true;
+        if (nonClockViews.contains(view)) return false;
         if (perspectiveClass.isInstance(view)) return true;
         if (systemClockClass.isInstance(view)) {
             String id = clockResourceName(view);
-            return "clock".equals(id) || "mz_clock".equals(id);
+            boolean matched = "clock".equals(id) || "mz_clock".equals(id);
+            if (!matched && view.isAttachedToWindow()) {
+                nonClockViews.add(view);
+                view.removeOnAttachStateChangeListener(nonClockReset);
+                view.addOnAttachStateChangeListener(nonClockReset);
+            }
+            return matched;
         }
         ViewParent parent = view.getParent();
         try {
@@ -916,6 +957,11 @@ final class ClockFontHooks {
             }
         } catch (IllegalAccessException | RuntimeException error) {
             fail(error);
+        }
+        if (view.isAttachedToWindow()) {
+            nonClockViews.add(view);
+            view.removeOnAttachStateChangeListener(nonClockReset);
+            view.addOnAttachStateChangeListener(nonClockReset);
         }
         return false;
     }
@@ -932,8 +978,13 @@ final class ClockFontHooks {
             } else if ("clock".equals(clockId) || "status_extra".equals(clockId)) {
                 family = statusBarFont.getAsInt();
             } else {
-                PowerManager power = context.getSystemService(PowerManager.class);
-                family = power != null && !power.isInteractive() ? aodFont.getAsInt() : lockFont.getAsInt();
+                int lockFamily = lockFont.getAsInt();
+                int aodFamily = aodFont.getAsInt();
+                if (lockFamily == aodFamily) {
+                    family = lockFamily;
+                } else {
+                    family = isAodDigit(view) ? aodFamily : lockFamily;
+                }
             }
             if (family <= 0 || family >= ModuleSettings.CLOCK_FONT_NAMES.length) return null;
             int selectedWeight = "mz_clock".equals(clockId) ? controlCenterWeight.getAsInt()

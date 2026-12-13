@@ -125,6 +125,7 @@ internal fun SystemSettingRow(setting: SystemSetting) {
     ) {
         FluixSlider(
             value = (value - setting.min).toFloat() / (setting.max - setting.min),
+            referenceValue = ((setting.recommended - setting.min).toFloat() / (setting.max - setting.min).coerceAtLeast(1)).coerceIn(0f, 1f),
             onValueChange = {
                 if (!running) value = (setting.min +
                     (it * (setting.max - setting.min) / setting.step).roundToInt() * setting.step)

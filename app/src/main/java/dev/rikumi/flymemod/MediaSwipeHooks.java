@@ -32,6 +32,8 @@ final class MediaSwipeHooks {
     private final Method animatorInstance, animatorCancel;
     private final int horizontalHapticFeedback;
     private final Map<View, State> states = new WeakHashMap<>();
+    private final Rect seekBarRect = new Rect();
+    private int activeCount;
 
     MediaSwipeHooks(ClassLoader loader, Consumer<Context> settings, BooleanSupplier enabled,
                     BiConsumer<String, Throwable> log) throws ReflectiveOperationException {
@@ -71,6 +73,7 @@ final class MediaSwipeHooks {
             return chain.proceed();
         }, boolean.class);
         installer.hook("android.view.ViewGroup", "dispatchTouchEvent", chain -> {
+            if (states.isEmpty()) return chain.proceed();
             State state = states.get(chain.getThisObject());
             if (state == null) return chain.proceed();
             MotionEvent event = (MotionEvent) chain.getArg(0);
@@ -104,7 +107,7 @@ final class MediaSwipeHooks {
             return true;
         }, MotionEvent.class);
         installer.hook("android.view.ViewGroup", "requestDisallowInterceptTouchEvent", chain -> {
-            if (enabled.getAsBoolean() && (Boolean) chain.getArg(0)) {
+            if (activeCount > 0 && enabled.getAsBoolean() && (Boolean) chain.getArg(0)) {
                 for (View view = (View) chain.getThisObject(); view != null;
                      view = view.getParent() instanceof View parent ? parent : null) {
                     State state = states.get(view);
@@ -172,7 +175,7 @@ final class MediaSwipeHooks {
             motion = new MediaSwipeMotion(root.getResources().getDisplayMetrics().density);
             downX = event.getRawX(); downY = event.getRawY();
             distance = target = lag = displayed = 0;
-            active = true; rejected = false;
+            active = true; activeCount++; rejected = false;
             disallowParent(true);
         }
 
@@ -247,7 +250,10 @@ final class MediaSwipeHooks {
 
         void stop() {
             cancelTransition();
-            if (active) disallowParent(false);
+            if (active) {
+                activeCount = Math.max(0, activeCount - 1);
+                disallowParent(false);
+            }
             active = dragging = false;
             suppressUntilUp = false;
         }
@@ -281,11 +287,10 @@ final class MediaSwipeHooks {
         @Override public void onViewDetachedFromWindow(View view) { abort(); }
     }
 
-    private static boolean hitsSeekBar(View view, float x, float y) {
+    private boolean hitsSeekBar(View view, float x, float y) {
         if (view.getVisibility() != View.VISIBLE) return false;
         if (view instanceof SeekBar) {
-            Rect rect = new Rect();
-            return view.getGlobalVisibleRect(rect) && rect.contains((int) x, (int) y);
+            return view.getGlobalVisibleRect(seekBarRect) && seekBarRect.contains((int) x, (int) y);
         }
         if (view instanceof ViewGroup group) for (int i = group.getChildCount() - 1; i >= 0; i--)
             if (hitsSeekBar(group.getChildAt(i), x, y)) return true;

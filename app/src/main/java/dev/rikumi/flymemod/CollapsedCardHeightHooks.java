@@ -62,6 +62,7 @@ final class CollapsedCardHeightHooks {
             return result;
         }, component, Bundle.class);
         installer.hook("android.widget.LinearLayout", "onMeasure", chain -> {
+            if (panels.isEmpty()) return chain.proceed();
             State state = panels.get(chain.getThisObject());
             if (state != null) syncHeight(state, true);
             Object result=chain.proceed();
@@ -102,22 +103,28 @@ final class CollapsedCardHeightHooks {
                     wrapper.getHeight(), wrapper.getLayoutParams().height);
         });
         installer.hook(CONTROLLER, "setExpansionHeight", chain -> {
+            if (containers.isEmpty()) return chain.proceed();
             Object controller = chain.getThisObject();
             Object qs = controllerQs.get(controller);
             State state = qs == null ? null : containers.get(getContainer.invoke(qs));
             if (state != null) {
                 if (state.controller.get() != controller) state.controller = new WeakReference<>(controller);
-                syncHeight(state, false);
-                if (state.managed || geometryEnabled.getAsBoolean()) {
-                    float before = ((Number) getHeight.invoke(controller)).floatValue();
+                boolean activeOrManaged = enabled.getAsBoolean() || geometryEnabled.getAsBoolean() || state.managed;
+                if (activeOrManaged) {
+                    boolean changed = syncHeight(state, false);
+                    View wrapper = state.wrapper.get();
+                    boolean pendingHeightDiff = wrapper != null && wrapper.getHeight() != wrapper.getLayoutParams().height;
+                    if ((changed || pendingHeightDiff) && (state.managed || geometryEnabled.getAsBoolean())) {
+                        float before = ((Number) getHeight.invoke(controller)).floatValue();
 
-                    boolean previous = state.syncingMinimum;
-                    state.syncingMinimum = true;
-                    try { updateMin.invoke(controller); }
-                    finally { state.syncingMinimum = previous; }
-                    float after = ((Number) getHeight.invoke(controller)).floatValue();
-                    if (before != after && ((Number) chain.getArg(0)).floatValue() == before) {
-                        return chain.proceed(new Object[]{after});
+                        boolean previous = state.syncingMinimum;
+                        state.syncingMinimum = true;
+                        try { updateMin.invoke(controller); }
+                        finally { state.syncingMinimum = previous; }
+                        float after = ((Number) getHeight.invoke(controller)).floatValue();
+                        if (before != after && ((Number) chain.getArg(0)).floatValue() == before) {
+                            return chain.proceed(new Object[]{after});
+                        }
                     }
                 }
             }
@@ -151,6 +158,7 @@ final class CollapsedCardHeightHooks {
         });
         View full = find((View) root.get(owner), state.fullPanelId);
         if (full != null) {
+            state.fullPanel = new WeakReference<>(full);
             WeakReference<View> panelRef = new WeakReference<>(panel);
             for (Field field : cards) {
                 View card = (View) field.get(full);
@@ -166,24 +174,27 @@ final class CollapsedCardHeightHooks {
         return Boolean.TRUE.equals(value.invoke(classics.invoke(shade.get(owner))));
     }
 
-    private void syncHeight(State state, boolean measuring) throws ReflectiveOperationException {
+    private boolean syncHeight(State state, boolean measuring) throws ReflectiveOperationException {
         Object owner = state.owner.get();
         View wrapper = state.wrapper.get();
-        if (owner == null || wrapper == null) return;
+        if (owner == null || wrapper == null) return false;
         settings.accept(wrapper.getContext());
-        boolean active = (enabled.getAsBoolean() || geometryEnabled.getAsBoolean()) && isCombined(owner);
+        boolean featureOn = enabled.getAsBoolean() || geometryEnabled.getAsBoolean();
+        if (!featureOn && !state.managed) return false;
+        boolean active = featureOn && isCombined(owner);
         int desired = state.originalHeight;
         if (active) {
-
-            View full = find((View) root.get(owner), state.fullPanelId);
+            View full = state.fullPanel.get();
+            if (full == null || !full.isAttachedToWindow()) {
+                full = find((View) root.get(owner), state.fullPanelId);
+                state.fullPanel = new WeakReference<>(full);
+            }
             int measured = 0;
             if (full != null) for (Field field : cards) {
                 View card = (View) field.get(full);
                 if (card != null) measured = Math.max(measured, card.getMeasuredHeight());
             }
-
             if (measured > 0) desired = measured;
-
         }
         state.overridden = active && desired != state.originalHeight;
         ViewGroup.LayoutParams params = wrapper.getLayoutParams();
@@ -191,7 +202,9 @@ final class CollapsedCardHeightHooks {
             params.height = desired;
             state.managed = true;
             if (!measuring) wrapper.requestLayout();
+            return true;
         }
+        return false;
     }
 
     static int pendingMinimum(int original, int laidOutHeight, int desiredHeight) {
@@ -213,6 +226,7 @@ final class CollapsedCardHeightHooks {
         final WeakReference<Object> owner;
         final WeakReference<View> wrapper;
         final int fullPanelId;
+        WeakReference<View> fullPanel = new WeakReference<>(null);
         WeakReference<Object> controller = new WeakReference<>(null);
         int originalHeight;
         boolean overridden;

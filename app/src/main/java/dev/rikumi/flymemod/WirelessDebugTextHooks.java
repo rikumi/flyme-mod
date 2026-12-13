@@ -24,8 +24,12 @@ final class WirelessDebugTextHooks {
     private final SharedPreferences preferences;
     private final BiConsumer<String, Throwable> log;
     private final Map<View, Boolean> roots = Collections.synchronizedMap(new WeakHashMap<>());
+    private volatile boolean enabled;
+    private volatile boolean hasRoots;
+    private int cachedOnSurfaceColorId = -1;
     private final SharedPreferences.OnSharedPreferenceChangeListener changes = (prefs, key) -> {
         if (key == null || ModuleSettings.WIRELESS_DEBUG_THEME_FIX.equals(key)) {
+            enabled = prefs.getBoolean(ModuleSettings.WIRELESS_DEBUG_THEME_FIX, false);
             synchronized (roots) {
                 for (View root : roots.keySet()) root.post(() -> invalidateText(root));
             }
@@ -42,6 +46,7 @@ final class WirelessDebugTextHooks {
 
     void install(ClassLoader loader, ThemeColorHooks.Installer installer) {
         if (!"com.android.settings".equals(packageName) && !"com.android.systemui".equals(packageName)) return;
+        enabled = preferences.getBoolean(ModuleSettings.WIRELESS_DEBUG_THEME_FIX, false);
         preferences.registerOnSharedPreferenceChangeListener(changes);
         try {
             states = ColorStateList.class.getDeclaredMethod("getStates");
@@ -53,8 +58,10 @@ final class WirelessDebugTextHooks {
                     installer.hook(method, chain -> {
                         Object result = chain.proceed();
                         Activity activity = (Activity) chain.getThisObject();
-                        if (WirelessDebugTextPolicy.authorizationActivity(packageName, activity.getClass().getName()))
+                        if (WirelessDebugTextPolicy.authorizationActivity(packageName, activity.getClass().getName())) {
                             roots.put(activity.getWindow().getDecorView(), Boolean.TRUE);
+                            hasRoots = true;
+                        }
                         return result;
                     });
                 }
@@ -64,20 +71,30 @@ final class WirelessDebugTextHooks {
         }
     }
 
+    boolean isActive() {
+        return enabled && hasRoots;
+    }
+
     void shown(Dialog dialog) {
-        if (WirelessDebugTextPolicy.pairingDialog(packageName, dialog.getClass().getName()) && dialog.getWindow() != null)
+        if (WirelessDebugTextPolicy.pairingDialog(packageName, dialog.getClass().getName()) && dialog.getWindow() != null) {
             roots.put(dialog.getWindow().getDecorView(), Boolean.TRUE);
+            hasRoots = true;
+        }
     }
 
     ColorStateList textColors(TextView view, Integer customAccent) {
-        if (!preferences.getBoolean(ModuleSettings.WIRELESS_DEBUG_THEME_FIX, false)
+        if (!enabled || !hasRoots
                 || states == null || colors == null || view instanceof EditText || view.getError() != null
                 || (view.getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK)
                 != Configuration.UI_MODE_NIGHT_YES || !roots.containsKey(view.getRootView())) return null;
         try {
             // Flyme's real night on-surface foreground is #eeeeee / #e5e5e5.
             int foreground = 0xffeeeeee;
-            int id = view.getResources().getIdentifier("fd_sys_color_on_surface_default", "color", packageName);
+            int id = cachedOnSurfaceColorId;
+            if (id < 0) {
+                id = view.getResources().getIdentifier("fd_sys_color_on_surface_default", "color", packageName);
+                cachedOnSurfaceColorId = id;
+            }
             if (id != 0) {
                 int nativeColor = view.getResources().getColor(id, view.getContext().getTheme());
                 if ((nativeColor & 0xffffff) >= 0xaaaaaa) foreground = nativeColor;

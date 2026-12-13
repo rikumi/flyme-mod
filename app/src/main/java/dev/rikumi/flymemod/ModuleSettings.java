@@ -6,9 +6,14 @@ import android.net.Uri;
 
 public final class ModuleSettings {
     public static final String LAUNCHER_EXTRA_ROW = "launcher_extra_row";
-    public static final String AUTO_BRIGHTNESS_OFFSET_ENABLED = "auto_brightness_offset_enabled";
-    public static final String AUTO_BRIGHTNESS_OFFSET = "auto_brightness_offset";
-    public static final int AUTO_BRIGHTNESS_OFFSET_DEFAULT = 10;
+    public static final String LAUNCHER_ICON_LABEL_GAP_ENABLED = "launcher_icon_label_gap_enabled";
+    public static final String LAUNCHER_ICON_LABEL_GAP_DP = "launcher_icon_label_gap_dp";
+    public static final int LAUNCHER_ICON_LABEL_GAP_DEFAULT = 2;
+    public static final int LAUNCHER_ICON_LABEL_GAP_MIN = 0;
+    public static final int LAUNCHER_ICON_LABEL_GAP_MAX = 8;
+    public static int launcherIconLabelGapDp(int value) {
+        return Math.max(LAUNCHER_ICON_LABEL_GAP_MIN, Math.min(LAUNCHER_ICON_LABEL_GAP_MAX, value));
+    }
     public static final String DARK_SYSTEM_APP_BLACK_BACKGROUND = "dark_system_app_black_background";
     public static final String WIRELESS_DEBUG_THEME_FIX = "wireless_debug_theme_fix";
     public static final String FIX_ZYGOTE_RESTART_UNLOCK = "fix_zygote_restart_unlock";
@@ -23,6 +28,8 @@ public final class ModuleSettings {
     public static final String LAUNCHER_SPREAD_HIDDEN_APPS = "launcher_spread_hidden_apps";
     public static final String SETTINGS_PAGE_EXTRA = "flymemod_settings_page";
     public static final String LAUNCHER_ENTRY_EXTRA = "flymemod_launcher_entry";
+    public static final String LAUNCHER_OPEN_HIDDEN_APPS_EXTRA = "flymemod_open_hidden_apps";
+    public static final String LAUNCHER_MIGRATE_HIDDEN_APPS_EXTRA = "flymemod_migrate_hidden_apps";
     public static final String DARK_APP_WHITELIST_MODE = "dark_app_whitelist_mode";
     public static final String DARK_APP_SPECIAL_PACKAGES = "dark_app_special_packages";
     public static final String PHOTO_PREVIEW_SYSTEM_ROTATION = "photo_preview_system_rotation";
@@ -81,12 +88,20 @@ public final class ModuleSettings {
     public static final String SECONDARY_EXPANSION_FIX = "combined_secondary_expansion_fix";
     public static final String QS_TRANSLATION_ORIGIN = "control_center_translation_origin_fix";
     public static final String SEPARATE_SHADE_SWIPE = "separate_shade_bidirectional_swipe";
-    public static final String ADD_PANEL_OPTIMIZE = "add_panel_optimize";
     public static final String ADD_PANEL_NAMES = "add_panel_names";
     public static final String COMBINED_EMPTY_SHADE_KEEP_OPEN = "combined_empty_shade_keep_open";
     public static final String COMBINED_FILTER_SETTINGS = "combined_filter_button_settings";
     public static final String COMBINED_NOTIFICATION_WIDTH = "combined_notification_width";
     public static final String HOME_ICON_MINIMUM_SIZE = "home_icon_minimum_size";
+    public static final String HOME_ICON_MINIMUM_SIZE_SCALE = "home_icon_minimum_size_scale";
+    public static final int HOME_ICON_MINIMUM_SIZE_SCALE_DEFAULT = 80;
+    public static final int HOME_ICON_MINIMUM_SIZE_SCALE_MIN = 50;
+    public static final int HOME_ICON_MINIMUM_SIZE_SCALE_MAX = 100;
+    public static final int HOME_ICON_MINIMUM_SIZE_SCALE_STEP = 10;
+    public static int homeIconMinimumSizeScale(int value) {
+        int clamped = Math.max(HOME_ICON_MINIMUM_SIZE_SCALE_MIN, Math.min(HOME_ICON_MINIMUM_SIZE_SCALE_MAX, value));
+        return Math.round(clamped / 10f) * 10;
+    }
     public static final String RESTORE_COLLAPSED_CARD_HEIGHT = "restore_combined_collapsed_card_height";
     public static final String COMBINED_COLLAPSED_TILE_ROW = "combined_collapsed_tile_row";
     public static final String[][] MEDIA_FOLDERS = {
@@ -217,10 +232,27 @@ public final class ModuleSettings {
     public static final String HIDDEN_LAUNCHER_APPS = "hidden_launcher_apps";
     public static final String HIDDEN_LAUNCHER_APP_ORDER = "hidden_launcher_app_order";
     public static final String HIDDEN_LAUNCHER_APPS_ENABLED = "hidden_launcher_apps_enabled";
+    public static final String HIDDEN_LAUNCHER_APPS_MIGRATED_TO_PRIVACY = "hidden_launcher_apps_migrated_to_privacy";
+
+    public static boolean hasPendingLegacyHiddenAppsMigration(SharedPreferences preferences) {
+        if (preferences == null) return false;
+        if (preferences.getBoolean(HIDDEN_LAUNCHER_APPS_MIGRATED_TO_PRIVACY, false)) return false;
+        if (!preferences.getBoolean(HIDDEN_LAUNCHER_APPS_ENABLED, false)) return false;
+        java.util.Set<String> legacy = preferences.getStringSet(HIDDEN_LAUNCHER_APPS, java.util.Collections.emptySet());
+        return legacy != null && !legacy.isEmpty();
+    }
+
+    public static java.util.List<String> legacyHiddenAppsOrdered(SharedPreferences preferences) {
+        if (!hasPendingLegacyHiddenAppsMigration(preferences)) return java.util.Collections.emptyList();
+        return HiddenAppOrder.reconcile(
+                preferences.getStringSet(HIDDEN_LAUNCHER_APPS, java.util.Collections.emptySet()),
+                preferences.getString(HIDDEN_LAUNCHER_APP_ORDER, ""));
+    }
     public static final String RECENTS_SWIPE_UP_KILL = "recents_swipe_up_kill_enabled";
     public static final String RECENTS_CORNER_ENABLED = "recents_corner_radius_enabled";
     public static final String RECENTS_CORNER_DP = "recents_corner_radius_dp";
     public static final String STACKED_RECENTS = "stacked_recents_enabled";
+    public static final String RECENTS_SCROLL_TAP_INTERRUPT = "recents_scroll_tap_interrupt";
     public static final String RECENTS_HIDE_NOT_RUNNING = "recents_hide_not_running_enabled";
     public static final String FOLDER_PAGING = "folder_horizontal_paging";
     public static final String FIX_ICON_PACK_PREVIEW = "fix_icon_pack_preview";
@@ -256,6 +288,7 @@ public final class ModuleSettings {
     public static final String FIX_MEDIA_SWIPE = "fix_media_swipe";
     public static final String NOTIFICATION_SWIPE_SEGMENTS = "notification_swipe_segments";
     public static final String CIRCLE_SMALL_TILES = "circle_small_tiles";
+    public static final String OUTSIDE_SMALL_TILE_LABELS = "outside_small_tile_labels";
     public static final String HIDE_DISABLED_APPS = "hide_disabled_apps_enabled";
     public static final String BLOCK_STORE_SPLASH = "block_store_splash_ads";
     public static final String BLOCK_WEATHER_RECOMMENDATIONS = "block_weather_recommendations";
@@ -362,7 +395,7 @@ public final class ModuleSettings {
                     preferences.getStringSet(HIDDEN_LAUNCHER_APPS, java.util.Collections.emptySet()));
             if (preferences.getBoolean(HIDE_GBOARD, false)) hidden.add("com.google.android.inputmethod.latin");
             preferences.edit().putStringSet(HIDDEN_LAUNCHER_APPS, hidden)
-                    .putBoolean(HIDDEN_LAUNCHER_APPS_ENABLED, true)
+                    .putBoolean(HIDDEN_LAUNCHER_APPS_ENABLED, !hidden.isEmpty())
                     .putBoolean("hidden_launcher_apps_migrated", true).commit();
         }
         if(!preferences.contains(HIDDEN_LAUNCHER_APP_ORDER)) {
@@ -404,6 +437,9 @@ public final class ModuleSettings {
             if (!preferences.contains(NOTIFICATION_CORNER_PERCENT))
                 editor.putInt(NOTIFICATION_CORNER_PERCENT, TILE_CORNER_PERCENT_DEFAULT);
             editor.remove(NOTIFICATION_CORNERS).commit();
+        }
+        if (!preferences.contains(HOME_ICON_MINIMUM_SIZE_SCALE)) {
+            preferences.edit().putInt(HOME_ICON_MINIMUM_SIZE_SCALE, HOME_ICON_MINIMUM_SIZE_SCALE_DEFAULT).commit();
         }
         migrateStoreSettings(preferences);
         return preferences;

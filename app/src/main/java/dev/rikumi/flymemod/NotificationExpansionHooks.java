@@ -101,6 +101,7 @@ final class NotificationExpansionHooks {
         });
         for (String method : new String[]{"onTouchEvent", "onInterceptTouchEvent"}) {
             installer.hook(HELPER, method, chain -> {
+                if (!enabled.getAsBoolean()) return chain.proceed();
                 MotionEvent previous = touch.get(); touch.set((MotionEvent) chain.getArg(0));
                 try { return chain.proceed(); }
                 finally { if (previous == null) touch.remove(); else touch.set(previous); }
@@ -143,17 +144,18 @@ final class NotificationExpansionHooks {
     }
 
     private boolean notificationPull(Object qs, MotionEvent event) throws ReflectiveOperationException {
+        if (!enabled.getAsBoolean()) return false;
         Pull pull = pulls.get(qs);
         if (event.getActionMasked() == MotionEvent.ACTION_DOWN && (pull == null || pull.downTime != event.getDownTime())) {
             View stack = (View) stackView.invoke(qsStack.get(qs));
             settings.accept(stack.getContext());
+            if (!enabled.getAsBoolean()) return false;
             Object row = childAtRaw.invoke(stack, event.getRawX(), event.getRawY());
-            pull = new Pull(event.getDownTime(), enabled.getAsBoolean()
-                    && canPull(expandHelper.invoke(stack), row), event.getRawX(), event.getRawY(),
+            pull = new Pull(event.getDownTime(), canPull(expandHelper.invoke(stack), row), event.getRawX(), event.getRawY(),
                     ViewConfiguration.get(stack.getContext()).getScaledTouchSlop());
             pulls.put(qs, pull);
         }
-        if (!enabled.getAsBoolean() || pull == null || !pull.notification
+        if (pull == null || !pull.notification
                 || pull.downTime != event.getDownTime()) return false;
         int action = event.getActionMasked();
         if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) return false;

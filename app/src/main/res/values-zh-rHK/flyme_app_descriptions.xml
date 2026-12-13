@@ -1,7 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="system_app_recommendation_keep">不建議卸載：%1$s</string>
-    <string name="system_app_recommendation_possible">可能影響：%1$s</string>
     <string name="flyme_app_description_activation">手機啟用服務</string>
     <string name="flyme_app_description_clock">鬧鐘、計時與碼錶</string>
     <string name="flyme_app_description_dialer">撥號、通話記錄與聯絡人</string>

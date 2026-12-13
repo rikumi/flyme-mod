@@ -21,12 +21,12 @@ final class LayoutScopedViewLookup {
         View root=view.getRootView();
         Window window=windows.get(root);
         if(window==null) {
-            window=new Window(); windows.put(root,window);
+            window=new Window(root); windows.put(root,window);
             root.addOnAttachStateChangeListener(window);
             if(root.isAttachedToWindow())window.onViewAttachedToWindow(root);
         }
         View found=window.result.get();
-        if(found!=null && found.getRootView()==root)return found;
+        if(found!=null && found.isAttachedToWindow() && found.getRootView()==root)return found;
         if(found!=null)window.searched=false;
         if(!window.searched) {
             found=search(root);
@@ -34,6 +34,21 @@ final class LayoutScopedViewLookup {
             window.searched=true;
         }
         return found;
+    }
+
+    void remember(View candidate) {
+        if (candidate == null || !target.isInstance(candidate)) return;
+        View root = candidate.getRootView();
+        if (root == null) return;
+        Window window = windows.get(root);
+        if (window == null) {
+            window = new Window(root);
+            windows.put(root, window);
+            root.addOnAttachStateChangeListener(window);
+            if (root.isAttachedToWindow()) window.onViewAttachedToWindow(root);
+        }
+        window.result = new WeakReference<>(candidate);
+        window.searched = true;
     }
 
     private View search(View view) {
@@ -47,18 +62,28 @@ final class LayoutScopedViewLookup {
 
     private static final class Window implements View.OnAttachStateChangeListener,
             ViewTreeObserver.OnGlobalLayoutListener {
+        final WeakReference<View> rootRef;
         WeakReference<View> result=new WeakReference<>(null);
         boolean searched;
         ViewTreeObserver observer;
-        @Override public void onGlobalLayout() { result.clear(); searched=false; }
+        Window(View root) { this.rootRef = new WeakReference<>(root); }
+        @Override public void onGlobalLayout() {
+            View current = result.get();
+            View root = rootRef.get();
+            if (current != null && root != null && current.isAttachedToWindow() && current.getRootView() == root) {
+                return;
+            }
+            result.clear();
+            searched = false;
+        }
         @Override public void onViewAttachedToWindow(View view) {
             if(observer==view.getViewTreeObserver() && observer.isAlive())return;
-            onGlobalLayout();
+            result.clear(); searched=false;
             observer=view.getViewTreeObserver(); observer.addOnGlobalLayoutListener(this);
         }
         @Override public void onViewDetachedFromWindow(View view) {
             if(observer!=null && observer.isAlive())observer.removeOnGlobalLayoutListener(this);
-            observer=null; onGlobalLayout();
+            observer=null; result.clear(); searched=false;
         }
     }
 }

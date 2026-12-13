@@ -18,14 +18,24 @@ final class GameWidthHooks {
     private final SharedPreferences preferences;
     private final BiConsumer<String, Throwable> log;
     private volatile Map<String, Integer> modes = Map.of();
-    private final Map<Object, Boolean> adaptedSurfaces = new WeakHashMap<>();
-    private final Map<Object, Boolean> roundedWindows = new WeakHashMap<>();
-    private final Map<Object, Integer> cutoutModes = new WeakHashMap<>();
+    private final Map<Object, Boolean> adaptedSurfaces = java.util.Collections.synchronizedMap(new WeakHashMap<>());
+    private final Map<Object, Boolean> roundedWindows = java.util.Collections.synchronizedMap(new WeakHashMap<>());
+    private final Map<Object, Integer> cutoutModes = java.util.Collections.synchronizedMap(new WeakHashMap<>());
+    private boolean hooksInstalled;
+    private ClassLoader savedLoader;
+    private SignalHooks.Installer savedInstaller;
+    private Consumer<Method> savedDeoptimize;
     private final SharedPreferences.OnSharedPreferenceChangeListener changes = (prefs, key) -> {
-        if (key == null || ModuleSettings.LANDSCAPE_GAME_MODES.equals(key)) readModes();
+        if (key == null || ModuleSettings.LANDSCAPE_GAME_MODES.equals(key)) {
+            readModes();
+            if (!modes.isEmpty() && !hooksInstalled) {
+                try { installHooks(); }
+                catch (ReflectiveOperationException | RuntimeException | LinkageError error) { report(error); }
+            }
+        }
     };
     private Field packageName, displayContent, appCompat, logicalWidth, logicalHeight, density, cutout,
-            windowActivity, windowAttrs, surfaceInsets;
+            windowActivity, windowAttrs, surfaceInsets, configWindowConfiguration;
     private Method windowMode, requestedOrientation, fixedInfo, displayInfo, resolved, setBounds, setAppBounds,
             setMaxBounds, compute, sizePolicy, clearSize, aspectPolicy, letterboxBounds, surface,
             relativePosition, hasLeash, matrix, position, cropSurface, cornerRadius, mainWindow, frame;
@@ -49,6 +59,20 @@ final class GameWidthHooks {
     }
     void install(ClassLoader loader, SignalHooks.Installer installer, Consumer<Method> deoptimize)
             throws ReflectiveOperationException {
+        this.savedLoader = loader;
+        this.savedInstaller = installer;
+        this.savedDeoptimize = deoptimize;
+        preferences.registerOnSharedPreferenceChangeListener(changes);
+        if (!modes.isEmpty()) installHooks();
+    }
+
+    private synchronized void installHooks() throws ReflectiveOperationException {
+        if (hooksInstalled || savedLoader == null) return;
+        hooksInstalled = true;
+        ClassLoader loader = savedLoader;
+        SignalHooks.Installer installer = savedInstaller;
+        Consumer<Method> deoptimize = savedDeoptimize;
+        configWindowConfiguration = Configuration.class.getField("windowConfiguration");
         activityClass = loader.loadClass(WM + "ActivityRecord");
         Class<?> container = loader.loadClass(WM + "WindowContainer");
         Class<?> config = loader.loadClass(WM + "ConfigurationContainer");
@@ -85,8 +109,9 @@ final class GameWidthHooks {
                 surface, relativePosition}) method.setAccessible(true);
         Method resolve = activityClass.getDeclaredMethod("resolveOverrideConfiguration", Configuration.class);
         installer.hook(activityClass.getName(), resolve.getName(), chain -> {
-            Object record = chain.getThisObject();
             Object result = chain.proceed();
+            if (modes.isEmpty()) return result;
+            Object record = chain.getThisObject();
             try {
                 Plan plan = plan(record);
                 if (plan != null) applyConfiguration(record, (Configuration) chain.getArg(0), plan);
@@ -96,6 +121,7 @@ final class GameWidthHooks {
 
         Method insets = activityClass.getDeclaredMethod("shouldCreateAppCompatDisplayInsets");
         installer.hook(activityClass.getName(), insets.getName(), chain -> {
+            if (modes.isEmpty()) return chain.proceed();
             try { if (plan(chain.getThisObject()) != null) return false; }
             catch (ReflectiveOperationException | RuntimeException error) { report(error); }
             return chain.proceed();
@@ -103,7 +129,9 @@ final class GameWidthHooks {
         Class<?> token = loader.loadClass(WM + "WindowToken");
         Method update = token.getDeclaredMethod("updateSurfacePosition", tx);
         installer.hook(token.getName(), update.getName(), chain -> {
-            Object value = chain.proceed(), record = chain.getThisObject();
+            Object value = chain.proceed();
+            if (modes.isEmpty() && adaptedSurfaces.isEmpty()) return value;
+            Object record = chain.getThisObject();
             if (!activityClass.isInstance(record)) return value;
             try { applySurface(record, chain.getArg(0)); }
             catch (ReflectiveOperationException | RuntimeException error) { report(error); }
@@ -118,6 +146,7 @@ final class GameWidthHooks {
         Method updateWindow = window.getDeclaredMethod("updateSurfacePosition", tx);
         installer.hook(window.getName(), updateWindow.getName(), chain -> {
             Object value = chain.proceed();
+            if (modes.isEmpty() && roundedWindows.isEmpty()) return value;
             try { applyWindowCrop(chain.getThisObject(), chain.getArg(0)); }
             catch (ReflectiveOperationException | RuntimeException error) { report(error); }
             return value;
@@ -129,6 +158,7 @@ final class GameWidthHooks {
         Method layout = inject.getDeclaredMethod("handleWinLayoutingAttrs", window, attrs, frames);
         installer.hook(inject.getName(), layout.getName(), chain -> {
             Object value = chain.proceed();
+            if (modes.isEmpty() && cutoutModes.isEmpty()) return value;
             try {
                 Object record = windowActivity.get(chain.getArg(0)), params = chain.getArg(1);
                 if (record != null && plan(record) != null) {
@@ -151,7 +181,9 @@ final class GameWidthHooks {
         Method handleInsets = inject.getDeclaredMethod("handleWindowInsetsState", resultOne,
                 loader.loadClass(WM + "DisplayContent"), token);
         installer.hook(inject.getName(), handleInsets.getName(), chain -> {
-            Object value = chain.proceed(), record = chain.getArg(2);
+            Object value = chain.proceed();
+            if (modes.isEmpty()) return value;
+            Object record = chain.getArg(2);
             try {
                 if (activityClass.isInstance(record) && plan(record) != null && resultValue.get(chain.getArg(0)) != null) {
                     Object state = copyInsets.newInstance(resultValue.get(chain.getArg(0)));
@@ -166,6 +198,7 @@ final class GameWidthHooks {
         Method inner = utils.getDeclaredMethod("calculateLetterboxInnerBounds", activityClass, window, Rect.class);
         installer.hook(utils.getName(), inner.getName(), chain -> {
             Object value = chain.proceed();
+            if (modes.isEmpty()) return value;
             try { Plan plan = plan(chain.getArg(0));
                 if (plan != null && plan.mode == 4) ((Rect) chain.getArg(2)).set(plan.full);
             } catch (ReflectiveOperationException | RuntimeException error) { report(error); }
@@ -174,7 +207,6 @@ final class GameWidthHooks {
         deoptimize.accept(resolve); deoptimize.accept(insets); deoptimize.accept(update); deoptimize.accept(inner);
         deoptimize.accept(updateWindow);
         deoptimize.accept(layout); deoptimize.accept(handleInsets);
-        preferences.registerOnSharedPreferenceChangeListener(changes);
         log.accept("Flyme landscape game viewport and stretch hooks registered", null);
         new GameWidthSmallWindowHooks(() -> modes, log).install(loader, installer, deoptimize);
     }
@@ -203,7 +235,7 @@ final class GameWidthHooks {
         Object compat = appCompat.get(record);
         clearSize.invoke(sizePolicy.invoke(compat));
         Configuration configuration = (Configuration) resolved.invoke(record);
-        Object wc = Configuration.class.getField("windowConfiguration").get(configuration);
+        Object wc = configWindowConfiguration.get(configuration);
         setBounds.invoke(wc, plan.viewport); setAppBounds.invoke(wc, plan.viewport); setMaxBounds.invoke(wc, plan.viewport);
         compute.invoke(record, configuration, parent);
 

@@ -1,7 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="system_app_recommendation_keep">Not recommended for removal: %1$s</string>
-    <string name="system_app_recommendation_possible">May affect: %1$s</string>
     <string name="flyme_app_description_activation">Phone activation service</string>
     <string name="flyme_app_description_clock">Alarms, timers and stopwatch</string>
     <string name="flyme_app_description_dialer">Dialer, call history and contacts</string>

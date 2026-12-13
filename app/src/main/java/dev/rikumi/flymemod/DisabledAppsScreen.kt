@@ -9,10 +9,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.width
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
-import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.layout.onSizeChanged
 import kotlinx.coroutines.CancellationException
 import android.content.Intent
@@ -251,6 +249,7 @@ internal fun DisabledAppsScreen(ctx: Context, onBack: () -> Unit, showBack: Bool
             text = disabledAppsWarningText(if (action == DisabledAppsWarningAction.ADD)
                 R.string.ui_disabled_apps_add_hint else R.string.ui_disabled_apps_export_hint),
             confirmLabel = ctx.getString(R.string.ui_disabled_apps_continue),
+            confirmDestructive = action == DisabledAppsWarningAction.ADD,
             onDismiss = { warningAction = null },
             onConfirm = {
                 warningAction = null
@@ -320,6 +319,7 @@ private fun openAppDetails(ctx: Context, pkg: String) {
     try {
         ctx.startActivity(
             Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$pkg"))
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
         )
     } catch (_: ActivityNotFoundException) {
         android.widget.Toast.makeText(ctx, ctx.getString(R.string.ui_cannot_open_app_settings), android.widget.Toast.LENGTH_SHORT)
@@ -363,21 +363,10 @@ private fun DisabledAppRow(entry: ManagedAppEntry, showState: Boolean = true, on
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.padding(top = 2.dp),
             )
-            val annotation = remember(entry.pkg) { SystemAppDescriptions.find(entry.pkg) }
-            if (annotation != null) {
-                val dark = MiuixTheme.colorScheme.surface.luminance() < 0.5f
-                val prefixColor = if (annotation.recommendation == R.string.system_app_recommendation_keep) {
-                    if (dark) Color(0xFFFFAA62) else Color(0xFFC15C00)
-                } else {
-                    if (dark) Color(0xFFF2D35E) else Color(0xFFA17A00)
-                }
-                val prefix = androidx.compose.ui.res.stringResource(annotation.recommendation, "")
-                val description = androidx.compose.ui.res.stringResource(annotation.description)
+            val descriptionRes = remember(entry.pkg) { SystemAppDescriptions.find(entry.pkg) }
+            if (descriptionRes != null) {
                 BasicText(
-                    text = buildAnnotatedString {
-                        withStyle(SpanStyle(color = prefixColor)) { append(prefix) }
-                        append(description)
-                    },
+                    text = androidx.compose.ui.res.stringResource(descriptionRes),
                     style = detailStyle,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,

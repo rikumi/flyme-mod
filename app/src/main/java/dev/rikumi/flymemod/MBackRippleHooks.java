@@ -59,9 +59,10 @@ final class MBackRippleHooks {
 
         installer.hook("android.view.View","getDrawableRenderNode",chain -> {
             RenderNode node=(RenderNode)chain.proceed();
+            if(node==null || !widthEnabled.getAsBoolean())return node;
             View view=(View)chain.getThisObject();
             Object drawable=chain.getArg(0);
-            if(node==null || !button.isInstance(view) || drawable!=ripple.get(view))return node;
+            if(!button.isInstance(view) || drawable!=ripple.get(view))return node;
             Drawable background=(Drawable)drawable;
             Rect bounds=background.getBounds();
             int nativeSize=Math.min(Math.max(bounds.width(),bounds.height()),maxWidth.getInt(drawable));
@@ -123,25 +124,26 @@ final class MBackRippleHooks {
                 : new Rect(0, -extra, width, height + extra);
     }
 
-    private final class State implements View.OnAttachStateChangeListener, ViewTreeObserver.OnPreDrawListener {
+    private final class State implements View.OnAttachStateChangeListener, View.OnLayoutChangeListener {
         final WeakReference<View> owner;
-        ViewTreeObserver observer;
         Rect originalClip, appliedClip;
         boolean failed;
         State(View view) { owner = new WeakReference<>(view); }
         @Override public void onViewAttachedToWindow(View view) {
             originalClip = view.getClipBounds();
-            observer = view.getViewTreeObserver();
-            observer.addOnPreDrawListener(this);
+            view.addOnLayoutChangeListener(this);
+            update();
         }
         @Override public void onViewDetachedFromWindow(View view) {
-            if (observer != null && observer.isAlive()) observer.removeOnPreDrawListener(this);
-            observer = null;
+            view.removeOnLayoutChangeListener(this);
             if (appliedClip != null && appliedClip.equals(view.getClipBounds())) view.setClipBounds(originalClip);
             appliedClip = null;
             failed = false;
         }
-        @Override public boolean onPreDraw() { update(); return true; }
+        @Override public void onLayoutChange(View v, int left, int top, int right, int bottom,
+                                             int oldLeft, int oldTop, int oldRight, int oldBottom) {
+            update();
+        }
         void update() {
             View view = owner.get();
             if (view == null || failed || !view.isAttachedToWindow() || view.getWidth() <= 0 || view.getHeight() <= 0) return;
@@ -167,8 +169,10 @@ final class MBackRippleHooks {
                     if (group.getClipToPadding()) group.setClipToPadding(false);
                     if (navigationBar.isInstance(group)) break;
                 }
-                if (!clip.equals(view.getClipBounds())) view.setClipBounds(clip);
-                appliedClip = clip;
+                if (appliedClip == null || !clip.equals(appliedClip) || !clip.equals(view.getClipBounds())) {
+                    view.setClipBounds(clip);
+                    appliedClip = clip;
+                }
             } catch (IllegalAccessException | RuntimeException error) {
                 failed = true; log.accept("Cannot expand mBack ripple clipping", error);
             }

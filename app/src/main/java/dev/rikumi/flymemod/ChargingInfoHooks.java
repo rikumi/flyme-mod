@@ -44,15 +44,20 @@ final class ChargingInfoHooks {
     private boolean polling, inFlight;
     private Context receiverContext;
     private boolean screenOn = true, disconnected;
+    private int cachedHeaderBatteryMarginId = -1;
     private String lastReadStatus;
     private final Runnable tick = this::read;
     private final BroadcastReceiver events = new BroadcastReceiver() {
         @Override public void onReceive(Context context, Intent intent) {
             String action = intent.getAction();
             if (Intent.ACTION_SCREEN_OFF.equals(action)) screenOn = false;
-            else if (Intent.ACTION_SCREEN_ON.equals(action)) screenOn = true;
-            else if (Intent.ACTION_BATTERY_CHANGED.equals(action)) disconnected = intent.getIntExtra("plugged", 0) == 0;
-            refresh();
+            else if (Intent.ACTION_SCREEN_ON.equals(action) || Intent.ACTION_USER_PRESENT.equals(action)) screenOn = true;
+            else if (Intent.ACTION_BATTERY_CHANGED.equals(action)) {
+                boolean nextDisconnected = intent.getIntExtra("plugged", 0) == 0;
+                if (nextDisconnected == disconnected) return;
+                disconnected = nextDisconnected;
+            }
+            refreshLight();
         }
     };
 
@@ -98,10 +103,29 @@ final class ChargingInfoHooks {
         }
         state.update(true); reconcile();
     }
+    void onBatteryDrawn(View battery) {
+        if (battery == null || mode.getAsInt() == ChargingInfo.OFF) return;
+        State state = state(battery);
+        if (state == null || state.wasShown) return;
+        state.wasShown = true;
+        main.post(() -> {
+            if (!state.attached) return;
+            receivers();
+            state.update(false);
+            reconcile();
+        });
+    }
     void refresh() {
         receivers();
         for (WeakReference<State> reference : new ArrayList<>(states.values())) {
             State state = reference.get(); if (state != null) state.update(true);
+        }
+        reconcile();
+    }
+    private void refreshLight() {
+        receivers();
+        for (WeakReference<State> reference : new ArrayList<>(states.values())) {
+            State state = reference.get(); if (state != null) state.update(false);
         }
         reconcile();
     }
@@ -127,6 +151,7 @@ final class ChargingInfoHooks {
             screenOn = power == null || power.isInteractive();
             IntentFilter filter = new IntentFilter(Intent.ACTION_BATTERY_CHANGED);
             filter.addAction(Intent.ACTION_SCREEN_OFF); filter.addAction(Intent.ACTION_SCREEN_ON);
+            filter.addAction(Intent.ACTION_USER_PRESENT);
             Intent sticky = attached.registerReceiver(events, filter, null, main, Context.RECEIVER_NOT_EXPORTED);
             if (sticky != null) disconnected = sticky.getIntExtra("plugged", 0) == 0;
         } else if (attached == null && receiverContext != null) {
@@ -169,9 +194,16 @@ final class ChargingInfoHooks {
                     if (!readStatus.equals(lastReadStatus)) {
                         lastReadStatus = readStatus; trace.accept("Charging information input: " + readStatus);
                     }
-                    sample = value; protocol = valueProtocol; sampledAt = SystemClock.elapsedRealtime(); refresh();
+                    sample = value; protocol = valueProtocol; sampledAt = SystemClock.elapsedRealtime();
+                    for (WeakReference<State> reference : new ArrayList<>(states.values())) {
+                        State state = reference.get(); if (state != null) state.render();
+                    }
                 }
-                if (polling) { main.removeCallbacks(tick); main.postDelayed(tick, token == generation ? 5000 : 0); }
+                if (polling) {
+                    main.removeCallbacks(tick);
+                    long delay = token != generation ? 0 : (value == null ? 1000 : 5000);
+                    main.postDelayed(tick, delay);
+                }
             });
         });
     }
@@ -210,13 +242,13 @@ final class ChargingInfoHooks {
         return index + (parent.getLayoutDirection() == View.LAYOUT_DIRECTION_RTL ? 1 : 0);
     }
 
-    private final class State implements View.OnAttachStateChangeListener, ViewTreeObserver.OnPreDrawListener {
+    private final class State implements View.OnAttachStateChangeListener, View.OnLayoutChangeListener {
         final WeakReference<View> owner;
         LinearLayout label;
         TextView primaryText, secondaryText;
-        ViewTreeObserver observer;
         boolean failed;
         boolean attached;
+        boolean wasShown;
         float lastSize = -1f;
         int lastHeight = -1;
         int lastMode = -1;
@@ -233,16 +265,19 @@ final class ChargingInfoHooks {
         @Override public void onViewAttachedToWindow(View battery) {
             if (attached) return;
             attached = true;
-            observer = battery.getViewTreeObserver(); observer.addOnPreDrawListener(this);
+            battery.addOnLayoutChangeListener(this);
             receivers(); settings.accept(battery.getContext()); update(true); reconcile();
         }
         @Override public void onViewDetachedFromWindow(View battery) {
             attached = false;
-            if (observer != null && observer.isAlive()) observer.removeOnPreDrawListener(this);
-            observer = null;
+            battery.removeOnLayoutChangeListener(this);
             removeText(); receivers(); reconcile();
         }
-        @Override public boolean onPreDraw() { update(false); reconcile(); return true; }
+        @Override public void onLayoutChange(View v, int l, int t, int r, int b, int ol, int ot, int or, int ob) {
+            if (l == ol && t == ot && r == or && b == ob && label != null) return;
+            update(false);
+            reconcile();
+        }
         void createLabel(Context context) {
             label = new LinearLayout(context);
             label.setOrientation(LinearLayout.VERTICAL); label.setGravity(Gravity.CENTER);
@@ -261,7 +296,8 @@ final class ChargingInfoHooks {
         }
         void update(boolean refreshFont) {
             View battery = owner.get(); if (battery == null || failed) return;
-            if (!active()) { removeText(); return; }
+            if (!active()) { wasShown = false; removeText(); return; }
+            wasShown = true;
             try {
                 TextView reference = (TextView) percent.get(battery);
                 if (reference == null) { removeText(); return; }
@@ -303,7 +339,11 @@ final class ChargingInfoHooks {
                     if (child.getCurrentTextColor() != color) child.setTextColor(color);
                 // Keep the requested 2dp shift toward the first icon, with no overlap.
                 LinearLayout.LayoutParams params = (LinearLayout.LayoutParams) label.getLayoutParams();
-                int id = battery.getResources().getIdentifier("header_battery_margin", "dimen", "com.android.systemui");
+                int id = cachedHeaderBatteryMarginId;
+                if (id < 0) {
+                    id = battery.getResources().getIdentifier("header_battery_margin", "dimen", "com.android.systemui");
+                    cachedHeaderBatteryMarginId = id;
+                }
                 int gap = reference.getLayoutParams() instanceof android.view.ViewGroup.MarginLayoutParams margins
                         ? margins.getMarginStart() : id == 0 ? 0 : battery.getResources().getDimensionPixelSize(id);
                 float density = battery.getResources().getDisplayMetrics().density;

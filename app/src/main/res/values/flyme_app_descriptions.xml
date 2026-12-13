@@ -1,7 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="system_app_recommendation_keep">不建议卸载：%1$s</string>
-    <string name="system_app_recommendation_possible">可能影响：%1$s</string>
     <string name="flyme_app_description_activation">手机激活服务</string>
     <string name="flyme_app_description_clock">闹钟、计时与秒表</string>
     <string name="flyme_app_description_dialer">拨号、通话记录与联系人</string>

@@ -30,10 +30,19 @@ internal val SETTINGS_GROUPS: Map<String, List<SettingsGroup>> = mapOf(
         SettingsGroup("桌面图标设置", listOf(
             SwitchItem(ModuleSettings.LAUNCHER_EXTRA_ROW, "桌面图标增加一行",
                 subtitle = "开启与关闭时的桌面布局相互独立", notifyChange = false),
-            SwitchItem(ModuleSettings.EDIT_APP_ICON_NAME, "允许编辑图标和名称"),
+            SwitchItem(ModuleSettings.LAUNCHER_ICON_LABEL_GAP_ENABLED, "增加图标与名称间距",
+                slider = SliderSpec(
+                    ModuleSettings.LAUNCHER_ICON_LABEL_GAP_DP,
+                    ModuleSettings.LAUNCHER_ICON_LABEL_GAP_DEFAULT,
+                    ModuleSettings.LAUNCHER_ICON_LABEL_GAP_MIN,
+                    ModuleSettings.LAUNCHER_ICON_LABEL_GAP_MAX,
+                    unit = "dp",
+                ),
+            ),
             SwitchItem(ModuleSettings.SYSTEM_ICON_PACK, "系统级应用图标包图标"),
             SwitchItem(ModuleSettings.FIX_ICON_PACK_PREVIEW, "修复选择图标包图标显示"),
-            SwitchItem(ModuleSettings.LAUNCHER_HIDE_APP_MENU, "允许隐藏应用"),
+            SwitchItem(ModuleSettings.EDIT_APP_ICON_NAME, "允许长按编辑图标和名称"),
+            SwitchItem(ModuleSettings.LAUNCHER_HIDE_APP_MENU, "允许长按隐藏应用"),
             SwitchItem(ModuleSettings.LAUNCHER_SPREAD_HIDDEN_APPS, "桌面双指张开查看隐藏应用"),
         )),
         SettingsGroup("桌面文件夹设置", listOf(
@@ -103,6 +112,7 @@ internal val SETTINGS_GROUPS: Map<String, List<SettingsGroup>> = mapOf(
             CustomItem("control_center_style") { ControlCenterStylePreference() },
             SwitchItem(ModuleSettings.SLIDER_ACTIVE_CORNERS, "音量/亮度条激活区域圆角"),
             SwitchItem(ModuleSettings.CIRCLE_SMALL_TILES, "1×1 磁贴强制圆形"),
+            SwitchItem(ModuleSettings.OUTSIDE_SMALL_TILE_LABELS, "整排 1×1 磁贴在外侧显示文字"),
         )),
         SettingsGroup("控制中心时钟", listOf(
             SelectItem(ModuleSettings.CONTROL_CENTER_CLOCK_FONT, "控制中心时钟字体", ModuleSettings.CLOCK_FONT_NAMES.toList()),
@@ -158,14 +168,6 @@ internal val SETTINGS_GROUPS: Map<String, List<SettingsGroup>> = mapOf(
             SwitchItem(ModuleSettings.COMBINED_COLLAPSE_FIX, "修复合并控制中心上拉动画起始位置"),
             SwitchItem(ModuleSettings.COMBINED_EMPTY_SHADE_KEEP_OPEN, "合并控制中心清空通知后保持开启"),
         )),
-        SettingsGroup("亮度调节设置", listOf(
-            SwitchItem(ModuleSettings.AUTO_BRIGHTNESS_OFFSET_ENABLED, "自动亮度偏移",
-                slider = SliderSpec(
-                    ModuleSettings.AUTO_BRIGHTNESS_OFFSET, ModuleSettings.AUTO_BRIGHTNESS_OFFSET_DEFAULT,
-                    -30, 50, unit = "%", step = 5,
-                ),
-            ),
-        )),
         SettingsGroup("音量调节设置", listOf(
             SwitchItem(ModuleSettings.EARPHONE_NOISE_CONTROL, "音量条显示切换降噪模式图标"),
             SwitchItem(ModuleSettings.HEYMELODY_NOISE_CONTROL, "支持 OPPO/一加耳机降噪控制",
@@ -173,15 +175,7 @@ internal val SETTINGS_GROUPS: Map<String, List<SettingsGroup>> = mapOf(
             SelectItem(ModuleSettings.VOLUME_FIRST_FOUR, "修改音量调节前四小格", listOf("不修改", "合并为两中格", "合并为一大格")),
         )),
         SettingsGroup("添加面板", listOf(
-            SwitchItem(ModuleSettings.ADD_PANEL_OPTIMIZE, "优化添加面板加载"),
             SwitchItem(ModuleSettings.ADD_PANEL_NAMES, "添加面板始终显示磁贴名称"),
-        )),
-        SettingsGroup("磁贴行为", listOf(
-            CustomItem(HomeControlsTileSettings.KEY) { actions ->
-                SettingsItemRow(SwitchItem(HomeControlsTileSettings.KEY,
-                    stringResource(R.string.ui_module_home_controls_tile),
-                    subtitle = stringResource(R.string.ui_module_home_controls_tile_hint)), actions)
-            },
         )),
     ),
     "notification" to listOf(
@@ -301,7 +295,16 @@ internal val SETTINGS_GROUPS: Map<String, List<SettingsGroup>> = mapOf(
         )),
         SettingsGroup("动画设置", listOf(
             SystemItem(SystemSetting.ANIMATION),
-            SwitchItem(ModuleSettings.HOME_ICON_MINIMUM_SIZE, "限制回桌面动画最小图标尺寸"),
+            SwitchItem(ModuleSettings.HOME_ICON_MINIMUM_SIZE, "限制回桌面动画最小图标尺寸",
+                slider = SliderSpec(
+                    ModuleSettings.HOME_ICON_MINIMUM_SIZE_SCALE,
+                    ModuleSettings.HOME_ICON_MINIMUM_SIZE_SCALE_DEFAULT,
+                    ModuleSettings.HOME_ICON_MINIMUM_SIZE_SCALE_MIN,
+                    ModuleSettings.HOME_ICON_MINIMUM_SIZE_SCALE_MAX,
+                    step = ModuleSettings.HOME_ICON_MINIMUM_SIZE_SCALE_STEP,
+                    format = { "%.1f 倍".format(java.util.Locale.ROOT, it / 100.0) },
+                ),
+            ),
         )),
         SettingsGroup("多任务切换", listOf(
             SwitchItem(ModuleSettings.RECENTS_CORNER_ENABLED, "修正多任务卡片圆角尺寸",
@@ -311,6 +314,7 @@ internal val SETTINGS_GROUPS: Map<String, List<SettingsGroup>> = mapOf(
                 ),
             ),
             SwitchItem(ModuleSettings.STACKED_RECENTS, "ColorOS 堆叠多任务"),
+            SwitchItem(ModuleSettings.RECENTS_SCROLL_TAP_INTERRUPT, "多任务滚动中支持点击打断"),
             SwitchItem(ModuleSettings.RECENTS_SWIPE_UP_KILL, "多任务上划彻底结束进程"),
             SwitchItem(ModuleSettings.RECENTS_HIDE_NOT_RUNNING, "多任务隐藏未在运行的应用"),
         )),

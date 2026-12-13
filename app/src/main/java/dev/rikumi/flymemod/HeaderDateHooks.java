@@ -18,6 +18,7 @@ final class HeaderDateHooks {
     private final java.util.Map<View, Snapshot> originals = new java.util.WeakHashMap<>();
     private final java.util.Set<View> headers = java.util.Collections.newSetFromMap(new java.util.WeakHashMap<>());
     private final ThreadLocal<Integer> depth = ThreadLocal.withInitial(() -> 0);
+    private int cachedDateSizeId = -1;
 
     private record Snapshot(float size, int visibility, int gravity, boolean baseline,
                             int clockGravity, int dateGravity, int dateBottom) {}
@@ -66,10 +67,20 @@ final class HeaderDateHooks {
                 View header = (View) chain.getThisObject();
                 if (headers.add(header)) {
                     java.lang.ref.WeakReference<View> reference = new java.lang.ref.WeakReference<>(header);
-                    header.getViewTreeObserver().addOnPreDrawListener(() -> {
+                    android.view.ViewTreeObserver.OnPreDrawListener listener = () -> {
                         View current = reference.get();
-                        if (current != null && singleLine.getAsBoolean()) singleLineLayout.align(current);
+                        if (current != null && current.isShown() && singleLine.getAsBoolean()) singleLineLayout.align(current);
                         return true;
+                    };
+                    header.getViewTreeObserver().addOnPreDrawListener(listener);
+                    header.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
+                        @Override public void onViewAttachedToWindow(View v) {
+                            v.getViewTreeObserver().removeOnPreDrawListener(listener);
+                            v.getViewTreeObserver().addOnPreDrawListener(listener);
+                        }
+                        @Override public void onViewDetachedFromWindow(View v) {
+                            if (v.getViewTreeObserver().isAlive()) v.getViewTreeObserver().removeOnPreDrawListener(listener);
+                        }
                     });
                 }
                 int previous = depth.get();
@@ -106,7 +117,11 @@ final class HeaderDateHooks {
                 container.getGravity(), container.isBaselineAligned(), originalClock.gravity,
                 originalDate.gravity, originalDate.bottomMargin));
         lunar.setVisibility(View.GONE);
-        int size = header.getResources().getIdentifier("flyme_date_group_text_size", "dimen", "com.android.systemui");
+        int size = cachedDateSizeId;
+        if (size < 0) {
+            size = header.getResources().getIdentifier("flyme_date_group_text_size", "dimen", "com.android.systemui");
+            cachedDateSizeId = size;
+        }
         if (size != 0) {
             float textSize = header.getResources().getDimensionPixelSize(size) * 1.25f;
             if (date.getTextSize() != textSize) date.setTextSize(TypedValue.COMPLEX_UNIT_PX, textSize);

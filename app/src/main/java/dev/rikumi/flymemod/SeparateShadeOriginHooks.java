@@ -22,11 +22,13 @@ final class SeparateShadeOriginHooks {
     private final BooleanSupplier enabled;
     private BooleanSupplier slowRebound = () -> false;
     private final BiConsumer<String, Throwable> log;
-    private final Field context, tracking, closed, initialY, pointer, spring;
+    private final Field context, tracking, closed, initialY, pointer, spring, fraction, flinging;
     private final Method translation, touchSlop, alpha;
     private final Map<Object, State> states = new WeakHashMap<>();
     private final ThreadLocal<MotionEvent> event = new ThreadLocal<>();
     private final ThreadLocal<Boolean> ownWrite = new ThreadLocal<>();
+    private Method springCancelMethod;
+    private Class<?> springClass;
 
     SeparateShadeOriginHooks(ClassLoader loader, Consumer<Context> settings, BooleanSupplier enabled,
                              BiConsumer<String, Throwable> log) throws ReflectiveOperationException {
@@ -40,6 +42,8 @@ final class SeparateShadeOriginHooks {
         initialY = field(center, "mInitialTouchY");
         pointer = field(center, "mTrackingPointer");
         spring = field(center, "mSpringBackAnim");
+        fraction = optionalField(center, "mExpandedFraction");
+        flinging = optionalField(center, "mIsFlinging");
         translation = method(center, "setQSTranslationY", float.class);
         alpha = method(center, "setAnimationAlpha", float.class);
         touchSlop = method(center, "getTouchSlop", MotionEvent.class);
@@ -54,6 +58,7 @@ final class SeparateShadeOriginHooks {
 
     void install(SignalHooks.Installer installer) {
         installer.hook(CENTER + "$TouchHandler", "onTouch", chain -> {
+            if (!active()) return chain.proceed();
             MotionEvent previous = event.get();
             event.set((MotionEvent) chain.getArg(1));
             try { return chain.proceed(); }
@@ -71,12 +76,19 @@ final class SeparateShadeOriginHooks {
             Object result = chain.proceed();
             if (active()) {
                 Object nativeSpring = spring.get(center);
-                if (nativeSpring != null) nativeSpring.getClass().getMethod("cancel").invoke(nativeSpring);
+                if (nativeSpring != null) {
+                    Class<?> cls = nativeSpring.getClass();
+                    if (springCancelMethod == null || springClass != cls) {
+                        springCancelMethod = cls.getMethod("cancel");
+                        springClass = cls;
+                    }
+                    springCancelMethod.invoke(nativeSpring);
+                }
                 State state = new State();
                 state.originFixed = enabled.getAsBoolean();
                 state.opening = closed.getBoolean(center);
                 state.reference = 56f * ((Context) context.get(center)).getResources().getDisplayMetrics().density;
-                state.translation = state.opening && state.originFixed ? -state.reference / CARD_FACTOR : 0f;
+                state.translation = 0f;
                 states.put(center, state);
             }
             return result;
@@ -113,8 +125,9 @@ final class SeparateShadeOriginHooks {
                 int index = motion.findPointerIndex(pointer.getInt(center));
                 float drag = motion.getY(Math.max(0, index)) - initialY.getFloat(center);
 
-                state.translation = CombinedShadeAnimationHooks.originTranslation(
-                        drag + (state.opening ? 0f : state.reference), state.reference);
+                state.translation = state.opening
+                        ? CombinedShadeAnimationHooks.openingOriginTranslation(drag, state.reference)
+                        : CombinedShadeAnimationHooks.originTranslation(drag + state.reference, state.reference);
             }
             write(center, state.translation);
             return result;
@@ -162,13 +175,63 @@ final class SeparateShadeOriginHooks {
                     if (states.get(center) != state) return;
                     state.animator = null;
                     state.visualFinished = true;
-                    try { finish(center, state); }
+                    try {
+                        if (state.expanding) {
+                            state.translation = 0f;
+                            write(center, 0f);
+                            if (!state.nativeFinished && isExpandedAtRest(center)) {
+                                state.nativeFinished = true;
+                            }
+                        }
+                        finish(center, state);
+                    }
                     catch (ReflectiveOperationException error) { log.accept("Cannot reset separate QS origin", error); }
                 }
             });
             animator.start();
             return result;
         }, float.class, boolean.class);
+        installer.hook(CENTER, "onTrackingStopped", chain -> {
+            Object result = chain.proceed();
+            Object center = chain.getThisObject();
+            State state = states.get(center);
+            if (state != null && !state.settling) {
+                if (active() && Math.abs(state.translation) > .5f
+                        && (fraction == null || fraction.getFloat(center) > .001f)) {
+                    state.settling = true;
+                    state.expanding = true;
+                    state.nativeFinished = isExpandedAtRest(center);
+                    state.visualFinished = false;
+                    float releaseTranslation = state.translation;
+                    ValueAnimator animator = ValueAnimator.ofFloat(0f, 1f);
+                    state.animator = animator;
+                    animator.setDuration(ReboundTimingHooks.duration(300L, slowRebound.getAsBoolean()));
+                    animator.setInterpolator(new DecelerateInterpolator());
+                    animator.addUpdateListener(frame -> {
+                        if (states.get(center) != state) return;
+                        float amount = (Float) frame.getAnimatedValue();
+                        state.translation = releaseTranslation * (1f - amount);
+                        try { write(center, state.translation); }
+                        catch (ReflectiveOperationException error) { log.accept("Cannot animate separate QS origin", error); }
+                    });
+                    animator.addListener(new AnimatorListenerAdapter() {
+                        @Override public void onAnimationEnd(Animator animation) {
+                            if (states.get(center) != state) return;
+                            state.animator = null;
+                            state.visualFinished = true;
+                            state.nativeFinished = true;
+                            try { finish(center, state); }
+                            catch (ReflectiveOperationException error) { log.accept("Cannot reset separate QS origin", error); }
+                        }
+                    });
+                    animator.start();
+                } else {
+                    states.remove(center);
+                    write(center, 0f);
+                }
+            }
+            return result;
+        }, boolean.class);
         installer.hook(CENTER, "onFlingEnd", chain -> {
             Object result = chain.proceed();
             Object center = chain.getThisObject();
@@ -205,9 +268,19 @@ final class SeparateShadeOriginHooks {
         return state.settling ? !state.expanding : !state.opening;
     }
 
-    private float closingAlpha(Object center, State state) throws IllegalAccessException {
-        float distance = 24f * ((Context) context.get(center)).getResources().getDisplayMetrics().density;
+    private float closingAlpha(Object center, State state) {
+        float distance = state.reference * (24f / 56f);
         return CombinedShadeAnimationHooks.closingAlpha(1f, 0f, state.translation, distance);
+    }
+
+    private boolean isExpandedAtRest(Object center) throws IllegalAccessException {
+        return fraction != null && fraction.getFloat(center) >= .999f
+                && (flinging == null || !flinging.getBoolean(center));
+    }
+
+    private static Field optionalField(Class<?> type, String name) {
+        try { return field(type, name); }
+        catch (NoSuchFieldException ignored) { return null; }
     }
 
     private static Field field(Class<?> type, String name) throws NoSuchFieldException {

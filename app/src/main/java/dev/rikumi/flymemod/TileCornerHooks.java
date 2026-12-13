@@ -27,10 +27,13 @@ final class TileCornerHooks {
     private final BooleanSupplier enabled, circleSmallTiles;
     private final IntSupplier percentage, networkStyle;
     private final BiConsumer<String, Throwable> log;
-    private final Class<?> tileClass, squareClass, customClass, smoothClass;
-    private final Field tileBackground, customBackground, smoothRadius, smoothness, smoothPath, press, cellWidth, albumArt;
-    private final Method updateSmooth, updateBitmap, generatePath;
+    private final Class<?> tileClass, squareClass, customClass, smoothClass, connectivityClass, brightnessSliderClass,
+            deviceClass, mediaClass;
+    private final Field tileBackground, customBackground, customBackgroundColor, smoothRadius, smoothness, smoothPath, press, cellWidth, albumArt;
+    private final Method updateSmooth, updateBitmap, generatePath, smoothSetRadius, smoothOutline;
+    private final java.lang.reflect.Constructor<?> smoothCtor;
     private final int qsIconSize;
+    private int cachedBackgroundId = -1, cachedCornerRadiusId = -1;
     private Resources systemUiResources;
     private final Map<View, WeakReference<State>> states = new WeakHashMap<>();
     private final LayoutScopedViewLookup grids;
@@ -45,13 +48,22 @@ final class TileCornerHooks {
         tileClass = loader.loadClass("com.android.systemui.qs.tileimpl.QSTileViewImpl");
         squareClass = loader.loadClass("com.flyme.systemui.qs.tileimpl.SquareQSTileViewImpl");
         customClass = loader.loadClass("com.flyme.systemui.qs.tileimpl.FlymeCustomQSTileView");
+        connectivityClass = loader.loadClass("com.flyme.systemui.qs.tileimpl.ConnectivityQSTileViewImpl");
+        deviceClass = loader.loadClass("com.flyme.systemui.qs.tileimpl.DeviceCenterQSTileViewImpl");
+        mediaClass = loader.loadClass("com.flyme.systemui.qs.media.QsMediaView");
+        brightnessSliderClass = loader.loadClass("com.android.systemui.settings.brightness.BrightnessSliderView");
         press = tileClass.getField("drawableForDisplayPressState");
         cellWidth = loader.loadClass("com.flyme.systemui.controlcenter.qs.UnifiedTileLayout").getField("mCellWidth");
         grids = new LayoutScopedViewLookup(cellWidth.getDeclaringClass());
-        albumArt = loader.loadClass("com.flyme.systemui.qs.media.QsMediaView").getField("mAlbumArt");
+        albumArt = mediaClass.getField("mAlbumArt");
         tileBackground = tileClass.getField("backgroundDrawable");
         customBackground = customClass.getField("backgroundDrawable");
+        customBackgroundColor = customClass.getField("backgroundColor");
         smoothClass = loader.loadClass("com.android.systemui.qs.CustomSmoothCornerDrawable");
+        smoothCtor = smoothClass.getConstructor();
+        smoothSetRadius = smoothClass.getMethod("setRadius", float.class);
+        smoothOutline = loader.loadClass("com.flyme.systemui.utils.SystemUICommonUtils")
+                .getMethod("setViewSmoothCorner", View.class, float.class);
         smoothRadius = smoothClass.getField("radius"); smoothness = smoothClass.getField("smoothness");
         smoothPath = smoothClass.getField("path");
         updateSmooth = smoothClass.getMethod("updatePathAndBitmap");
@@ -62,6 +74,78 @@ final class TileCornerHooks {
     }
 
     boolean isEnabled() { return enabled.getAsBoolean(); }
+
+    void installSmoothCustomCards(ClassLoader loader, SignalHooks.Installer installer) throws ReflectiveOperationException {
+        Class<?> tileApi = loader.loadClass("com.android.systemui.plugins.qs.QSTile");
+        installer.hook(customClass.getName(), "init", chain -> {
+            Object result = chain.proceed();
+            applySmoothCustomCard((View) chain.getThisObject());
+            return result;
+        }, tileApi);
+        installer.hook(customClass.getName(), "onAttachedToWindow", chain -> {
+            Object result = chain.proceed();
+            applySmoothCustomCard((View) chain.getThisObject());
+            return result;
+        });
+        installer.hook(mediaClass.getName(), "onFinishInflate", chain -> {
+            Object result = chain.proceed();
+            applySmoothCustomCard((View) chain.getThisObject());
+            return result;
+        });
+    }
+
+    private boolean isSmoothCustomCard(View view) {
+        return deviceClass.isInstance(view) || mediaClass.isInstance(view);
+    }
+
+    private float defaultCornerRadius(View view) {
+        int id = cachedCornerRadiusId;
+        if (id < 0) {
+            id = view.getResources().getIdentifier("qs_corner_radius", "dimen", "com.android.systemui");
+            cachedCornerRadiusId = id;
+        }
+        return id == 0 ? 22f * view.getResources().getDisplayMetrics().density
+                : view.getResources().getDimensionPixelSize(id);
+    }
+
+    private int backgroundLayerId(View view) {
+        int id = cachedBackgroundId;
+        if (id < 0) {
+            id = view.getResources().getIdentifier("background", "id", "com.android.systemui");
+            cachedBackgroundId = id;
+        }
+        return id;
+    }
+
+    private void applySmoothCustomCard(View view) {
+        if (view == null || !isSmoothCustomCard(view)) return;
+        try {
+            float defaultRadius = defaultCornerRadius(view);
+            Drawable currentBg = (Drawable) customBackground.get(view);
+            if (!smoothClass.isInstance(currentBg)) {
+                Drawable viewBg = view.getBackground();
+                if (viewBg instanceof LayerDrawable layers) {
+                    int bgId = backgroundLayerId(view);
+                    Drawable surface = (Drawable) smoothCtor.newInstance();
+                    smoothSetRadius.invoke(surface, defaultRadius);
+                    int bgColor = customBackgroundColor.getInt(view);
+                    if (bgColor != 0) surface.mutate().setTint(bgColor);
+                    layers.mutate();
+                    if (bgId != 0) layers.setDrawableByLayerId(bgId, surface);
+                    Drawable mask = (Drawable) smoothCtor.newInstance();
+                    smoothSetRadius.invoke(mask, defaultRadius);
+                    layers.setDrawableByLayerId(android.R.id.mask, mask);
+                    customBackground.set(view, surface);
+                }
+            }
+            if (!isEnabled()) {
+                smoothOutline.invoke(null, view, defaultRadius);
+            }
+            observe(view);
+        } catch (ReflectiveOperationException | RuntimeException error) {
+            log.accept("Cannot apply smooth corner background to custom QS card", error);
+        }
+    }
     float radius(View view, float width, float height) {
         if (circleSmallTiles.getAsBoolean() && squareClass.isInstance(view)) return Math.min(width, height)/2f;
         return Math.min(Math.min(width,height)/2f, cellSide(view) * Math.max(ModuleSettings.TILE_CORNER_PERCENT_MIN,Math.min(ModuleSettings.TILE_CORNER_PERCENT_MAX,percentage.getAsInt()))/100f);
@@ -97,7 +181,7 @@ final class TileCornerHooks {
     void observe(View view, int networkRole) { observe(view, null, networkRole); }
     private void observe(View view, View media, int networkRole) {
         if (view == null) return;
-        if (networkRole == 0 && view.getClass().getName().equals("com.flyme.systemui.qs.tileimpl.ConnectivityQSTileViewImpl")) networkRole = 1;
+        if (networkRole == 0 && connectivityClass.isInstance(view)) networkRole = 1;
         WeakReference<State> existing = states.get(view);
         if (existing != null && existing.get() != null) {
             if (networkRole != 0) existing.get().networkRole = networkRole;
@@ -184,10 +268,16 @@ final class TileCornerHooks {
         boolean originalClip, applied, smooth, failed;
         float radius = -1, smoothing = -1;
         int width, height;
+        Drawable lastBg, lastFill, lastPress;
         ViewTreeObserver observer;
         State(View view, View media, int networkRole) {
             owner = new WeakReference<>(view); mediaOwner = new WeakReference<>(media); this.networkRole = networkRole;
-            backgroundId = view.getResources().getIdentifier("background", "id", "com.android.systemui");
+            int id = cachedBackgroundId;
+            if (id < 0) {
+                id = view.getResources().getIdentifier("background", "id", "com.android.systemui");
+                cachedBackgroundId = id;
+            }
+            backgroundId = id;
         }
         @Override public void onViewAttachedToWindow(View view) {
             if(observer==view.getViewTreeObserver() && observer.isAlive())return;
@@ -197,46 +287,60 @@ final class TileCornerHooks {
             if (observer != null && observer.isAlive()) observer.removeOnPreDrawListener(this);
             observer = null; failed = false;
         }
-        @Override public boolean onPreDraw() { update(); return true; }
+        @Override public boolean onPreDraw() {
+            View view = owner.get();
+            if (view == null || !view.isShown()) return true;
+            if (!isEnabled() && !applied) return true;
+            update();
+            return true;
+        }
         void update() {
             View view = owner.get(); if (view == null || failed) return;
             boolean split = networkStyle.getAsInt() != 0;
             boolean active = isEnabled() && !(circleSmallTiles.getAsBoolean() && squareClass.isInstance(view))
                     && !(networkRole == 1 && split) && !(networkRole == 2 && !split);
             if (!active && !applied) return;
-            if (view.getWidth() == 0 || view.getHeight() == 0) return;
+            int w = view.getWidth(), h = view.getHeight();
+            if (w == 0 || h == 0) return;
             try {
-                Drawable fill = tileClass.isInstance(view) ? (Drawable) tileBackground.get(view)
-                        : customClass.isInstance(view) ? (Drawable) customBackground.get(view) : view.getBackground();
-                boolean natural = smoothClass.isInstance(fill)
-                        || view.getClass().getName().equals("com.android.systemui.settings.brightness.BrightnessSliderView");
-                if (fill instanceof LayerDrawable layers) {
-                    natural |= smoothClass.isInstance(layers.findDrawableByLayerId(backgroundId));
+                boolean isTile = tileClass.isInstance(view);
+                Drawable background = view.getBackground();
+                Drawable fill = isTile ? (Drawable) tileBackground.get(view)
+                        : customClass.isInstance(view) ? (Drawable) customBackground.get(view) : background;
+                Drawable pressDrawable = isTile ? (Drawable) press.get(view) : null;
+                boolean natural = smoothClass.isInstance(fill) || brightnessSliderClass.isInstance(view)
+                        || isSmoothCustomCard(view);
+                if (!natural && fill instanceof LayerDrawable layers) {
+                    natural = smoothClass.isInstance(layers.findDrawableByLayerId(backgroundId));
                 }
                 View media = mediaOwner.get();
-                float r = radius(view, view.getWidth(), view.getHeight());
+                float r = radius(view, w, h);
                 if (media != null) {
                     float left=0, top=0;
                     for (View child=view; child!=media; child=child.getParent() instanceof View parent ? parent : media) {
                         left+=child.getLeft(); top+=child.getTop();
                     }
-                    r=Math.min(Math.min(view.getWidth(),view.getHeight())/2f,
+                    r=Math.min(Math.min(w,h)/2f,
                             Math.max(0f,radius(media,media.getWidth(),media.getHeight())-Math.max(0f,Math.min(left,top))));
                     natural = true;
                 }
-                float s = natural ? smoothing(r, view.getWidth(), view.getHeight()) : 0f;
-                Drawable background = view.getBackground();
+                float s = natural ? smoothing(r, w, h) : 0f;
+                if (active && applied && radius == r && smoothing == s && width == w && height == h && smooth == natural
+                        && lastBg == background && lastFill == fill && lastPress == pressDrawable
+                        && view.getOutlineProvider() == provider && view.getClipToOutline()) {
+                    return;
+                }
                 shape(background, r, s, active);
                 if (fill != background) shape(fill, r, s, active);
                 // QS press-state drawables are separate from the normal fill.
-                if (tileClass.isInstance(view))
-                    shape((Drawable) press.get(view), r, s, active);
+                if (isTile) shape(pressDrawable, r, s, active);
+                lastBg = background; lastFill = fill; lastPress = pressDrawable;
                 if (active) {
                     if (!applied || view.getOutlineProvider() != provider) {
                         originalProvider = view.getOutlineProvider(); originalClip = view.getClipToOutline();
                     }
-                    if (radius != r || smoothing != s || width != view.getWidth() || height != view.getHeight() || smooth != natural) {
-                        radius=r; smoothing=s; width=view.getWidth(); height=view.getHeight(); smooth=natural;
+                    if (radius != r || smoothing != s || width != w || height != h || smooth != natural) {
+                        radius=r; smoothing=s; width=w; height=h; smooth=natural;
                         path.reset();
                         if (natural && s > 0f) path.set((Path) generatePath.invoke(null, 0f, 0f,
                                 (float)width, (float)height, s, r, false));
@@ -248,9 +352,13 @@ final class TileCornerHooks {
                     if (albumArt.getDeclaringClass().isInstance(view)) observe((View) albumArt.get(view), view, 0);
                 } else {
                     if (view.getOutlineProvider() == provider) {
-                        view.setOutlineProvider(originalProvider); view.setClipToOutline(originalClip);
+                        if (isSmoothCustomCard(view)) {
+                            smoothOutline.invoke(null, view, defaultCornerRadius(view));
+                        } else {
+                            view.setOutlineProvider(originalProvider); view.setClipToOutline(originalClip);
+                        }
                     }
-                    applied = false; radius = smoothing = -1;
+                    applied = false; radius = smoothing = -1; lastBg = lastFill = lastPress = null;
                     view.invalidateOutline();
                 }
             } catch (ReflectiveOperationException | RuntimeException error) {

@@ -17,7 +17,7 @@ final class HeadsUpWidthHooks {
     private static final String MEDIA = "com.android.systemui.statusbar.notification.stack.MediaContainerView";
     private final Consumer<Context> settings;
     private final BooleanSupplier enabled;
-    private final Class<?> stack, media;
+    private final Class<?> stack, media, landscapeClass;
     private final ClassLoader loader;
     private final Field expanded, shade;
     private final Field statusBarState, showingPublic;
@@ -25,6 +25,7 @@ final class HeadsUpWidthHooks {
     private final Set<View> rows = Collections.newSetFromMap(new WeakHashMap<>());
     private final Set<View> containers = Collections.newSetFromMap(new WeakHashMap<>());
     private final Set<View> widened = Collections.newSetFromMap(new WeakHashMap<>());
+    private final Set<View> pendingInvalidations = Collections.newSetFromMap(new WeakHashMap<>());
 
     HeadsUpWidthHooks(ClassLoader loader, Consumer<Context> settings, BooleanSupplier enabled)
             throws ReflectiveOperationException {
@@ -41,8 +42,8 @@ final class HeadsUpWidthHooks {
         showingPublic = row.getField("mShowingPublic");
         pinned = row.getMethod("isPinned"); animatingAway = row.getMethod("isHeadsUpAnimatingAway");
         // Landscape notification inherits LinearLayout.onMeasure; hook the declaring class.
-        Class<?> landscape = loader.loadClass(LANDSCAPE);
-        if (!android.widget.LinearLayout.class.isAssignableFrom(landscape))
+        landscapeClass = loader.loadClass(LANDSCAPE);
+        if (!android.widget.LinearLayout.class.isAssignableFrom(landscapeClass))
             throw new NoSuchMethodException(LANDSCAPE + " no longer inherits LinearLayout");
     }
 
@@ -121,7 +122,7 @@ final class HeadsUpWidthHooks {
         }
         installer.hook("android.widget.LinearLayout", "onMeasure", chain -> {
             View view = (View) chain.getThisObject();
-            if (!LANDSCAPE.equals(view.getClass().getName())) return chain.proceed();
+            if (!landscapeClass.isInstance(view)) return chain.proceed();
             settings.accept(view.getContext());
             containers.add(view);
             if (!enabled.getAsBoolean()) return chain.proceed();
@@ -157,12 +158,16 @@ final class HeadsUpWidthHooks {
     }
 
     private void invalidate(View parent) {
-        boolean needed = enabled.getAsBoolean();
-        for (View row : rows) if (row.getParent() == parent && (needed || widened.contains(row))) {
-
-            row.forceLayout(); needed = true;
-        }
-        if (needed) parent.requestLayout();
+        if (!enabled.getAsBoolean() && widened.isEmpty()) return;
+        if (!pendingInvalidations.add(parent)) return;
+        parent.postOnAnimation(() -> {
+            pendingInvalidations.remove(parent);
+            boolean needed = enabled.getAsBoolean();
+            for (View row : rows) if (row.getParent() == parent && (needed || widened.contains(row))) {
+                row.forceLayout(); needed = true;
+            }
+            if (needed) parent.requestLayout();
+        });
     }
 
     static boolean isolated(int presentationState, boolean expandedShade,

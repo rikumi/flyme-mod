@@ -54,6 +54,7 @@ internal fun BackGestureWidthPreference() {
     AnimatedVisibility(visible = enabled && expanded, enter = expandVertically(), exit = shrinkVertically()) {
         FluixSlider(
             value = amount / maximum.toFloat(),
+            referenceValue = (ModuleSettings.BACK_GESTURE_WIDTH_DEFAULT / maximum.toFloat()).coerceIn(0f, 1f),
             onInteractionChange = { active ->
                 hidePreview?.cancel()
                 previewVisible = true

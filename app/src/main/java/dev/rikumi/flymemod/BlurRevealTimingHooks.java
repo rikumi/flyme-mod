@@ -163,8 +163,9 @@ final class BlurRevealTimingHooks {
                 float previousTarget = state.lastApplied;
 
                 try {
-                    if (Math.abs(previousTarget - target) < .01f
-                            && (target != 0f || previousTarget == 0f)) return null;
+                    if (Math.abs(previousTarget - target) < .5f
+                            && (target != 0f || previousTarget == 0f)
+                            && (target < maximum - .01f || previousTarget >= maximum - .01f)) return null;
                     state.lastApplied = target;
                     return chain.proceed(new Object[]{target});
                 } finally {

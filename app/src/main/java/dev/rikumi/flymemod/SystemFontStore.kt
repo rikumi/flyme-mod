@@ -160,7 +160,6 @@ internal object SystemFontStore {
         SystemFontMounts.schedule(context, service, manifest)
         SystemFontMounts.awaitPending(context)
         operation?.complete()
-        if (key == SystemFontHooks.EMOJI && value > 0) notifyReady(context)
     }
 
     @Synchronized
@@ -227,16 +226,8 @@ internal object SystemFontStore {
             backup?.delete()
             temporary.delete()
         }
-        notifyReady(context)
-        FontOperation.current()?.complete()
-    }
-
-    private fun notifyReady(context: Context) {
         SystemFontMounts.awaitPending(context)
-        val app = context.applicationContext
-        android.os.Handler(android.os.Looper.getMainLooper()).post {
-            android.widget.Toast.makeText(app, R.string.ui_font_emoji_ready, android.widget.Toast.LENGTH_LONG).show()
-        }
+        FontOperation.current()?.complete()
     }
 
     private fun publish(service: XposedService, key: String, file: File): String {

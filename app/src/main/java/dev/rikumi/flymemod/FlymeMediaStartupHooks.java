@@ -21,14 +21,22 @@ final class FlymeMediaStartupHooks {
     private final Handler main = new Handler(Looper.getMainLooper());
     private Field current;
     private Method getView, clearView, refresh;
+    private volatile boolean fixEnabled;
+    private final Map<MediaController, CachedVerdict> verdictCache = new WeakHashMap<>();
+    private record CachedVerdict(long updatedAt, boolean allowed) {}
     private final SharedPreferences.OnSharedPreferenceChangeListener changes = (p, key) -> {
-        if (key == null || ModuleSettings.FIX_MEDIA_STARTUP.equals(key)) main.post(this::refreshAll);
+        if (key == null || ModuleSettings.FIX_MEDIA_STARTUP.equals(key)) {
+            fixEnabled = p.getBoolean(ModuleSettings.FIX_MEDIA_STARTUP, false);
+            verdictCache.clear();
+            main.post(this::refreshAll);
+        }
     };
     FlymeMediaStartupHooks(XposedInit module) {
         this.module = module;
         prefs = module.getRemotePreferences(CameraSettingsBridge.REMOTE_FILE);
+        fixEnabled = prefs.getBoolean(ModuleSettings.FIX_MEDIA_STARTUP, false);
     }
-    private boolean enabled() { return prefs.getBoolean(ModuleSettings.FIX_MEDIA_STARTUP, false); }
+    private boolean enabled() { return fixEnabled; }
 
     void install(ClassLoader loader) throws ReflectiveOperationException {
         Class<?> qs = loader.loadClass(QS);
@@ -80,8 +88,13 @@ final class FlymeMediaStartupHooks {
         module.log(Log.INFO, "FlymeMod", "Flyme QS direct-session media guard installed", null);
     }
     private boolean allowed(Object owner) throws IllegalAccessException {
+        boolean on = enabled();
+        if (!on) return true;
         MediaController controller = (MediaController) current.get(owner);
-        if (controller == null) return !enabled();
+        if (controller == null) return false;
+        long now = android.os.SystemClock.uptimeMillis();
+        CachedVerdict cached = verdictCache.get(controller);
+        if (cached != null && now - cached.updatedAt < 50L) return cached.allowed;
         try {
             MediaMetadata metadata = controller.getMetadata();
             PlaybackState state = controller.getPlaybackState();
@@ -94,9 +107,11 @@ final class FlymeMediaStartupHooks {
                 duration = metadata.getLong(MediaMetadata.METADATA_KEY_DURATION);
             }
             List<?> track = Arrays.asList(controller.getPackageName(), controller.getSessionToken(), title, artist, id, duration);
-            return history.allow(track, state != null && state.getState() == PlaybackState.STATE_PLAYING, enabled());
+            boolean result = history.allow(track, state != null && state.getState() == PlaybackState.STATE_PLAYING, true);
+            verdictCache.put(controller, new CachedVerdict(now, result));
+            return result;
         } catch (RuntimeException error) {
-            return !enabled(); // Dead sessions cannot establish playback history.
+            return false; // Dead sessions cannot establish playback history.
         }
     }
     private void hide(Object owner, Object surface) throws ReflectiveOperationException {

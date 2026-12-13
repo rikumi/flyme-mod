@@ -7,6 +7,7 @@ import io.github.libxposed.api.XposedInterface;
 
 final class ImageDrawHookChain implements XposedInterface.Hooker {
     private volatile XposedInterface.Hooker[] hooks = new XposedInterface.Hooker[0];
+    private final ThreadLocal<Call> reusable = new ThreadLocal<>();
 
     synchronized boolean add(XposedInterface.Hooker hook) {
         XposedInterface.Hooker[] next = Arrays.copyOf(hooks, hooks.length + 1);
@@ -16,20 +17,55 @@ final class ImageDrawHookChain implements XposedInterface.Hooker {
     }
 
     @Override public Object intercept(XposedInterface.Chain chain) throws Throwable {
-        return new Call(chain, hooks).proceed();
+        XposedInterface.Hooker[] active = hooks;
+        if (active.length == 0) return chain.proceed();
+        if (active.length == 1) return active[0].intercept(chain);
+        Call pooled = reusable.get();
+        if (pooled != null && !pooled.inUse) {
+            pooled.reset(chain, active);
+            try { return pooled.proceed(); }
+            finally { pooled.release(); }
+        }
+        if (pooled == null) {
+            pooled = new Call();
+            reusable.set(pooled);
+            pooled.reset(chain, active);
+            try { return pooled.proceed(); }
+            finally { pooled.release(); }
+        }
+        Call nested = new Call();
+        nested.reset(chain, active);
+        try { return nested.proceed(); }
+        finally { nested.release(); }
     }
 
     private static final class Call implements XposedInterface.Chain {
-        final XposedInterface.Chain original;
-        final XposedInterface.Hooker[] hooks;
+        XposedInterface.Chain original;
+        XposedInterface.Hooker[] hooks;
+        boolean inUse;
         int next;
         boolean receiverChanged;
         Object receiver;
         Object[] args;
 
-        Call(XposedInterface.Chain original, XposedInterface.Hooker[] hooks) {
+        void reset(XposedInterface.Chain original, XposedInterface.Hooker[] hooks) {
             this.original = original;
             this.hooks = hooks;
+            this.inUse = true;
+            this.next = 0;
+            this.receiverChanged = false;
+            this.receiver = null;
+            this.args = null;
+        }
+
+        void release() {
+            this.original = null;
+            this.hooks = null;
+            this.receiver = null;
+            this.args = null;
+            this.receiverChanged = false;
+            this.next = 0;
+            this.inUse = false;
         }
 
         public Executable getExecutable() { return original.getExecutable(); }

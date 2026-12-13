@@ -10,16 +10,55 @@ import android.os.Binder;
 import android.os.Process;
 
 public final class SettingsProvider extends ContentProvider {
+    private static final String[] QUERY_PACKAGES = {
+            "com.android.systemui", "com.meizu.flyme.launcher", "com.android.settings",
+            "com.meizu.mstore", "com.meizu.flyme.weather", "com.android.packageinstaller",
+            "com.meizu.media.camera"
+    };
     private final ChargingInputReader chargingInputReader = new ChargingInputReader();
+    private final java.util.concurrent.ConcurrentHashMap<Integer, Boolean> allowedQueryUids =
+            new java.util.concurrent.ConcurrentHashMap<>();
+    private volatile int cachedSystemUiUid = -1;
+    private volatile int cachedLauncherUid = -1;
     @Override public boolean onCreate() { return true; }
+
+    private boolean isPackageUid(int uid, String pkg, boolean isSystemUi) {
+        if (uid == Process.myUid()) return true;
+        int cached = isSystemUi ? cachedSystemUiUid : cachedLauncherUid;
+        if (cached == uid) return true;
+        try {
+            int resolved = getContext().getPackageManager().getPackageUid(pkg, 0);
+            if (isSystemUi) cachedSystemUiUid = resolved; else cachedLauncherUid = resolved;
+            return uid == resolved;
+        } catch (android.content.pm.PackageManager.NameNotFoundException ignored) {
+            return false;
+        }
+    }
+
+    private boolean isQueryAllowed(int uid) {
+        if (uid == Process.myUid()) return true;
+        Boolean cached = allowedQueryUids.get(uid);
+        if (cached != null) return cached;
+        boolean allowed = false;
+        android.content.pm.PackageManager pm = getContext().getPackageManager();
+        for (String pkg : QUERY_PACKAGES) {
+            try {
+                if (uid == pm.getPackageUid(pkg, 0)) {
+                    allowed = true;
+                    break;
+                }
+            } catch (android.content.pm.PackageManager.NameNotFoundException ignored) {
+                // An absent launcher must not prevent SystemUI reading settings.
+            }
+        }
+        if (allowed) allowedQueryUids.put(uid, Boolean.TRUE);
+        return allowed;
+    }
 
     @Override public android.os.Bundle call(String method, String arg, android.os.Bundle extras) {
         if (ChargingInfo.METHOD.equals(method)) {
-            int uid = Binder.getCallingUid();
-            boolean allowed = uid == Process.myUid();
-            try { allowed |= uid == getContext().getPackageManager().getPackageUid("com.android.systemui", 0); }
-            catch (android.content.pm.PackageManager.NameNotFoundException ignored) {}
-            if (!allowed) throw new SecurityException("Only SystemUI may read charging input");
+            if (!isPackageUid(Binder.getCallingUid(), "com.android.systemui", true))
+                throw new SecurityException("Only SystemUI may read charging input");
             android.os.Bundle result = new android.os.Bundle();
             int mode = ModuleSettings.preferences(getContext()).getInt(ModuleSettings.STATUS_BAR_CHARGING_INFO, ModuleSettings.STATUS_BAR_CHARGING_INFO_DEFAULT);
             if (ChargingInfo.enabled(mode)) {
@@ -35,63 +74,98 @@ public final class SettingsProvider extends ContentProvider {
             }
             return result;
         }
-        boolean folderMetrics = LauncherFolderMetrics.METHOD.equals(method);
-        if (!folderMetrics && !"hide_launcher_application".equals(method)) return super.call(method, arg, extras);
-        int caller = Binder.getCallingUid();
-        boolean allowed = caller == Process.myUid();
-        try { allowed |= caller == getContext().getPackageManager().getPackageUid("com.meizu.flyme.launcher", 0); }
-        catch (android.content.pm.PackageManager.NameNotFoundException ignored) {}
-        if (!allowed) throw new SecurityException("Only the launcher may hide applications");
-        if (folderMetrics) {
-            if (extras == null) throw new IllegalArgumentException("Missing folder metrics");
-            SharedPreferences prefs = ModuleSettings.preferences(getContext());
-            SharedPreferences.Editor editor = prefs.edit();
-            java.util.List<String> keys = new java.util.ArrayList<>(java.util.Arrays.asList(LauncherFolderMetrics.FIELDS));
-            keys.add("top"); keys.add("side");
-            for (String key : keys) {
-                float size = extras.getFloat(key, -1f);
-                if (!Float.isFinite(size) || size < 0f || size > 600f)
-                    throw new IllegalArgumentException("Invalid folder metric: " + key);
-                editor.putFloat(LauncherFolderMetrics.PREFIX + key, size);
-            }
-            float textWidth=extras.getFloat("textWidth",extras.getFloat("folderCellWidthPx"));
-            if(!Float.isFinite(textWidth) || textWidth<=0f || textWidth>600f)
-                throw new IllegalArgumentException("Invalid folder metric: textWidth");
-            editor.putFloat(LauncherFolderMetrics.PREFIX+"textWidth",textWidth);
-            if (!editor.commit()) throw new IllegalStateException("保存文件夹布局失败");
-            return android.os.Bundle.EMPTY;
+        boolean getLegacyHidden = "get_legacy_hidden_launcher_applications".equals(method);
+        boolean completeMigration = "complete_hidden_apps_migration".equals(method);
+        boolean getHidden = "get_hidden_launcher_applications".equals(method);
+        boolean addHidden = "add_hidden_launcher_applications".equals(method);
+        boolean reorderHidden = "reorder_hidden_launcher_applications".equals(method);
+        boolean unhide = "unhide_launcher_application".equals(method);
+        boolean hideMenu = "hide_launcher_application".equals(method);
+        if (!getLegacyHidden && !completeMigration && !getHidden && !addHidden && !reorderHidden && !unhide && !hideMenu) {
+            return super.call(method, arg, extras);
         }
-        if (arg == null || !arg.matches("[A-Za-z0-9_]+(?:\\.[A-Za-z0-9_]+)+"))
-            throw new IllegalArgumentException("Invalid package name");
+        if (!isPackageUid(Binder.getCallingUid(), "com.meizu.flyme.launcher", false))
+            throw new SecurityException("Only the launcher may manage hidden applications");
         SharedPreferences prefs = ModuleSettings.preferences(getContext());
-        if (!prefs.getBoolean(ModuleSettings.LAUNCHER_HIDE_APP_MENU, false))
-            throw new IllegalStateException("允许隐藏应用未开启");
-        java.util.Set<String> packages = new java.util.HashSet<>(prefs.getStringSet(
-                ModuleSettings.HIDDEN_LAUNCHER_APPS, java.util.Collections.emptySet()));
-        packages.add(arg);
+        if (getLegacyHidden) {
+            android.os.Bundle result = new android.os.Bundle();
+            boolean pending = ModuleSettings.hasPendingLegacyHiddenAppsMigration(prefs);
+            result.putBoolean("hasPending", pending);
+            result.putStringArrayList("packages", new java.util.ArrayList<>(
+                    pending ? ModuleSettings.legacyHiddenAppsOrdered(prefs) : java.util.Collections.emptyList()));
+            return result;
+        }
+        if (completeMigration) {
+            if (!prefs.edit()
+                    .putBoolean(ModuleSettings.HIDDEN_LAUNCHER_APPS_MIGRATED_TO_PRIVACY, true)
+                    .putBoolean(ModuleSettings.HIDDEN_LAUNCHER_APPS_ENABLED, false)
+                    .remove(ModuleSettings.HIDDEN_LAUNCHER_APPS)
+                    .remove(ModuleSettings.HIDDEN_LAUNCHER_APP_ORDER)
+                    .commit()) {
+                throw new IllegalStateException("完成隐藏应用迁移失败");
+            }
+            getContext().getContentResolver().notifyChange(ModuleSettings.URI, null);
+            android.os.Bundle result = new android.os.Bundle();
+            result.putBoolean("success", true);
+            return result;
+        }
+        if (getHidden) {
+            android.os.Bundle result = new android.os.Bundle();
+            result.putStringArrayList("packages", new java.util.ArrayList<>(ModuleSettings.legacyHiddenAppsOrdered(prefs)));
+            return result;
+        }
+        java.util.Set<String> packages = new java.util.HashSet<>(
+                ModuleSettings.hasPendingLegacyHiddenAppsMigration(prefs)
+                        ? prefs.getStringSet(ModuleSettings.HIDDEN_LAUNCHER_APPS, java.util.Collections.emptySet())
+                        : java.util.Collections.emptySet());
+        if (reorderHidden) {
+            java.util.ArrayList<String> requested = extras == null ? null : extras.getStringArrayList("packages");
+            if (requested == null) throw new IllegalArgumentException("Missing packages");
+            java.util.List<String> ordered = HiddenAppOrder.reconcile(packages, String.join("\n", requested));
+            if (!prefs.edit()
+                    .putString(ModuleSettings.HIDDEN_LAUNCHER_APP_ORDER, String.join("\n", ordered))
+                    .commit())
+                throw new IllegalStateException("保存隐藏应用排序失败");
+            android.os.Bundle result = new android.os.Bundle();
+            result.putBoolean("success", true);
+            result.putStringArrayList("packages", new java.util.ArrayList<>(ordered));
+            return result;
+        }
+        if (hideMenu) {
+            if (arg == null || !arg.matches("[A-Za-z0-9_]+(?:\\.[A-Za-z0-9_]+)+"))
+                throw new IllegalArgumentException("Invalid package name");
+            if (!prefs.getBoolean(ModuleSettings.LAUNCHER_HIDE_APP_MENU, false))
+                throw new IllegalStateException("允许长按隐藏应用未开启");
+            packages.add(arg);
+        } else if (addHidden) {
+            java.util.ArrayList<String> added = extras == null ? null : extras.getStringArrayList("packages");
+            if (added == null) throw new IllegalArgumentException("Missing packages");
+            for (String pkg : added) {
+                if (pkg == null || !pkg.matches("[A-Za-z0-9_]+(?:\\.[A-Za-z0-9_]+)+"))
+                    throw new IllegalArgumentException("Invalid package name");
+                packages.add(pkg);
+            }
+        } else {
+            if (arg == null || !arg.matches("[A-Za-z0-9_]+(?:\\.[A-Za-z0-9_]+)+"))
+                throw new IllegalArgumentException("Invalid package name");
+            packages.remove(arg);
+        }
+        java.util.List<String> ordered = HiddenAppOrder.reconcile(
+                packages, prefs.getString(ModuleSettings.HIDDEN_LAUNCHER_APP_ORDER, ""));
         if (!prefs.edit().putStringSet(ModuleSettings.HIDDEN_LAUNCHER_APPS, packages)
-                .putString(ModuleSettings.HIDDEN_LAUNCHER_APP_ORDER,String.join("\n",HiddenAppOrder.reconcile(
-                        packages,prefs.getString(ModuleSettings.HIDDEN_LAUNCHER_APP_ORDER,""))))
-                .putBoolean(ModuleSettings.HIDDEN_LAUNCHER_APPS_ENABLED, true).commit())
+                .putString(ModuleSettings.HIDDEN_LAUNCHER_APP_ORDER, String.join("\n", ordered))
+                .putBoolean(ModuleSettings.HIDDEN_LAUNCHER_APPS_ENABLED, !packages.isEmpty()).commit())
             throw new IllegalStateException("保存隐藏应用失败");
         getContext().getContentResolver().notifyChange(ModuleSettings.URI, null);
         android.os.Bundle result = new android.os.Bundle();
         result.putBoolean("success", true);
+        result.putStringArrayList("packages", new java.util.ArrayList<>(ordered));
         return result;
     }
 
     @Override public Cursor query(Uri uri, String[] projection, String selection,
                                   String[] selectionArgs, String sortOrder) {
-        int uid = Binder.getCallingUid();
-        boolean allowed = uid == Process.myUid();
-        for (String pkg : new String[]{"com.android.systemui", "com.meizu.flyme.launcher", "com.android.settings", "com.meizu.mstore", "com.meizu.flyme.weather", "com.android.packageinstaller", "com.meizu.media.camera"}) {
-            try {
-                allowed |= uid == getContext().getPackageManager().getPackageUid(pkg, 0);
-            } catch (android.content.pm.PackageManager.NameNotFoundException ignored) {
-                // An absent launcher must not prevent SystemUI reading settings.
-            }
-        }
-        if (!allowed) {
+        if (!isQueryAllowed(Binder.getCallingUid())) {
             throw new SecurityException("Only supported system apps may read module settings");
         }
         if (!ModuleSettings.URI.equals(uri)) throw new IllegalArgumentException("Unknown URI");
@@ -101,8 +175,7 @@ public final class SettingsProvider extends ContentProvider {
                 ModuleSettings.BLUR_ENABLED, ModuleSettings.BLUR_RADIUS, ModuleSettings.WALLPAPER_STARTUP_FIX,
                 ModuleSettings.HIDE_GBOARD, ModuleSettings.RECENTS_SWIPE_UP_KILL, ModuleSettings.RECENTS_HIDE_NOT_RUNNING, ModuleSettings.STACKED_RECENTS, ModuleSettings.FOLDER_PAGING, ModuleSettings.FOLDER_CENTER, ModuleSettings.FOLDER_RESTORE_COLOR, ModuleSettings.FOLDER_RADIUS_ENABLED, ModuleSettings.FOLDER_RADIUS,
                 ModuleSettings.ORIGINAL_NOTIFICATION_ICONS, ModuleSettings.MONOCHROME_NOTIFICATION_ACTIONS,
-                ModuleSettings.MERGE_DUAL_SIGNAL, ModuleSettings.SEPARATE_NETWORK_TYPE, ModuleSettings.HIDE_DISABLED_APPS, ModuleSettings.HIDE_LUNAR, ModuleSettings.BLOCK_STORE_SPLASH, ModuleSettings.BLOCK_WEATHER_RECOMMENDATIONS, ModuleSettings.SLIDER_ACTIVE_CORNERS, ModuleSettings.STORE_HIDE_FEATURED, ModuleSettings.STORE_HIDE_GAMES, ModuleSettings.STORE_HIDE_POPULAR, ModuleSettings.STORE_HIDE_COMMUNITY, ModuleSettings.STORE_HIDE_DAILY, ModuleSettings.BLOCK_WEATHER_ADS, ModuleSettings.WEATHER_DARK_BACKGROUND, ModuleSettings.STORE_HIDE_SEARCH_HOT, ModuleSettings.STORE_EMPTY_APPLICATION_PAGE, ModuleSettings.INSTALLER_SKIP_WARNINGS, ModuleSettings.STORE_DETAIL_HIDE_SAME_MODEL, ModuleSettings.STORE_DETAIL_HIDE_TOPICS, ModuleSettings.STORE_HIDE_SEARCH_RECOMMENDATIONS, ModuleSettings.STORE_DETAIL_HIDE_REVIEWS, ModuleSettings.COMBINED_PULL_ANIMATION, ModuleSettings.LIMIT_AOD_MOVEMENT, ModuleSettings.COMBINED_COLLAPSE_FIX, ModuleSettings.VOLUME_FIRST_FOUR, ModuleSettings.RESTORE_COLLAPSED_CARD_HEIGHT, ModuleSettings.QS_TRANSLATION_ORIGIN, ModuleSettings.COMBINED_EMPTY_SHADE_KEEP_OPEN, ModuleSettings.COMBINED_FILTER_SETTINGS, ModuleSettings.HOME_ICON_MINIMUM_SIZE}));
-        columns.add(ModuleSettings.ADD_PANEL_OPTIMIZE);
+                ModuleSettings.MERGE_DUAL_SIGNAL, ModuleSettings.SEPARATE_NETWORK_TYPE, ModuleSettings.HIDE_DISABLED_APPS, ModuleSettings.HIDE_LUNAR, ModuleSettings.BLOCK_STORE_SPLASH, ModuleSettings.BLOCK_WEATHER_RECOMMENDATIONS, ModuleSettings.SLIDER_ACTIVE_CORNERS, ModuleSettings.STORE_HIDE_FEATURED, ModuleSettings.STORE_HIDE_GAMES, ModuleSettings.STORE_HIDE_POPULAR, ModuleSettings.STORE_HIDE_COMMUNITY, ModuleSettings.STORE_HIDE_DAILY, ModuleSettings.BLOCK_WEATHER_ADS, ModuleSettings.WEATHER_DARK_BACKGROUND, ModuleSettings.STORE_HIDE_SEARCH_HOT, ModuleSettings.STORE_EMPTY_APPLICATION_PAGE, ModuleSettings.INSTALLER_SKIP_WARNINGS, ModuleSettings.STORE_DETAIL_HIDE_SAME_MODEL, ModuleSettings.STORE_DETAIL_HIDE_TOPICS, ModuleSettings.STORE_HIDE_SEARCH_RECOMMENDATIONS, ModuleSettings.STORE_DETAIL_HIDE_REVIEWS, ModuleSettings.COMBINED_PULL_ANIMATION, ModuleSettings.LIMIT_AOD_MOVEMENT, ModuleSettings.COMBINED_COLLAPSE_FIX, ModuleSettings.VOLUME_FIRST_FOUR, ModuleSettings.RESTORE_COLLAPSED_CARD_HEIGHT, ModuleSettings.QS_TRANSLATION_ORIGIN, ModuleSettings.COMBINED_EMPTY_SHADE_KEEP_OPEN, ModuleSettings.COMBINED_FILTER_SETTINGS, ModuleSettings.HOME_ICON_MINIMUM_SIZE, ModuleSettings.HOME_ICON_MINIMUM_SIZE_SCALE}));
         columns.add(ModuleSettings.WIFI_ACTIVITY);
         columns.add(ModuleSettings.WIFI_VERSION);
         columns.add(ModuleSettings.STATUS_BAR_ICON_STYLE);
@@ -145,6 +218,7 @@ public final class SettingsProvider extends ContentProvider {
         columns.add(ModuleSettings.SPLIT_NETWORK_CARD);
         columns.add(ModuleSettings.WHITE_ACTIVE_OPACITY);
         columns.add(ModuleSettings.CIRCLE_SMALL_TILES);
+        columns.add(ModuleSettings.OUTSIDE_SMALL_TILE_LABELS);
         columns.add(ModuleSettings.COMBINED_NOTIFICATION_WIDTH);
         columns.add(ModuleSettings.NETWORK_CARD_FOLD_MODE);
         columns.add(ModuleSettings.FIX_MEDIA_SWIPE);
@@ -186,6 +260,7 @@ public final class SettingsProvider extends ContentProvider {
         columns.add(ModuleSettings.LAUNCHER_SPREAD_HIDDEN_APPS);
         columns.add(ModuleSettings.RECENTS_CORNER_ENABLED);
         columns.add(ModuleSettings.RECENTS_CORNER_DP);
+        columns.add(ModuleSettings.RECENTS_SCROLL_TAP_INTERRUPT);
         columns.add(ModuleSettings.TILES_CONTOUR);
         columns.add(ModuleSettings.BACK_GESTURE_REMOVE_SMART);
         columns.add(ModuleSettings.BACK_GESTURE_BLOCK_IME);
@@ -233,6 +308,8 @@ public final class SettingsProvider extends ContentProvider {
         columns.add(ModuleSettings.SEPARATE_SHADE_SWIPE);
         columns.add(ModuleSettings.BACKGROUND_SCALE_ENABLED);
         columns.add(ModuleSettings.BACKGROUND_SCALE);
+        columns.add(ModuleSettings.LAUNCHER_ICON_LABEL_GAP_ENABLED);
+        columns.add(ModuleSettings.LAUNCHER_ICON_LABEL_GAP_DP);
         MatrixCursor cursor = new MatrixCursor(columns.toArray(new String[0]));
         java.util.List<Object> values = new java.util.ArrayList<>(java.util.Arrays.asList(new Object[]{prefs.getBoolean(ModuleSettings.SCALE, false) ? 1 : 0,
                 prefs.getBoolean(ModuleSettings.LIGHT, false) ? 1 : 0,
@@ -283,8 +360,10 @@ public final class SettingsProvider extends ContentProvider {
                 prefs.getBoolean(ModuleSettings.QS_TRANSLATION_ORIGIN, false) ? 1 : 0,
                 prefs.getBoolean(ModuleSettings.COMBINED_EMPTY_SHADE_KEEP_OPEN, false) ? 1 : 0,
                 prefs.getBoolean(ModuleSettings.COMBINED_FILTER_SETTINGS, false) ? 1 : 0,
-                prefs.getBoolean(ModuleSettings.HOME_ICON_MINIMUM_SIZE, false) ? 1 : 0}));
-        values.add(prefs.getBoolean(ModuleSettings.ADD_PANEL_OPTIMIZE, false) ? 1 : 0);
+                prefs.getBoolean(ModuleSettings.HOME_ICON_MINIMUM_SIZE, false) ? 1 : 0,
+                ModuleSettings.homeIconMinimumSizeScale(prefs.getInt(
+                        ModuleSettings.HOME_ICON_MINIMUM_SIZE_SCALE,
+                        ModuleSettings.HOME_ICON_MINIMUM_SIZE_SCALE_DEFAULT))}));
         values.add(prefs.getBoolean(ModuleSettings.WIFI_ACTIVITY, false) ? 1 : 0);
         values.add(prefs.getBoolean(ModuleSettings.WIFI_VERSION, false) ? 1 : 0);
         values.add(StatusBarIconStyle.clamp(prefs.getInt(ModuleSettings.STATUS_BAR_ICON_STYLE, 0)));
@@ -323,7 +402,7 @@ public final class SettingsProvider extends ContentProvider {
         values.add(prefs.getBoolean(ModuleSettings.AOD_CLOCK_SPACING_ENABLED, false) ? 1 : 0);
         values.add(prefs.getBoolean(ModuleSettings.STATUS_BAR_CLOCK_SPACING_ENABLED, false) ? 1 : 0);
         values.add(prefs.getBoolean(ModuleSettings.CONTROL_CENTER_CLOCK_SPACING_ENABLED, false) ? 1 : 0);
-        values.add(prefs.getBoolean(ModuleSettings.HIDDEN_LAUNCHER_APPS_ENABLED, false)
+        values.add(ModuleSettings.hasPendingLegacyHiddenAppsMigration(prefs)
                 ? String.join("\n", prefs.getStringSet(ModuleSettings.HIDDEN_LAUNCHER_APPS, java.util.Collections.emptySet())) : "");
         values.add(Math.max(0, Math.min(40, prefs.getInt(ModuleSettings.CONTROL_CENTER_CLOCK_DATE_UP_DISTANCE,
                 ModuleSettings.CONTROL_CENTER_CLOCK_DATE_UP_DISTANCE_DEFAULT))));
@@ -331,6 +410,7 @@ public final class SettingsProvider extends ContentProvider {
         // Retain the provider column for compatibility; radiant backgrounds use fixed opacity.
         values.add(ModuleSettings.RADIANT_ACTIVE_OPACITY);
         values.add(prefs.getBoolean(ModuleSettings.CIRCLE_SMALL_TILES, false) ? 1 : 0);
+        values.add(prefs.getBoolean(ModuleSettings.OUTSIDE_SMALL_TILE_LABELS, false) ? 1 : 0);
         values.add(prefs.getBoolean(ModuleSettings.COMBINED_NOTIFICATION_WIDTH, false) ? 1 : 0);
         values.add(ModuleSettings.networkCardFoldMode(prefs));
         values.add(prefs.getBoolean(ModuleSettings.FIX_MEDIA_SWIPE, false) ? 1 : 0);
@@ -381,6 +461,7 @@ public final class SettingsProvider extends ContentProvider {
         values.add(prefs.getBoolean(ModuleSettings.LAUNCHER_SPREAD_HIDDEN_APPS, false) ? 1 : 0);
         values.add(prefs.getBoolean(ModuleSettings.RECENTS_CORNER_ENABLED, false) ? 1 : 0);
         values.add(RecentsCornerSettings.radiusDp(getContext(), prefs));
+        values.add(prefs.getBoolean(ModuleSettings.RECENTS_SCROLL_TAP_INTERRUPT, false) ? 1 : 0);
         values.add(prefs.getBoolean(ModuleSettings.TILES_CONTOUR, false) ? 1 : 0);
         values.add(prefs.getBoolean(ModuleSettings.BACK_GESTURE_REMOVE_SMART, false) ? 1 : 0);
         values.add(prefs.getBoolean(ModuleSettings.BACK_GESTURE_BLOCK_IME, false) ? 1 : 0);
@@ -432,6 +513,10 @@ public final class SettingsProvider extends ContentProvider {
         values.add(prefs.getBoolean(ModuleSettings.SEPARATE_SHADE_SWIPE, false) ? 1 : 0);
         values.add(prefs.getBoolean(ModuleSettings.BACKGROUND_SCALE_ENABLED, false) ? 1 : 0);
         values.add(prefs.getInt(ModuleSettings.BACKGROUND_SCALE, ModuleSettings.BACKGROUND_SCALE_DEFAULT));
+        values.add(prefs.getBoolean(ModuleSettings.LAUNCHER_ICON_LABEL_GAP_ENABLED, false) ? 1 : 0);
+        values.add(ModuleSettings.launcherIconLabelGapDp(prefs.getInt(
+                ModuleSettings.LAUNCHER_ICON_LABEL_GAP_DP,
+                ModuleSettings.LAUNCHER_ICON_LABEL_GAP_DEFAULT)));
         cursor.addRow(values);
         return cursor;
     }

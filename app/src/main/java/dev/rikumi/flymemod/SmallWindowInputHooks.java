@@ -16,6 +16,23 @@ final class SmallWindowInputHooks {
     private static final String WM = "com.android.server.wm.";
     private final SharedPreferences preferences;
     private final BiConsumer<String, Throwable> log;
+    private volatile boolean limitEnabled;
+    private volatile int limitCount = ModuleSettings.SMALL_WINDOW_LIMIT_DEFAULT;
+    private boolean hooksInstalled;
+    private ClassLoader savedLoader;
+    private SignalHooks.Installer savedInstaller;
+    private Consumer<Method> savedDeoptimize;
+    private final java.util.concurrent.atomic.AtomicInteger activeTargetDepth = new java.util.concurrent.atomic.AtomicInteger();
+    private final SharedPreferences.OnSharedPreferenceChangeListener changes = (prefs, key) -> {
+        if (key == null || ModuleSettings.SMALL_WINDOW_LIMIT_ENABLED.equals(key)
+                || ModuleSettings.SMALL_WINDOW_LIMIT.equals(key)) {
+            readPrefs();
+            if (limitEnabled && !hooksInstalled) {
+                try { installHooks(); }
+                catch (ReflectiveOperationException | RuntimeException | LinkageError error) { report(error); }
+            }
+        }
+    };
     private Method count, child, asTask, taskArea, windowRoot, windowInfo, subtype, visible, hidden,
             bounds, position, mode, deferBack;
     private Class<?> pinInfo, floatInfoClass;
@@ -25,10 +42,30 @@ final class SmallWindowInputHooks {
 
     SmallWindowInputHooks(SharedPreferences preferences, BiConsumer<String, Throwable> log) {
         this.preferences = preferences; this.log = log;
+        readPrefs();
+    }
+
+    private void readPrefs() {
+        limitEnabled = preferences.getBoolean(ModuleSettings.SMALL_WINDOW_LIMIT_ENABLED, false);
+        limitCount = Math.max(1, Math.min(ModuleSettings.SMALL_WINDOW_LIMIT_MAX,
+                preferences.getInt(ModuleSettings.SMALL_WINDOW_LIMIT, ModuleSettings.SMALL_WINDOW_LIMIT_DEFAULT)));
     }
 
     void install(ClassLoader loader, SignalHooks.Installer installer, Consumer<Method> deoptimize)
             throws ReflectiveOperationException {
+        this.savedLoader = loader;
+        this.savedInstaller = installer;
+        this.savedDeoptimize = deoptimize;
+        preferences.registerOnSharedPreferenceChangeListener(changes);
+        if (limitEnabled) installHooks();
+    }
+
+    private synchronized void installHooks() throws ReflectiveOperationException {
+        if (hooksInstalled || savedLoader == null) return;
+        hooksInstalled = true;
+        ClassLoader loader = savedLoader;
+        SignalHooks.Installer installer = savedInstaller;
+        Consumer<Method> deoptimize = savedDeoptimize;
         Class<?> container = loader.loadClass(WM + "WindowContainer");
         Class<?> task = loader.loadClass(WM + "Task");
         Class<?> area = loader.loadClass(WM + "TaskDisplayArea");
@@ -82,8 +119,13 @@ final class SmallWindowInputHooks {
         Class<?> pin = loader.loadClass(WM + "FlymePinWindowControllerImpl");
         Method input = pin.getDeclaredMethod("onInputEvent", InputEvent.class);
         installer.hook(pin.getName(), input.getName(), chain -> {
+            if (!limitEnabled) return chain.proceed();
             Object event = chain.getArg(0);
             if (event instanceof MotionEvent motion) {
+                int action = motion.getActionMasked();
+                boolean down = action == MotionEvent.ACTION_DOWN;
+                boolean finish = action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL;
+                if (!down && !finish) return chain.proceed();
                 Object controller = chain.getThisObject();
                 Object lock, displayArea;
                 try {
@@ -95,10 +137,8 @@ final class SmallWindowInputHooks {
                 }
 
                 synchronized (lock) {
-                    boolean finish = motion.getActionMasked() == MotionEvent.ACTION_UP
-                            || motion.getActionMasked() == MotionEvent.ACTION_CANCEL;
                     try {
-                        if (enabled() && motion.getActionMasked() == MotionEvent.ACTION_DOWN) {
+                        if (limitEnabled && down) {
                             Object selected = hit(pins(displayArea), motion.getRawX(), motion.getRawY());
                             SmallWindowDragOrder.begin(displayArea, selected);
                             if (selected != null) position.invoke(displayArea,
@@ -110,7 +150,7 @@ final class SmallWindowInputHooks {
                         if (finish) {
                             Object selected = SmallWindowDragOrder.end(displayArea);
                             try {
-                                if (enabled() && selected != null) restoreExpanded(displayArea);
+                                if (limitEnabled && selected != null) restoreExpanded(displayArea);
                             } catch (ReflectiveOperationException | RuntimeException error) { report(error); }
                         }
                     }
@@ -138,6 +178,7 @@ final class SmallWindowInputHooks {
         String targetKey="dev.rikumi.flymemod.pin_task";
 
         installer.hook(android.os.Handler.class.getName(),"sendMessageAtTime",chain->{
+            if (activeTargetDepth.get() == 0) return chain.proceed();
             Object[] selected=target.get();
             if(selected!=null && handlerField.get(selected[0])==chain.getThisObject())
                 ((android.os.Message)chain.getArg(0)).getData().putInt(targetKey,taskId.getInt(selected[1]));
@@ -154,8 +195,9 @@ final class SmallWindowInputHooks {
                 Object selected=resolve.invoke(controller,id);
                 if(selected==null)return null;
                 Object[] previous=target.get();target.set(new Object[]{controller,selected});
+                activeTargetDepth.incrementAndGet();
                 try {return chain.proceed();}
-                finally {if(previous==null)target.remove();else target.set(previous);}
+                finally {activeTargetDepth.decrementAndGet();if(previous==null)target.remove();else target.set(previous);}
             }
         },android.os.Handler.class,android.os.Message.class);
         for(String name:new String[]{"fling","moveWindowModeBound"}){
@@ -172,8 +214,9 @@ final class SmallWindowInputHooks {
                     Object selected=resolve.invoke(controller,id);
                     if(selected==null)return name.equals("fling")?false:null;
                     Object[] previous=target.get();target.set(new Object[]{controller,selected});
+                    activeTargetDepth.incrementAndGet();
                     try {return chain.proceed();}
-                    finally {if(previous==null)target.remove();else target.set(previous);}
+                    finally {activeTargetDepth.decrementAndGet();if(previous==null)target.remove();else target.set(previous);}
                 }
             },parameters);
             deoptimize.accept(method);
@@ -181,6 +224,7 @@ final class SmallWindowInputHooks {
         deoptimize.accept(android.os.Handler.class.getDeclaredMethod("sendMessageDelayed",android.os.Message.class,long.class));
         deoptimize.accept(android.os.Message.class.getDeclaredMethod("sendToTarget"));
         installer.hook(base.getName(),top.getName(),chain->{
+            if (activeTargetDepth.get() == 0) return chain.proceed();
             Object[] selected=target.get();
             if(selected!=null && selected[0]==chain.getThisObject()) {
                 Object selectedTask=selected[1];
@@ -200,13 +244,13 @@ final class SmallWindowInputHooks {
 
             handler.post(()->{
                 Object[] previous=target.get();target.set(new Object[]{controller,selected});
+                activeTargetDepth.incrementAndGet();
                 android.os.Message message=android.os.Message.obtain(handler,6,minimize?1:0,0,from);
                 try {
-                    log.accept("Pin bar animation target: "+selected+", minimize="+minimize,null);
                     dispatch.invoke(controller,handler,message);
                 }
                 catch(ReflectiveOperationException|RuntimeException error){report(error);}
-                finally {message.recycle();if(previous==null)target.remove();else target.set(previous);}
+                finally {message.recycle();activeTargetDepth.decrementAndGet();if(previous==null)target.remove();else target.set(previous);}
             });
             return null;
         },task,boolean.class);
@@ -216,7 +260,7 @@ final class SmallWindowInputHooks {
                 transaction,boolean.class));
     }
 
-    private boolean enabled() { return preferences.getBoolean(ModuleSettings.SMALL_WINDOW_LIMIT_ENABLED, false); }
+    private boolean enabled() { return limitEnabled; }
 
     private void restoreExpanded(Object area) throws ReflectiveOperationException {
 
@@ -234,8 +278,7 @@ final class SmallWindowInputHooks {
     private List<Pin> pins(Object area) throws ReflectiveOperationException {
         List<Pin> pins = new ArrayList<>();
         if (area == null) return pins;
-        int limit = Math.max(1, Math.min(ModuleSettings.SMALL_WINDOW_LIMIT_MAX,
-                preferences.getInt(ModuleSettings.SMALL_WINDOW_LIMIT, ModuleSettings.SMALL_WINDOW_LIMIT_DEFAULT)));
+        int limit = limitCount;
         for (int i = ((Number) count.invoke(area)).intValue() - 1; i >= 0 && pins.size() < limit; i--) {
             Object task = asTask.invoke(child.invoke(area, i));
             if (task == null || !Boolean.TRUE.equals(visible.invoke(task))) continue;

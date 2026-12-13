@@ -27,7 +27,7 @@ final class HomeControlsTileHooks {
         Class.forName("com.android.systemui.qs.external.CustomTile", false, loader)
                 .getDeclaredMethod("handleClick", expandable);
         installer.hook("com.android.systemui.qs.external.CustomTile", "handleClick", chain -> {
-            if (preferences.getBoolean(HomeControlsTileSettings.KEY, false) && handleClick(chain.getThisObject())) return null;
+            if (handleClick(chain.getThisObject())) return null;
             return chain.proceed();
         }, expandable);
     }

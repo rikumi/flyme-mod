@@ -24,9 +24,9 @@ final class FoldIdleMediaHooks {
     private final BooleanSupplier enabled;
     private final SplitNetworkCardHooks split;
     private final BiConsumer<String, Throwable> log;
-    private final Class<?> networkClass, mediaClass, paramsClass;
+    private final Class<?> networkClass, mediaClass, paramsClass, layoutClass, pagesClass;
     private final Field cellX, cellY, spanX, spanY, pageIndex, tempCoords, tmpCellX, tmpCellY, locked, x, y;
-    private final Field cellWidth, cellHeight, horizontalGap, verticalGap, temporary;
+    private final Field cellWidth, cellHeight, horizontalGap, verticalGap, temporary, isInEditModeField;
     private final Field currentSession;
     private final Method controllerView;
     private final Class<?> panelClass;
@@ -49,6 +49,15 @@ final class FoldIdleMediaHooks {
         tmpCellX = paramsClass.getField("mTmpCellX"); tmpCellY = paramsClass.getField("mTmpCellY");
         locked = paramsClass.getField("isLockedToGrid"); x = paramsClass.getField("x"); y = paramsClass.getField("y");
         Class<?> layout = loader.loadClass(LAYOUT);
+        layoutClass = layout;
+        Class<?> pages = null;
+        Field editField = null;
+        try {
+            pages = loader.loadClass("com.flyme.systemui.controlcenter.qs.PagedUnifiedTileLayout");
+            editField = pages.getField("mIsInEditMode");
+        } catch (ReflectiveOperationException ignored) {}
+        pagesClass = pages;
+        isInEditModeField = editField;
         cellWidth = layout.getField("mCellWidth"); cellHeight = layout.getField("mCellHeight");
         horizontalGap = layout.getField("mCellMarginHorizontal"); verticalGap = layout.getField("mCellMarginVertical");
         temporary = layout.getField("isTemp");
@@ -122,15 +131,17 @@ final class FoldIdleMediaHooks {
         view.post(() -> {
             for (View current = view; current != null;
                  current = current.getParent() instanceof View parent ? parent : null) {
-                if (LAYOUT.equals(current.getClass().getName())) { current.requestLayout(); break; }
+                if (layoutClass.isInstance(current)) { current.requestLayout(); break; }
             }
         });
     }
 
     private void prepare(ViewGroup layout) throws ReflectiveOperationException {
         settings.accept(layout.getContext());
+        boolean on = enabled.getAsBoolean();
         Plan old = plans.get(layout);
-        Plan next = enabled.getAsBoolean() ? findPlan(layout) : null;
+        if (!on && old == null) return;
+        Plan next = on ? findPlan(layout) : null;
         if (old != null && (next == null || next.mediaWrapper != old.mediaWrapper)) restore(layout);
         if (old != null && old.network != null && (next == null || next.network != old.network)) {
             split.setHorizontal(old.network, false);
@@ -155,10 +166,14 @@ final class FoldIdleMediaHooks {
     private Plan findPlan(ViewGroup layout) throws ReflectiveOperationException {
         if (temporary.getBoolean(layout)) return reject(layout, "temporary edit page");
         View nw = null, mw = null, network = null, media = null;
-        for (View current = layout; current != null;
-             current = current.getParent() instanceof View parent ? parent : null) {
-            try { if (current.getClass().getField("mIsInEditMode").getBoolean(current)) return reject(layout, "editing"); }
-            catch (NoSuchFieldException ignored) { }
+        if (pagesClass != null && isInEditModeField != null) {
+            for (View current = layout; current != null;
+                 current = current.getParent() instanceof View parent ? parent : null) {
+                if (pagesClass.isInstance(current)) {
+                    if (isInEditModeField.getBoolean(current)) return reject(layout, "editing");
+                    break;
+                }
+            }
         }
         for (int i = 0; i < layout.getChildCount(); i++) {
             View child = layout.getChildAt(i);
@@ -235,18 +250,24 @@ final class FoldIdleMediaHooks {
     }
 
     private void startPolling() {
+        startPolling(1000);
+    }
+
+    private void startPolling(long delayMs) {
         if (polling || !enabled.getAsBoolean()) return;
-        polling = true; handler.postDelayed(this::poll, 1000);
+        polling = true; handler.postDelayed(this::poll, delayMs);
     }
 
     private void poll() {
         polling = false;
         if (!enabled.getAsBoolean()) return;
         boolean attached = false;
+        boolean anyShown = false;
         for (ViewGroup layout : new ArrayList<>(plans.keySet())) {
             if (layout == null || !layout.isAttachedToWindow()) continue;
             attached = true;
             if (!layout.isShown()) continue;
+            anyShown = true;
             try {
                 Plan old = plans.get(layout), next = findPlan(layout);
                 if ((old == null) != (next == null) || (old != null && next != null
@@ -255,7 +276,7 @@ final class FoldIdleMediaHooks {
                 log.accept("Cannot refresh idle media row", error);
             }
         }
-        if (attached) startPolling();
+        if (attached) startPolling(anyShown ? 1000 : 4000);
     }
 
     private View find(View view, Class<?> type) {

@@ -9,15 +9,17 @@ import java.util.List;
 
 public final class NativeFontHooks {
     private static boolean active;
+    private static boolean attempted;
     private static native boolean configure(String[] paths, int[] descriptors);
     public static boolean isActive() { return active; }
 
     public static synchronized void hook(XposedInit module) {
-        if (active || android.os.Build.VERSION.SDK_INT < 29) return;
+        if (active || attempted || android.os.Build.VERSION.SDK_INT < 29) return;
         List<ParcelFileDescriptor> descriptors = new ArrayList<>();
         try {
             String manifest = module.getRemotePreferences(SystemFontHooks.PREFS).getString("native_manifest", "");
             if (manifest.isEmpty()) return;
+            attempted = true;
             List<String> paths = new ArrayList<>();
             List<String> names = new ArrayList<>();
             try (BufferedReader reader = new BufferedReader(new InputStreamReader(

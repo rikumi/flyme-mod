@@ -18,12 +18,12 @@ import java.util.function.*;
 final class LauncherPreviewContourHooks {
     private final Class<?> activity,fast,transition;
     private static final ThreadLocal<TextView> transitionHost=new ThreadLocal<>();
-    private final ThreadLocal<Boolean> decorating=ThreadLocal.withInitial(() -> false);
+    private final ThreadLocal<Boolean> decorating=new ThreadLocal<>();
     static boolean drawsTransitionIcon(){return transitionHost.get()!=null;}
     private final ClassLoader loader;
     private final Method fastInfo;
     private final Field fastPixels;
-    private final ThreadLocal<Boolean> capturing=ThreadLocal.withInitial(() -> false);
+    private final ThreadLocal<Boolean> capturing=new ThreadLocal<>();
     private final Consumer<Context> settings;
     private final BooleanSupplier enabled;
     private final BiConsumer<String,Throwable> log;
@@ -31,6 +31,9 @@ final class LauncherPreviewContourHooks {
     private final Set<Drawable> panelDrawables=Collections.newSetFromMap(new WeakHashMap<>());
     private final Set<View> hosts=Collections.newSetFromMap(new WeakHashMap<>());
     private final Set<View> errors=Collections.newSetFromMap(new WeakHashMap<>());
+    private final Paint shadowPaint=new Paint(Paint.ANTI_ALIAS_FLAG|Paint.FILTER_BITMAP_FLAG);
+    private final RectF drawBounds=new RectF();
+    private int selectorPreviewId=Integer.MIN_VALUE;
     private ContentObserver observer;
 
     LauncherPreviewContourHooks(ClassLoader loader,Consumer<Context> settings,BooleanSupplier enabled,
@@ -53,13 +56,16 @@ final class LauncherPreviewContourHooks {
         for(Method method:panel.getDeclaredMethods())if(method.getName().contains("updateCurrentPageIcons")
                 ||method.getName().equals("getAppIcon"))deoptimize.accept(method);
         installer.hook(transition.getName(),"draw",chain -> {
-            if(IconContourDrawScope.isRaw() || capturing.get())return chain.proceed();
+            if(!enabled.getAsBoolean() || IconContourDrawScope.isRaw() || Boolean.TRUE.equals(capturing.get()))return chain.proceed();
             Drawable source=(Drawable)chain.getThisObject();
             TextView host=owner(source);
             if(host==null)host=transitionHost.get();
             if(host==null || !(previewContext(host.getContext()) || panelDrawable(source)))return chain.proceed();
             track(host);TextView previous=transitionHost.get();transitionHost.set(host);
-            try{return chain.proceed();}finally{transitionHost.set(previous);}
+            try{return chain.proceed();}finally{
+                if(previous==null)transitionHost.remove();
+                else transitionHost.set(previous);
+            }
         },Canvas.class);
         deoptimize.accept(transition.getDeclaredMethod("draw",Canvas.class));
 
@@ -67,19 +73,21 @@ final class LauncherPreviewContourHooks {
                 "android.graphics.drawable.AdaptiveIconDrawable","android.graphics.drawable.ScaleDrawable",
                 "com.meizu.flyme.launcher.view.RoundCornerDrawableWrapper",fast.getName()}) {
             installer.hook(name,"draw",chain -> {
-                if(IconContourDrawScope.isRaw() || capturing.get() || decorating.get())return chain.proceed();
+                if(!enabled.getAsBoolean() || IconContourDrawScope.isRaw()
+                        || Boolean.TRUE.equals(capturing.get()) || Boolean.TRUE.equals(decorating.get()))return chain.proceed();
                 Drawable source=(Drawable)chain.getThisObject();
                 if(wrapsTransition(source))return chain.proceed();
                 TextView host=transitionHost.get();
                 if(host==null)host=owner(source);
                 if(host==null || fast.isInstance(source) && transitionHost.get()==null
                         || !(previewContext(host.getContext()) || panelDrawable(source) || transitionHost.get()!=null))return chain.proceed();
-                track(host);decorating.set(true);
+                track(host);decorating.set(Boolean.TRUE);
                 try {
                     Object result=chain.proceed();
-                    if(enabled.getAsBoolean())draw(host,source,(Canvas)chain.getArg(0),new RectF(source.getBounds()));
+                    drawBounds.set(source.getBounds());
+                    draw(host,source,(Canvas)chain.getArg(0),drawBounds);
                     return result;
-                } finally{decorating.set(false);}
+                } finally{decorating.remove();}
             },Canvas.class);
             deoptimize.accept(loader.loadClass(name).getDeclaredMethod("draw",Canvas.class));
         }
@@ -87,22 +95,22 @@ final class LauncherPreviewContourHooks {
             for(Method method:loader.loadClass("com.meizu.flyme.launcher.graphics."+effect).getDeclaredMethods())
                 if(method.getName().equals("onDraw"))deoptimize.accept(method);
         installer.hook("android.widget.ImageView","onDraw",chain -> {
-            Object result=chain.proceed();ImageView host=(ImageView)chain.getThisObject();
+            Object result=chain.proceed();
+            if(!enabled.getAsBoolean())return result;
+            ImageView host=(ImageView)chain.getThisObject();
             if(!selectorPreview(host))return result;
             track(host);Drawable source=host.getDrawable();
-            if(source==null || !enabled.getAsBoolean())return result;
+            if(source==null)return result;
             Canvas canvas=(Canvas)chain.getArg(0);int saved=canvas.save();
             try {
                 canvas.translate(host.getPaddingLeft(),host.getPaddingTop());canvas.concat(host.getImageMatrix());
-                draw(host,source,canvas,new RectF(source.getBounds()));
+                drawBounds.set(source.getBounds());
+                draw(host,source,canvas,drawBounds);
             } finally {canvas.restoreToCount(saved);}
             return result;
         },Canvas.class);
         deoptimize.accept(loader.loadClass("com.android.launcher3.BubbleTextView").getDeclaredMethod("onDraw",Canvas.class));
         deoptimize.accept(loader.loadClass(bubble).getDeclaredMethod("onDraw",Canvas.class));
-        for(Method method:TextView.class.getDeclaredMethods())if(method.getName().equals("onDraw"))deoptimize.accept(method);
-        for(Method method:View.class.getDeclaredMethods())if(method.getName().equals("draw")
-                ||method.getName().equals("updateDisplayListIfDirty"))deoptimize.accept(method);
     }
 
     private TextView owner(Drawable source) {
@@ -136,8 +144,22 @@ final class LauncherPreviewContourHooks {
         return false;
     }
     private boolean selectorPreview(View host) {
-        if(host.getId()==View.NO_ID)return false;
-        try {return "icon_pack_item_img".equals(host.getResources().getResourceEntryName(host.getId()));}
+        int id=host.getId();
+        if(id==View.NO_ID)return false;
+        int cached=selectorPreviewId;
+        if(cached!=Integer.MIN_VALUE)return id==cached;
+        int resolved=host.getResources().getIdentifier("icon_pack_item_img","id",host.getContext().getPackageName());
+        if(resolved!=0) {
+            selectorPreviewId=resolved;
+            return id==resolved;
+        }
+        try {
+            if("icon_pack_item_img".equals(host.getResources().getResourceEntryName(id))) {
+                selectorPreviewId=id;
+                return true;
+            }
+            return false;
+        }
         catch(android.content.res.Resources.NotFoundException ignored){return false;}
     }
     private void track(View host) {
@@ -167,9 +189,9 @@ final class LauncherPreviewContourHooks {
                 else {
                     int width=Math.max(1,source.getIntrinsicWidth()),height=Math.max(1,source.getIntrinsicHeight());
                     Rect original=new Rect(source.getBounds());bitmap=Bitmap.createBitmap(width,height,Bitmap.Config.ARGB_8888);
-                    capturing.set(true);source.setBounds(0,0,width,height);
+                    capturing.set(Boolean.TRUE);source.setBounds(0,0,width,height);
                     try(IconContourDrawScope ignored=IconContourDrawScope.enter()) {source.draw(new Canvas(bitmap));}
-                    finally {source.setBounds(original);capturing.set(false);}
+                    finally {source.setBounds(original);capturing.remove();}
                 }
                 Bitmap readable=bitmap.getConfig()==Bitmap.Config.HARDWARE?bitmap.copy(Bitmap.Config.ARGB_8888,false):bitmap;
                 int w=readable.getWidth(),h=readable.getHeight();int[] pixels=new int[w*h];
@@ -183,8 +205,8 @@ final class LauncherPreviewContourHooks {
                 frame=new Frame(source,generation,bounds.width(),bounds.height(),mask,shadow,new LauncherContourRenderer(host));
                 cache.put(source,frame);
             }
-            Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG|Paint.FILTER_BITMAP_FLAG);paint.setAlpha(source.getAlpha());
-            canvas.drawBitmap(frame.shadow,null,bounds,paint);
+            shadowPaint.setAlpha(source.getAlpha());
+            canvas.drawBitmap(frame.shadow,null,bounds,shadowPaint);
             frame.renderer.drawIcon(host,canvas,bounds,source.getAlpha()/255f,frame.mask);
         } catch(Exception | LinkageError error){if(errors.add(host))log.accept("Cannot render launcher icon preview contour",error);}
     }

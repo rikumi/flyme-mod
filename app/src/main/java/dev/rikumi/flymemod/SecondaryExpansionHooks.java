@@ -19,16 +19,24 @@ final class SecondaryExpansionHooks {
     private static final String QS = "com.android.systemui.shade.QuickSettingsControllerImpl";
     private static final String IMPL = "com.flyme.systemui.qs.MzQSImpl";
     private static final String GRID = "com.flyme.systemui.controlcenter.qs.UnifiedTileLayout";
+    private static final float MAX_FRACTION_RATE = 5.0f;
+    private static final int SAME_BOUNDS_TOLERANCE_PX = 4;
     private final Consumer<Context> settings;
     private final BooleanSupplier enabled;
     private final Field root, tileLayout, implShade, spec, cellWidth, cellHeight, gap, verticalGap, alignOffset;
     private final Field shade, shadeFraction, expansionAnimator, panelQs;
+    private final Field qsPanelView, qsMinHeight, qsMaxHeight, tileViewSpec;
     private final Field[] miniCards;
-    private final Method mode, flow, plugin, expansionFraction, tracking, customizing, notifications;
+    private final Method mode, flow, plugin, expansionFraction, tracking, customizing, notifications, setExpansionHeight;
     private final Method pageAt, pageCount;
+    private final Class<?> notificationPanelClass;
+    private int idFullPanel = -1, idMiniPanel = -1, idConnectivitySlider = -1, idSliderWrapper = -1;
     private Consumer<Object> claimVisuals = ignored -> {};
     private final Map<Object, WeakReference<Object>> owners = new WeakHashMap<>();
     private final Map<Object, Boolean> transitions = new WeakHashMap<>();
+    private final Map<Object, RateLimitedSmoother> heightSmoothers = new WeakHashMap<>();
+    private final ThreadLocal<Boolean> dispatchingSmoothedHeight = new ThreadLocal<>();
+    private final ThreadLocal<Boolean> snappingHeight = new ThreadLocal<>();
     private final Map<View, Pivot> pivots = new WeakHashMap<>();
     private final Map<Object, Panels> panels = new WeakHashMap<>();
     private final Map<View, Panels> miniPanels = new WeakHashMap<>();
@@ -39,6 +47,14 @@ final class SecondaryExpansionHooks {
         Class<?> qs = loader.loadClass(QS), impl = loader.loadClass(IMPL);
         shade = qs.getField("mShadeInteractor"); shadeFraction = qs.getField("mShadeExpandedFraction");
         expansionAnimator = qs.getField("mExpansionAnimator");
+        qsPanelView = qs.getField("mPanelView");
+        qsMinHeight = qs.getField("mMinExpansionHeight");
+        qsMaxHeight = qs.getField("mMaxExpansionHeight");
+        Field tvSpec = null;
+        try { tvSpec = loader.loadClass("com.android.systemui.qs.tileimpl.QSTileViewImpl").getField("tileSpec"); }
+        catch (ReflectiveOperationException ignored) {}
+        tileViewSpec = tvSpec;
+        setExpansionHeight = qs.getMethod("setExpansionHeight", float.class);
         panelQs = loader.loadClass("com.android.systemui.shade.NotificationPanelViewController").getField("mQsController");
         root = impl.getField("mRootView"); implShade = impl.getField("mShadeInteractor");
         plugin = qs.getMethod("getQs"); tracking = qs.getMethod("isTracking");
@@ -56,6 +72,10 @@ final class SecondaryExpansionHooks {
         alignOffset = grid.getField("mAlignOffsetX");
         Class<?> mini = loader.loadClass("com.flyme.systemui.controlcenter.phone.MzQQSPanel");
         miniCards = new Field[]{mini.getField("mConnectivityTilesWrapper"), mini.getField("mBrightnessView"), mini.getField("mVolumeView")};
+        Class<?> npv = null;
+        try { npv = loader.loadClass("com.android.systemui.shade.NotificationPanelView"); }
+        catch (ClassNotFoundException ignored) {}
+        notificationPanelClass = npv;
     }
 
     void setVisualOwner(Consumer<Object> claimVisuals) { this.claimVisuals = claimVisuals; }
@@ -76,32 +96,108 @@ final class SecondaryExpansionHooks {
             // A DOWN can set native tracking while QS is still collapsed. Only a real
             // intermediate expansion or native QS animator can own the secondary visuals.
             boolean nativeTracking = (Boolean) tracking.invoke(qs);
+            boolean settling = isSettlingForQs(qs);
             boolean active = nativeTracking && (f > 0f && f < 1f || transitions.containsKey(qs))
-                    || expansionAnimator.get(qs) != null;
+                    || expansionAnimator.get(qs) != null || settling;
             if (active) transitions.put(qs, true); else transitions.remove(qs);
             return active;
         } catch (ReflectiveOperationException error) { return false; }
     }
 
     void install(SignalHooks.Installer installer) {
+        installer.hook(QS, "closeQs", chain -> {
+            Object qs = chain.getThisObject();
+            RateLimitedSmoother smoother = heightSmoothers.get(qs);
+            if (smoother != null) {
+                View host = (View) qsPanelView.get(qs);
+                smoother.cancel(host);
+            }
+            Boolean prevSnap = snappingHeight.get();
+            snappingHeight.set(Boolean.TRUE);
+            try { return chain.proceed(); }
+            finally {
+                if (prevSnap == null) snappingHeight.remove(); else snappingHeight.set(prevSnap);
+            }
+        });
         installer.hook(QS, "setExpansionHeight", chain -> {
             Object qs = chain.getThisObject(), impl = plugin.invoke(qs);
-            if (impl != null) owners.put(impl, new WeakReference<>(qs));
-            return chain.proceed();
+            if (impl != null) {
+                WeakReference<Object> existing = owners.get(impl);
+                if (existing == null || existing.get() != qs) owners.put(impl, new WeakReference<>(qs));
+            }
+            float requested = ((Number) chain.getArg(0)).floatValue();
+            if (Boolean.TRUE.equals(dispatchingSmoothedHeight.get())) {
+                return chain.proceed();
+            }
+            View host = (View) qsPanelView.get(qs);
+            if (host != null) settings.accept(host.getContext());
+            boolean canRateLimit = enabled.getAsBoolean()
+                    && !Boolean.TRUE.equals(snappingHeight.get())
+                    && host != null && host.isAttachedToWindow()
+                    && !(Boolean) customizing.invoke(qs)
+                    && Boolean.TRUE.equals(flow.invoke(mode.invoke(shade.get(qs))))
+                    && (Boolean) notifications.invoke(qs)
+                    && shadeFraction.getFloat(qs) > .07f;
+            int minH = qsMinHeight.getInt(qs);
+            int maxH = qsMaxHeight.getInt(qs);
+            float range = maxH - minH;
+            RateLimitedSmoother smoother = heightSmoothers.get(qs);
+            boolean interactive = canRateLimit && range > 1f
+                    && ((Boolean) tracking.invoke(qs)
+                    || expansionAnimator.get(qs) != null
+                    || (smoother != null && smoother.isSettling()));
+            if (!interactive) {
+                if (smoother != null) smoother.snap(host, requested);
+                return chain.proceed();
+            }
+            if (smoother == null) {
+                smoother = new RateLimitedSmoother(0.5f);
+                heightSmoothers.put(qs, smoother);
+            }
+            float maxRatePx = range * MAX_FRACTION_RATE;
+            RateLimitedSmoother currentSmoother = smoother;
+            WeakReference<Object> qsRef = new WeakReference<>(qs);
+            float smoothed = currentSmoother.update(host, requested, maxRatePx, () -> {
+                Object currentQs = qsRef.get();
+                if (currentQs == null || !enabled.getAsBoolean()) {
+                    currentSmoother.cancel(host);
+                    return;
+                }
+                try {
+                    if (shadeFraction.getFloat(currentQs) <= .07f
+                            || (Boolean) customizing.invoke(currentQs)
+                            || !Boolean.TRUE.equals(flow.invoke(mode.invoke(shade.get(currentQs))))) {
+                        currentSmoother.cancel(host);
+                        return;
+                    }
+                    dispatchSmoothedHeight(currentQs, currentSmoother.current());
+                } catch (ReflectiveOperationException ignored) {
+                    currentSmoother.cancel(host);
+                }
+            });
+            return chain.proceed(new Object[]{smoothed});
         }, float.class);
         installer.hook(IMPL, "setQsExpansion", chain -> {
             Object owner = chain.getThisObject(); View view = (View) root.get(owner);
             if (view == null) return chain.proceed();
             settings.accept(view.getContext());
             Panels state = panels.get(owner);
-            View full = find(view, "mz_quick_settings_panel"), mini = find(view, "mz_quick_settings_panel_mini");
-            if (full == null || mini == null) return chain.proceed();
             boolean active = enabled.getAsBoolean() && Boolean.TRUE.equals(flow.invoke(mode.invoke(implShade.get(owner))));
-            if (state != null && (state.full != full || state.mini != mini)) {
-                restoreClips(state); restoreGeometry(state); miniPanels.remove(state.mini); state = null;
+            if (!active && state == null) return chain.proceed();
+            View full, mini;
+            if (state != null && state.rootView == view && state.full.getParent() != null && state.mini.getParent() != null) {
+                full = state.full; mini = state.mini;
+            } else {
+                ensureIds(view);
+                full = idFullPanel == 0 ? null : view.findViewById(idFullPanel);
+                mini = idMiniPanel == 0 ? null : view.findViewById(idMiniPanel);
+                if (full == null || mini == null) return chain.proceed();
+                if (state != null && (state.full != full || state.mini != mini)) {
+                    restoreClips(state); restoreGeometry(state); miniPanels.remove(state.mini); state = null;
+                }
             }
             if (state == null && active) {
-                state = new Panels(full, mini, miniCards); panels.put(owner, state); miniPanels.put(mini, state);
+                state = new Panels(owner, view, full, mini, miniCards); panels.put(owner, state); miniPanels.put(mini, state);
             }
             WeakReference<Object> ref = owners.get(owner); Object qs = ref == null ? null : ref.get();
             if (ownsGesture(qs)) claimVisuals.accept(qs);
@@ -125,6 +221,7 @@ final class SecondaryExpansionHooks {
         }, float.class, float.class, float.class, float.class);
         installer.hook(GRID, "onLayout", chain -> {
             Object result = chain.proceed();
+            if (panels.isEmpty()) return result;
             for (Pivot pivot : pivots.values()) pivot.calculated = false;
             for (Panels state : panels.values()) {
                 if (geometryEnabled(state)) alignMini(state);
@@ -133,6 +230,7 @@ final class SecondaryExpansionHooks {
             return result;
         }, boolean.class, int.class, int.class, int.class, int.class);
         installer.hook("android.widget.LinearLayout", "onMeasure", chain -> {
+            if (miniPanels.isEmpty()) return chain.proceed();
             Panels state = miniPanels.get(chain.getThisObject());
             if (state != null && geometryEnabled(state)) alignMini(state);
             return chain.proceed();
@@ -145,7 +243,9 @@ final class SecondaryExpansionHooks {
             return result;
         });
         installer.hook("android.widget.LinearLayout", "onLayout", chain -> {
-            Object result = chain.proceed(); Panels state = miniPanels.get(chain.getThisObject());
+            Object result = chain.proceed();
+            if (miniPanels.isEmpty()) return result;
+            Panels state = miniPanels.get(chain.getThisObject());
             if (state != null) {
                 refreshCollapsed(state);
                 if (geometryEnabled(state)) alignMini(state);
@@ -156,8 +256,34 @@ final class SecondaryExpansionHooks {
         }, boolean.class, int.class, int.class, int.class, int.class);
     }
 
+    private boolean isSettlingForQs(Object qs) {
+        if (qs == null) return false;
+        RateLimitedSmoother smoother = heightSmoothers.get(qs);
+        return smoother != null && smoother.isSettling();
+    }
+
+    private void dispatchSmoothedHeight(Object qs, float height) throws ReflectiveOperationException {
+        Boolean prev = dispatchingSmoothedHeight.get();
+        dispatchingSmoothedHeight.set(Boolean.TRUE);
+        try { setExpansionHeight.invoke(qs, height); }
+        finally {
+            if (prev == null) dispatchingSmoothedHeight.remove();
+            else dispatchingSmoothedHeight.set(prev);
+        }
+    }
+
+    private void ensureIds(View view) {
+        if (idFullPanel >= 0) return;
+        android.content.res.Resources res = view.getResources();
+        idFullPanel = res.getIdentifier("mz_quick_settings_panel", "id", "com.android.systemui");
+        idMiniPanel = res.getIdentifier("mz_quick_settings_panel_mini", "id", "com.android.systemui");
+        idConnectivitySlider = res.getIdentifier("connectivity_slider_wrapper", "id", "com.android.systemui");
+        idSliderWrapper = res.getIdentifier("slider_wrapper", "id", "com.android.systemui");
+    }
+
     private boolean geometryEnabled(Panels state) throws ReflectiveOperationException {
-        return enabled.getAsBoolean() && Boolean.TRUE.equals(flow.invoke(mode.invoke(implShade.get(ownerOf(state)))));
+        Object owner = state.ownerRef.get();
+        return owner != null && enabled.getAsBoolean() && Boolean.TRUE.equals(flow.invoke(mode.invoke(implShade.get(owner))));
     }
 
     int[] expandedGeometry(View mini) {
@@ -186,8 +312,19 @@ final class SecondaryExpansionHooks {
             mini.setPadding(left, top, right, state.bottom);
             mini.requestLayout();
         }
-        alignSpacers(state, find(mini, "connectivity_slider_wrapper"), geometry[2]);
-        alignSpacers(state, find(mini, "slider_wrapper"), geometry[2]);
+        ensureIds(mini);
+        View connWrapper = state.connectivityWrapper;
+        if (connWrapper == null || connWrapper.getParent() == null) {
+            connWrapper = idConnectivitySlider == 0 ? null : mini.findViewById(idConnectivitySlider);
+            state.connectivityWrapper = connWrapper;
+        }
+        View sWrapper = state.sliderWrapper;
+        if (sWrapper == null || sWrapper.getParent() == null) {
+            sWrapper = idSliderWrapper == 0 ? null : mini.findViewById(idSliderWrapper);
+            state.sliderWrapper = sWrapper;
+        }
+        alignSpacers(state, connWrapper, geometry[2]);
+        alignSpacers(state, sWrapper, geometry[2]);
     }
 
     private static void restoreGeometry(Panels state) {
@@ -216,13 +353,12 @@ final class SecondaryExpansionHooks {
 
     private void refreshCollapsed(Panels state) throws IllegalAccessException {
         for (int i = 0; i < miniCards.length; i++) state.collapsed[i] = (View) miniCards[i].get(state.mini);
-        state.collapsed[miniCards.length] = state.mini.findViewWithTag(CollapsedTileRowHooks.ROW_TAG);
+        View row = state.collapsed[miniCards.length];
+        if (row == null || row.getParent() != state.mini) {
+            state.collapsed[miniCards.length] = state.mini.findViewWithTag(CollapsedTileRowHooks.ROW_TAG);
+        }
     }
 
-    private Object ownerOf(Panels state) {
-        for (Map.Entry<Object, Panels> entry : panels.entrySet()) if (entry.getValue() == state) return entry.getKey();
-        return null;
-    }
     private void render(Panels state) throws ReflectiveOperationException {
         Object layout = tileLayout.get(state.full);
         if (layout == null) return;
@@ -233,7 +369,12 @@ final class SecondaryExpansionHooks {
         boolean[] matched = state.matched;
         java.util.Arrays.fill(matched, false);
         View[] collapsed = state.collapsed;
-        collapsed[miniCards.length] = state.mini.findViewWithTag(CollapsedTileRowHooks.ROW_TAG);
+        if (collapsed[miniCards.length] == null || collapsed[miniCards.length].getParent() != state.mini) {
+            collapsed[miniCards.length] = state.mini.findViewWithTag(CollapsedTileRowHooks.ROW_TAG);
+        }
+        ViewGroup collapsedRow = collapsed[miniCards.length] instanceof ViewGroup vg && vg.getVisibility() == View.VISIBLE ? vg : null;
+        state.matchedRowTiles.clear();
+        View screenRoot = state.full.getRootView();
 
         int count = state.active && state.fraction <= 0f ? 0 : ((Number) pageCount.invoke(layout)).intValue();
         for (int page = 0; page < count; page++) {
@@ -242,10 +383,21 @@ final class SecondaryExpansionHooks {
             for (int i = 0; i < group.getChildCount(); i++) {
                 View child = group.getChildAt(i);
                 Object params = child.getLayoutParams();
-                int card = spec.getDeclaringClass().isInstance(params) ? cardIndex((String) spec.get(params)) : -1;
-                boolean fixed = state.active && page == 0 && card >= 0
-                        && sameBounds(child, collapsed[card], state.full.getRootView());
-                if (fixed) matched[card] = true;
+                String itemSpec = spec.getDeclaringClass().isInstance(params) ? (String) spec.get(params) : null;
+                int card = itemSpec != null ? cardIndex(itemSpec) : -1;
+                boolean fixed = false;
+                if (state.active && page == 0) {
+                    if (card >= 0 && sameBounds(child, collapsed[card], screenRoot)) {
+                        fixed = true;
+                        matched[card] = true;
+                    } else if (collapsedRow != null && itemSpec != null) {
+                        View miniTile = findMatchingRowTile(collapsedRow, child, itemSpec, screenRoot);
+                        if (miniTile != null) {
+                            fixed = true;
+                            state.matchedRowTiles.add(miniTile);
+                        }
+                    }
+                }
                 float tileAlpha = state.active ? (fixed ? 1f : fullFade) : 1f;
                 // Native scaling affects the content tile, not the decorated grid cell.
                 if (child instanceof ViewGroup cell && cell.getChildCount() > 0) {
@@ -264,6 +416,28 @@ final class SecondaryExpansionHooks {
             state.mini.setAlpha(1f);
             state.mini.setVisibility(state.fraction < .43f ? View.VISIBLE : View.INVISIBLE);
             for (int i = 0; i < collapsed.length; i++) if (collapsed[i] != null) {
+                if (i == miniCards.length && collapsed[i] instanceof ViewGroup rowGroup && !state.matchedRowTiles.isEmpty()) {
+                    restorePivot(rowGroup);
+                    rowGroup.setScaleX(1f);
+                    rowGroup.setScaleY(1f);
+                    rowGroup.setAlpha(1f);
+                    rowGroup.setVisibility(View.VISIBLE);
+                    for (int c = 0; c < rowGroup.getChildCount(); c++) {
+                        View tile = rowGroup.getChildAt(c);
+                        boolean tileMatched = state.matchedRowTiles.contains(tile);
+                        float alpha = tileMatched ? (state.fraction > 0f ? 0f : 1f) : miniFade;
+                        tile.setAlpha(alpha);
+                        tile.setVisibility(alpha > 0f ? View.VISIBLE : View.INVISIBLE);
+                        float scale = tileMatched ? 1f : .85f + .15f * miniFade;
+                        applyRowPivot(tile, tile, state.mini, transitioning && !tileMatched && miniFade < 1f, state);
+                        tile.setScaleX(scale);
+                        tile.setScaleY(scale);
+                    }
+                    continue;
+                }
+                if (i == miniCards.length && collapsed[i] instanceof ViewGroup rowGroup) {
+                    restoreRowChildren(rowGroup);
+                }
                 float alpha = matched[i] ? (state.fraction > 0f ? 0f : 1f) : miniFade;
                 collapsed[i].setAlpha(alpha);
                 collapsed[i].setVisibility(alpha > 0f ? View.VISIBLE : View.INVISIBLE);
@@ -274,10 +448,13 @@ final class SecondaryExpansionHooks {
         } else {
             state.full.setAlpha(fullFade); state.full.setVisibility(fullFade > 0f ? View.VISIBLE : View.INVISIBLE);
             state.mini.setAlpha(miniFade); state.mini.setVisibility(miniFade > 0f ? View.VISIBLE : View.INVISIBLE);
-            for (View child : collapsed) if (child != null) {
-                restorePivot(child);
-                child.setAlpha(1f); child.setVisibility(View.VISIBLE);
-                child.setScaleX(.85f + .15f * miniFade); child.setScaleY(.85f + .15f * miniFade);
+            for (int i = 0; i < collapsed.length; i++) if (collapsed[i] != null) {
+                if (i == miniCards.length && collapsed[i] instanceof ViewGroup rowGroup) {
+                    restoreRowChildren(rowGroup);
+                }
+                restorePivot(collapsed[i]);
+                collapsed[i].setAlpha(1f); collapsed[i].setVisibility(View.VISIBLE);
+                collapsed[i].setScaleX(.85f + .15f * miniFade); collapsed[i].setScaleY(.85f + .15f * miniFade);
             }
         }
     }
@@ -291,7 +468,8 @@ final class SecondaryExpansionHooks {
                 releaseClip(group);
             }
             // The outer notification/QS container also sets its own clip bounds on layout.
-            if (current.getClass().getName().equals("com.android.systemui.shade.NotificationPanelView")) break;
+            if (notificationPanelClass != null ? notificationPanelClass.isInstance(current)
+                    : current.getClass().getName().equals("com.android.systemui.shade.NotificationPanelView")) break;
         }
         if (state.clipListener == null) {
             state.clipObserver = state.full.getViewTreeObserver();
@@ -362,6 +540,33 @@ final class SecondaryExpansionHooks {
         Pivot(View view) { x = view.getPivotX(); y = view.getPivotY(); explicit = view.isPivotSet(); }
     }
 
+    private View findMatchingRowTile(ViewGroup rowGroup, View fullChild, String fullSpec, View screenRoot) {
+        for (int i = 0; i < rowGroup.getChildCount(); i++) {
+            View miniTile = rowGroup.getChildAt(i);
+            if (!sameBounds(fullChild, miniTile, screenRoot)) continue;
+            String miniSpec = CollapsedTileRowHooks.specOf(miniTile);
+            if (miniSpec == null && tileViewSpec != null && tileViewSpec.getDeclaringClass().isInstance(miniTile)) {
+                try {
+                    Object raw = tileViewSpec.get(miniTile);
+                    if (raw instanceof String s) miniSpec = s;
+                } catch (IllegalAccessException ignored) {}
+            }
+            if (fullSpec.equals(miniSpec)) return miniTile;
+        }
+        return null;
+    }
+
+    private void restoreRowChildren(ViewGroup rowGroup) {
+        for (int c = 0; c < rowGroup.getChildCount(); c++) {
+            View tile = rowGroup.getChildAt(c);
+            restorePivot(tile);
+            tile.setAlpha(1f);
+            tile.setVisibility(View.VISIBLE);
+            tile.setScaleX(1f);
+            tile.setScaleY(1f);
+        }
+    }
+
     private static int cardIndex(String spec) {
         return "connectivity".equals(spec) ? 0 : "brightness".equals(spec) ? 1 : "volume".equals(spec) ? 2 : -1;
     }
@@ -369,10 +574,10 @@ final class SecondaryExpansionHooks {
     static boolean sameBounds(View full, View mini, View root) {
         return mini != null && full.getWidth() > 0 && full.getHeight() > 0
                 && mini.getWidth() > 0 && mini.getHeight() > 0
-                && Math.abs(coordinate(full, root, false) - coordinate(mini, root, false)) <= 1
-                && Math.abs(coordinate(full, root, true) - coordinate(mini, root, true)) <= 1
-                && Math.abs(full.getWidth() - mini.getWidth()) <= 1
-                && Math.abs(full.getHeight() - mini.getHeight()) <= 1;
+                && Math.abs(coordinate(full, root, false) - coordinate(mini, root, false)) <= SAME_BOUNDS_TOLERANCE_PX
+                && Math.abs(coordinate(full, root, true) - coordinate(mini, root, true)) <= SAME_BOUNDS_TOLERANCE_PX
+                && Math.abs(full.getWidth() - mini.getWidth()) <= SAME_BOUNDS_TOLERANCE_PX
+                && Math.abs(full.getHeight() - mini.getHeight()) <= SAME_BOUNDS_TOLERANCE_PX;
     }
 
     private static int coordinate(View child, View root, boolean vertical) {
@@ -390,9 +595,13 @@ final class SecondaryExpansionHooks {
     private static float clamp(float value) { return Math.max(0f, Math.min(1f, value)); }
 
     private static final class Panels {
+        final WeakReference<Object> ownerRef;
+        final View rootView;
         final View full, mini;
+        View connectivityWrapper, sliderWrapper;
         final View[] collapsed;
         final boolean[] matched;
+        final java.util.Set<View> matchedRowTiles = java.util.Collections.newSetFromMap(new WeakHashMap<>());
 
         int left, top, right, bottom;
         final Map<View, Integer> spacers = new WeakHashMap<>();
@@ -401,7 +610,9 @@ final class SecondaryExpansionHooks {
         ViewTreeObserver.OnPreDrawListener clipListener;
         boolean active;
         float fraction;
-        Panels(View full, View mini, Field[] cards) throws IllegalAccessException {
+        Panels(Object owner, View rootView, View full, View mini, Field[] cards) throws IllegalAccessException {
+            this.ownerRef = new WeakReference<>(owner);
+            this.rootView = rootView;
             this.full = full; this.mini = mini;
             capturePadding();
             View row = mini.findViewWithTag(CollapsedTileRowHooks.ROW_TAG);
@@ -409,7 +620,6 @@ final class SecondaryExpansionHooks {
             matched = new boolean[collapsed.length];
             for (int i = 0; i < cards.length; i++) collapsed[i] = (View) cards[i].get(mini);
             if (row != null) collapsed[cards.length] = row;
-
         }
 
         void capturePadding() {

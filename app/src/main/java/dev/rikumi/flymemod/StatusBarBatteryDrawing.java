@@ -11,8 +11,11 @@ import android.graphics.drawable.Drawable;
 
 /** Dynamic charge fill and percentage over the source SystemUI's unmodified artwork. */
 final class StatusBarBatteryDrawing {
+    private static final Typeface BOLD_SANS = Typeface.create("sans-serif", Typeface.BOLD);
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final PorterDuffXfermode knockout = new PorterDuffXfermode(PorterDuff.Mode.CLEAR);
+    private final Rect progressRect = new Rect();
+    private final Rect boltRect = new Rect();
     private StatusBarIconAssets source;
     private int lastStyle = -1;
     private boolean lastInside;
@@ -52,19 +55,23 @@ final class StatusBarBatteryDrawing {
         Rect progressBounds = frame.getBounds();
         // HyperOS vectors already contain their native padding. Clip in the
         // actual core, keeping the normal and internal-percentage artwork intact.
-        if (hyper) progressBounds = new Rect(Math.round(width * (inside ? 2.6f : 4.954f) / 28f),
-                Math.round(height * (inside ? 3.88f : 6.47f) / 20f),
-                Math.round(width * (inside ? 25.594f : 21.515f) / 28f),
-                Math.round(height * (inside ? 16.12f : 13.531f) / 20f));
+        if (hyper) {
+            progressRect.left = Math.round(width * (inside ? 2.6f : 4.954f) / 28f);
+            progressRect.top = Math.round(height * (inside ? 3.88f : 6.47f) / 20f);
+            progressRect.right = Math.round(width * (inside ? 25.594f : 21.515f) / 28f);
+            progressRect.bottom = Math.round(height * (inside ? 16.12f : 13.531f) / 20f);
+            progressBounds = progressRect;
+        }
         float fraction = Math.max(0f, Math.min(1f, level / 100f));
         int progress = canvas.save();
         clipProgress(canvas, vertical, progressBounds, fraction);
         fill.draw(canvas); canvas.restoreToCount(progress);
         if (percentage && !vertical) {
             String text = Integer.toString(Math.max(0, Math.min(100, level)));
-            paint.setColor(tint); paint.setTypeface(Typeface.create("sans-serif", Typeface.BOLD));
+            paint.setColor(tint); paint.setTypeface(BOLD_SANS);
             paint.setTextAlign(Paint.Align.CENTER); paint.setTextSize(hyper ? height * 9.599976f / 20f : height * (vertical ? .36f : .75f));
-            if (paint.measureText(text) > width * .77f) paint.setTextSize(paint.getTextSize() * width * .77f / paint.measureText(text));
+            float measuredWidth = paint.measureText(text);
+            if (measuredWidth > width * .77f) paint.setTextSize(paint.getTextSize() * width * .77f / measuredWidth);
             float x = width * (hyper ? (28f - 1.3399963f) / 56f : .477f);
             float y = (height - paint.ascent() - paint.descent()) / 2f;
             // Clear the digits out of this isolated battery layer, uniformly
@@ -76,8 +83,11 @@ final class StatusBarBatteryDrawing {
         } else if (charging && bolt != null) {
             int w = hyper ? width : Math.round(width * (vertical ? .6f : .3f));
             int h = hyper ? height : Math.round(height * .8f);
-            Rect area = new Rect((width - w) / 2, (height - h) / 2, (width + w) / 2, (height + h) / 2);
-            StatusBarIconAssets.fit(bolt, area); bolt.setTint(contrast); bolt.draw(canvas);
+            boltRect.left = (width - w) / 2;
+            boltRect.top = (height - h) / 2;
+            boltRect.right = (width + w) / 2;
+            boltRect.bottom = (height + h) / 2;
+            StatusBarIconAssets.fit(bolt, boltRect); bolt.setTint(contrast); bolt.draw(canvas);
         }
         canvas.restoreToCount(saved);
     }

@@ -5,7 +5,6 @@ import android.content.SharedPreferences
 internal object OneClickPreset {
     // Only these switches are disabled by the developer preset.
     private val disabledSwitches = setOf(
-        HomeControlsTileSettings.KEY,
         ModuleSettings.LAUNCHER_EXTRA_ROW,
         // Font monospace and spacing are left disabled by default except lockscreen clock.
         ModuleSettings.CONTROL_CENTER_CLOCK_MONOSPACE,
@@ -20,8 +19,6 @@ internal object OneClickPreset {
         ModuleSettings.MENU_CONTOUR,
         ModuleSettings.WIDGET_CONTOUR,
 
-        // Hide lunar switch is left disabled by default.
-        ModuleSettings.HIDE_LUNAR,
         ModuleSettings.CONTROL_CENTER_BUTTONS_UP,
         ModuleSettings.MOBILE_SIGNAL_LEFT,
     )
@@ -72,7 +69,6 @@ internal object OneClickPreset {
         }.associateWith { it !in disabledSwitches }
     }
     val values = mapOf(
-        ModuleSettings.AUTO_BRIGHTNESS_OFFSET to ModuleSettings.AUTO_BRIGHTNESS_OFFSET_DEFAULT,
         ModuleSettings.STATUS_BAR_CHARGING_INFO to 1,
         ModuleSettings.STATUS_BAR_ICON_STYLE to StatusBarIconStyle.COLOR_OS_VERTICAL,
         ModuleSettings.AOD_CLOCK_FONT to 2,
@@ -94,6 +90,7 @@ internal object OneClickPreset {
         ModuleSettings.TILE_CORNER_PERCENT to 30,
         ModuleSettings.FOLDER_RADIUS to 16,
         ModuleSettings.GESTURE_BAR_WIDTH_DP to 100,
+        ModuleSettings.HOME_ICON_MINIMUM_SIZE_SCALE to ModuleSettings.HOME_ICON_MINIMUM_SIZE_SCALE_DEFAULT,
         ModuleSettings.LIGHT_OPACITY to 10,
         ModuleSettings.LOCK_CLOCK_FONT to 2,
         ModuleSettings.LOCK_CLOCK_SPACING to -4,
@@ -119,6 +116,10 @@ internal object OneClickPreset {
         ModuleSettings.CLOCK_FONT_WEIGHT, ModuleSettings.STATUS_BAR_CLOCK_WEIGHT,
         ModuleSettings.CONTROL_CENTER_CLOCK_WEIGHT,
     )
+    private val listBackedSwitches = setOf(
+        ModuleSettings.HIDDEN_LAUNCHER_APPS_ENABLED,
+        ModuleSettings.LANDSCAPE_GAME_ENABLED,
+    )
     private val applicationSwitches = setOf(
         ModuleSettings.APP_IMMERSIVE_NAVIGATION, ModuleSettings.DARK_APP_SPECIAL_PACKAGES,
         ModuleSettings.HIDDEN_LAUNCHER_APPS_ENABLED,
@@ -126,9 +127,7 @@ internal object OneClickPreset {
     )
 
     fun isEnabled(preferences: SharedPreferences): Boolean =
-        switches.keys.any { preferences.getBoolean(it, false) } ||
-            preferences.getBoolean(ModuleSettings.APP_IMMERSIVE_NAVIGATION, false) ||
-            preferences.getBoolean(ModuleSettings.DARK_APP_SPECIAL_PACKAGES, false) ||
+        switches.keys.any { it !in listBackedSwitches && preferences.getBoolean(it, false) } ||
             (preferences.getBoolean(ModuleSettings.HIDDEN_LAUNCHER_APPS_ENABLED, false) &&
                 !preferences.getStringSet(ModuleSettings.HIDDEN_LAUNCHER_APPS, emptySet()).isNullOrEmpty()) ||
             (preferences.getBoolean(ModuleSettings.LANDSCAPE_GAME_ENABLED, false) &&

@@ -14,6 +14,7 @@ final class EarphoneNoiseTouchGesture {
     private final TouchDelegate icon;
     private final float startX, startY;
     private final int slop;
+    private final Matrix transform = new Matrix();
     private boolean iconCancelled, cancelled;
 
     EarphoneNoiseTouchGesture(ViewGroup parent, View icon, View slider, Rect bounds, MotionEvent down) {
@@ -44,7 +45,7 @@ final class EarphoneNoiseTouchGesture {
             try {
                 if (cancel) copy.setAction(MotionEvent.ACTION_CANCEL);
                 // Account for the slider's own position and scale, including QS animations.
-                Matrix transform = new Matrix();
+                transform.reset();
                 parent.transformMatrixToGlobal(transform);
                 slider.transformMatrixToLocal(transform);
                 copy.transform(transform);

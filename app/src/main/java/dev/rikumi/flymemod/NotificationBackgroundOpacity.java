@@ -2,13 +2,21 @@ package dev.rikumi.flymemod;
 
 import android.content.SharedPreferences;
 
-/** Notification percentages are actual alpha values, independent of the active theme. */
+/** Notification percentages map brightness from charcoal gray (#1A1A1A) to white (#FFFFFF) at fixed opacity. */
 final class NotificationBackgroundOpacity {
     static final String LIGHT = "notification_light_background_opacity_light";
     static final String DARK = "notification_light_background_opacity_dark";
     static final int LIGHT_DEFAULT = 72, DARK_DEFAULT = 12;
+    static final int MIN_CHANNEL = 0x1A, MAX_CHANNEL = 0xFF;
+    static final int BLUR_ALPHA = 0xB2, SOLID_ALPHA = 0xFF;
     static int clamp(int value) { return Math.max(0, Math.min(100, value)); }
     static int effective(int light, int dark, boolean night) { return clamp(night ? dark : light); }
+    static int color(int value, boolean blur) {
+        int clamped = clamp(value);
+        int channel = MIN_CHANNEL + Math.round((MAX_CHANNEL - MIN_CHANNEL) * clamped / 100f);
+        int alpha = blur ? BLUR_ALPHA : SOLID_ALPHA;
+        return (alpha << 24) | (channel << 16) | (channel << 8) | channel;
+    }
     static void initialize(SharedPreferences preferences) {
         if (preferences.contains(LIGHT) && preferences.contains(DARK)) return;
         int legacy = preferences.getInt("notification_light_background_opacity", 12);

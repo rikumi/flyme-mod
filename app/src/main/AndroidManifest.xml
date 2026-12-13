@@ -77,7 +77,7 @@
         <service android:name=".HomeControlsTileService"
             android:label="@string/ui_home_controls_tile"
             android:icon="@drawable/ic_home_controls_tile"
-            android:enabled="false"
+            android:enabled="true"
             android:exported="true"
             android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
             <intent-filter><action android:name="android.service.quicksettings.action.QS_TILE" /></intent-filter>
@@ -115,6 +115,14 @@
             <meta-data android:name="android.service.quicksettings.TOGGLEABLE_TILE" android:value="true" />
         </service>
 
+        <service android:name=".FocusDndTileService"
+            android:exported="true" android:icon="@drawable/ic_module_dnd"
+            android:label="@string/focus_dnd_tile"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter><action android:name="android.service.quicksettings.action.QS_TILE" /></intent-filter>
+            <meta-data android:name="android.service.quicksettings.TOGGLEABLE_TILE" android:value="true" />
+        </service>
+
         <service android:name=".NetworkTileService$Wifi"
             android:exported="true" android:icon="@drawable/ic_control_wifi"
             android:label="@string/network_tile_wifi"
@@ -144,7 +152,8 @@
             <meta-data android:name="android.service.quicksettings.TOGGLEABLE_TILE" android:value="true" />
         </service>
         <activity android:name=".NetworkTileSettingsActivity" android:exported="true"
-            android:excludeFromRecents="true" android:theme="@android:style/Theme.NoDisplay">
+            android:excludeFromRecents="true" android:noHistory="true" android:taskAffinity=""
+            android:theme="@android:style/Theme.NoDisplay">
             <intent-filter>
                 <action android:name="android.service.quicksettings.action.QS_TILE_PREFERENCES" />
                 <category android:name="android.intent.category.DEFAULT" />

@@ -13,7 +13,9 @@ final class ContourRenderCache {
     void draw(Canvas canvas, Rect bounds, Paint paint, long generation, int alpha) {
         if (!node.hasDisplayList() || generation != recordedGeneration || !recordedBounds.equals(bounds)) {
             node.setPosition(bounds.left, bounds.top, bounds.right, bounds.bottom);
-            node.setUseCompositingLayer(true, null);
+            // Keep as a lightweight display list instead of an offscreen compositing layer:
+            // offscreen layers allocate 126MB+ of GPU scratch surfaces and stall RenderThread in kgsl_ioctl_gpuobj_alloc.
+            node.setUseCompositingLayer(false, null);
             Canvas recording = node.beginRecording(bounds.width(), bounds.height());
             try {
                 recording.translate(-bounds.left, -bounds.top);
@@ -22,7 +24,6 @@ final class ContourRenderCache {
             } finally { node.endRecording(); }
             recordedBounds.set(bounds); recordedGeneration = generation;
         }
-        // Alpha and parent translation/scale change composition, not the cached pixels.
         node.setAlpha(Math.max(0, Math.min(255, alpha)) / 255f);
         canvas.drawRenderNode(node);
     }

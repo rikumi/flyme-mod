@@ -141,14 +141,15 @@ final class RowRevealHooks {
             }
         }
         installer.hook(View.class.getName(), "setAlpha", chain -> {
+            if (!enabled.getAsBoolean()) return chain.proceed();
             NotificationRegion region = currentNotificationRegion.get();
-            if (region != null && region.view == chain.getThisObject() && enabled.getAsBoolean()) {
-
+            if (region != null && region.view == chain.getThisObject()) {
                 return null;
             }
+            if (headerBindings.isEmpty()) return chain.proceed();
             HeaderBinding binding = headerBindings.get(chain.getThisObject());
             Object owner = binding == null ? null : binding.owner.get();
-            if (owner == null || reveals.get(owner) != binding.reveal || !enabled.getAsBoolean())
+            if (owner == null || reveals.get(owner) != binding.reveal)
                 return chain.proceed();
 
             return chain.proceed(new Object[]{headerAlpha(binding.reveal, binding.separate)});
@@ -609,7 +610,9 @@ final class RowRevealHooks {
 
     private void watch(View root, State state) {
         if (!state.layouts.containsKey(root)) {
-            View.OnLayoutChangeListener layout = (view, l, t, r, b, ol, ot, or, ob) -> state.geometryDirty = true;
+            View.OnLayoutChangeListener layout = (view, l, t, r, b, ol, ot, or, ob) -> {
+                if (l != ol || t != ot || r != or || b != ob) state.geometryDirty = true;
+            };
             root.addOnLayoutChangeListener(layout);
             state.layouts.put(root, layout);
         }
@@ -688,11 +691,26 @@ final class RowRevealHooks {
         }
         for (Map.Entry<View, List<Tile>> entry : pages.entrySet()) {
             List<Tile> tiles = entry.getValue();
-            tiles.sort(Comparator.comparingDouble(tile -> coordinate(tile.view, tile.page, false)));
+            int n = tiles.size();
+            float[] tops = new float[n];
+            Integer[] order = new Integer[n];
+            for (int i = 0; i < n; i++) {
+                Tile t = tiles.get(i);
+                tops[i] = coordinate(t.view, t.page, false);
+                order[i] = i;
+            }
+            java.util.Arrays.sort(order, (a, b) -> Float.compare(tops[a], tops[b]));
+            List<Tile> sortedTiles = new ArrayList<>(n);
+            float[] sortedTops = new float[n];
+            for (int i = 0; i < n; i++) {
+                sortedTiles.add(tiles.get(order[i]));
+                sortedTops[i] = tops[order[i]];
+            }
+            tiles = sortedTiles;
             int rowCount = 0;
             float countedTop = Float.NEGATIVE_INFINITY;
-            for (Tile tile : tiles) {
-                float top = coordinate(tile.view, tile.page, false);
+            for (int i = 0; i < n; i++) {
+                float top = sortedTops[i];
                 if (Math.abs(top - countedTop) > 1f) {
                     rowCount++;
                     countedTop = top;
@@ -704,8 +722,9 @@ final class RowRevealHooks {
             state.pages.add(new Page(entry.getKey(), tiles, lastDelay, lastGap));
             int row = -1;
             float previousTop = Float.NEGATIVE_INFINITY;
-            for (Tile tile : tiles) {
-                float top = coordinate(tile.view, tile.page, false);
+            for (int i = 0; i < n; i++) {
+                Tile tile = tiles.get(i);
+                float top = sortedTops[i];
                 if (Math.abs(top - previousTop) > 1f) {
                     row++;
                     previousTop = top;
@@ -715,20 +734,20 @@ final class RowRevealHooks {
                 tile.animationPivotY = previousTop - top;
             }
 
-            for (int first = 0; first < tiles.size();) {
+            for (int first = 0; first < n;) {
                 int end = first + 1;
                 float delay = tiles.get(first).delay;
                 float left = tiles.get(first).animationLeft;
                 float right = left + tiles.get(first).view.getWidth();
-                while (end < tiles.size() && tiles.get(end).delay == delay) {
+                while (end < n && tiles.get(end).delay == delay) {
                     Tile tile = tiles.get(end++);
                     left = Math.min(left, tile.animationLeft);
                     right = Math.max(right, tile.animationLeft + tile.view.getWidth());
                 }
-                float rowTop = coordinate(tiles.get(first).view, tiles.get(first).page, false);
-                for (int i = 0; i < tiles.size(); i++) {
+                float rowTop = sortedTops[first];
+                for (int i = 0; i < n; i++) {
                     Tile occupied = tiles.get(i);
-                    float top = coordinate(occupied.view, occupied.page, false);
+                    float top = sortedTops[i];
                     if (top <= rowTop + 1f && top + occupied.view.getHeight() > rowTop + 1f) {
                         left = Math.min(left, occupied.animationLeft);
                         right = Math.max(right, occupied.animationLeft + occupied.view.getWidth());
@@ -759,7 +778,10 @@ final class RowRevealHooks {
     }
 
     private void renderRows(State state) {
+        if (!state.geometryDirty && state.progress == state.lastRenderedProgress) return;
         if (state.geometryDirty) prepare(state);
+        state.lastRenderedProgress = state.progress;
+        ShadeMotionBudget.pulseMotion(140L);
         float lastVisibleDelay = 0f;
         float notificationGap = ROW_DELAY;
         float parentAlpha = revealCurve(state.progress);
@@ -863,6 +885,7 @@ final class RowRevealHooks {
         state.miniRoot = null;
         state.initialized = false;
         state.geometryDirty = true;
+        state.lastRenderedProgress = Float.NaN;
         state.animating = false;
     }
 
@@ -880,7 +903,7 @@ final class RowRevealHooks {
     private static final class State {
         boolean animating;
         boolean initialized, geometryDirty = true;
-        float progress;
+        float progress, lastRenderedProgress = Float.NaN;
         View fullRoot, miniRoot;
         NotificationRegion notifications;
         final Map<View, Tile> tiles = new WeakHashMap<>();

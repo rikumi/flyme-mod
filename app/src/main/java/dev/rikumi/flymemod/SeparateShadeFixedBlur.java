@@ -6,6 +6,7 @@ import android.view.ViewGroup;
 import java.lang.reflect.Method;
 
 final class SeparateShadeFixedBlur {
+    private static volatile Method mGetViewRoot, mCreateBlur, mSetBlurRadius, mSetColor;
     final ViewGroup root;
     final int radius;
     private final View view;
@@ -15,14 +16,31 @@ final class SeparateShadeFixedBlur {
     SeparateShadeFixedBlur(View root, int radius) throws ReflectiveOperationException {
         this.root = (ViewGroup) root;
         this.radius = Math.max(0, radius);
-        Method getViewRoot = View.class.getDeclaredMethod("getViewRootImpl"); getViewRoot.setAccessible(true);
+        Method getViewRoot = mGetViewRoot;
+        if (getViewRoot == null) {
+            getViewRoot = View.class.getDeclaredMethod("getViewRootImpl");
+            getViewRoot.setAccessible(true);
+            mGetViewRoot = getViewRoot;
+        }
         Object viewRoot = getViewRoot.invoke(root);
         if (viewRoot == null) throw new IllegalStateException("Separate shade window is detached");
-        Method create = viewRoot.getClass().getDeclaredMethod("createBackgroundBlurDrawable"); create.setAccessible(true);
+        Method create = mCreateBlur;
+        if (create == null) {
+            create = viewRoot.getClass().getDeclaredMethod("createBackgroundBlurDrawable");
+            create.setAccessible(true);
+            mCreateBlur = create;
+        }
         drawable = (Drawable) create.invoke(viewRoot);
         if (drawable == null) throw new IllegalStateException("Cannot create separate shade blur region");
-        drawable.getClass().getMethod("setBlurRadius", int.class).invoke(drawable, this.radius);
-        drawable.getClass().getMethod("setColor", int.class).invoke(drawable, 0);
+        Method setRadius = mSetBlurRadius, setColor = mSetColor;
+        if (setRadius == null || setColor == null) {
+            setRadius = drawable.getClass().getMethod("setBlurRadius", int.class);
+            setColor = drawable.getClass().getMethod("setColor", int.class);
+            mSetBlurRadius = setRadius;
+            mSetColor = setColor;
+        }
+        setRadius.invoke(drawable, this.radius);
+        setColor.invoke(drawable, 0);
         drawable.setAlpha(0);
         view = new View(root.getContext());
         view.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);

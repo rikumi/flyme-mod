@@ -12,8 +12,10 @@ import java.util.function.Consumer;
 final class ShadeRestPositionHooks {
     private final Consumer<Context> settings;
     private final BooleanSupplier enabled;
+    private final Class<?> panelClass;
     private final Field statusBar, editing;
     private final int contentId, batteryId, iconsId;
+    private int footerGapDimenId = -1;
     private final Map<View, Boolean> phoneBars = new WeakHashMap<>();
     private final Map<View, Pose> panels = new WeakHashMap<>();
 
@@ -22,6 +24,7 @@ final class ShadeRestPositionHooks {
         this.settings = settings;
         this.enabled = enabled;
         Class<?> panel = loader.loadClass("com.flyme.systemui.controlcenter.phone.ControlCenterPanelView");
+        this.panelClass = panel;
         panel.getDeclaredMethod("onFinishInflate");
         panel.getDeclaredMethod("onLayout", boolean.class, int.class, int.class, int.class, int.class);
         loader.loadClass("com.flyme.systemui.controlcenter.phone.MzQSPanel")
@@ -41,8 +44,12 @@ final class ShadeRestPositionHooks {
             View panel = (View) chain.getThisObject();
             for (View parent = panel; parent != null;
                  parent = parent.getParent() instanceof View view ? view : null) {
-                if (!parent.getClass().getName().equals("com.flyme.systemui.controlcenter.phone.ControlCenterPanelView")) continue;
-                int id = panel.getResources().getIdentifier("qs_tile_margin_vertical", "dimen", "com.android.systemui");
+                if (!panelClass.isInstance(parent)) continue;
+                int id = footerGapDimenId;
+                if (id < 0) {
+                    id = panel.getResources().getIdentifier("qs_tile_margin_vertical", "dimen", "com.android.systemui");
+                    footerGapDimenId = id;
+                }
                 // Place the menu and add button one grid gap below the last tile row.
                 if (id != 0) return chain.proceed(new Object[]{Math.min((Integer) chain.getArg(0),
                         panel.getResources().getDimensionPixelSize(id))});
@@ -73,7 +80,7 @@ final class ShadeRestPositionHooks {
                 WeakReference<View> owner = new WeakReference<>(panel);
                 panel.getViewTreeObserver().addOnPreDrawListener(() -> {
                     View root = owner.get();
-                    if (root != null) {
+                    if (root != null && root.isShown()) {
                         if (pose.dirty || pose.active != eligible(root)) update(root, pose);
                         clampStatusBar(root, pose);
                     }
@@ -137,7 +144,8 @@ final class ShadeRestPositionHooks {
                     if (!measured(source) || !measured(target)) continue;
                     pose.source = new WeakReference<>(source);
                     pose.target = new WeakReference<>(target);
-                    pose.offset = layoutCenterOnScreen(target) - layoutCenterOnScreen(source);
+                    pose.minimumCenter = layoutCenterOnScreen(target, pose.location);
+                    pose.offset = pose.minimumCenter - layoutCenterOnScreen(source, pose.location);
                     set(content, pose.offset);
                     return;
                 }
@@ -163,7 +171,9 @@ final class ShadeRestPositionHooks {
 
             float applied = current == pose.lastBarTranslation ? pose.barCorrection : 0f;
             float actualCenter = animatedCenterOnScreen(source, pose.location);
-            float minimumCenter = layoutCenterOnScreen(target);
+            float minimumCenter = Float.isNaN(pose.minimumCenter)
+                    ? (pose.minimumCenter = layoutCenterOnScreen(target, pose.location))
+                    : pose.minimumCenter;
             float corrected = boundedStatusTranslation(current, applied, actualCenter, minimumCenter, parentScale);
             pose.barCorrection = corrected - (current - applied);
             pose.lastBarTranslation = corrected;
@@ -211,6 +221,10 @@ final class ShadeRestPositionHooks {
     }
 
     static float layoutCenterOnScreen(View view) {
+        return layoutCenterOnScreen(view, new int[2]);
+    }
+
+    private static float layoutCenterOnScreen(View view, int[] location) {
         View root = view.getRootView();
         float center = view.getHeight() * .5f;
         for (View current = view; current != root;) {
@@ -219,7 +233,6 @@ final class ShadeRestPositionHooks {
             center -= parent.getScrollY();
             current = parent;
         }
-        int[] location = new int[2];
         root.getLocationOnScreen(location);
         // Child translations/scales belong to the gesture, not the resting layout.
         return center + location[1] - root.getTranslationY();
@@ -234,7 +247,7 @@ final class ShadeRestPositionHooks {
         final float original;
         final int[] location = new int[2];
         WeakReference<View> source = new WeakReference<>(null), target = new WeakReference<>(null);
-        float offset, barCorrection, lastBarTranslation = Float.NaN;
+        float offset, barCorrection, lastBarTranslation = Float.NaN, minimumCenter = Float.NaN;
         boolean dirty = true, active;
         Pose(View content) { this.content = new WeakReference<>(content); original = offset = content.getTranslationY(); }
     }

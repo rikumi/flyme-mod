@@ -15,7 +15,7 @@ final class CarrierVisibilityHooks {
     private final Consumer<Context> settings;
     private final BooleanSupplier enabled;
     private final Map<View, Integer> views = new WeakHashMap<>();
-    private final Map<android.content.res.Resources, int[]> resourceIds = new WeakHashMap<>();
+    private int[] cachedIds;
     private final ThreadLocal<Boolean> applying = new ThreadLocal<>();
 
     CarrierVisibilityHooks(Consumer<Context> settings, BooleanSupplier enabled) {
@@ -27,7 +27,7 @@ final class CarrierVisibilityHooks {
         Method visibility = View.class.getDeclaredMethod("setVisibility", int.class);
         installer.hook(View.class.getName(), visibility.getName(), chain -> {
             View view = (View) chain.getThisObject();
-            if (Boolean.TRUE.equals(applying.get()) || !(view instanceof TextView) || !target(view)) return chain.proceed();
+            if (!(view instanceof TextView) || Boolean.TRUE.equals(applying.get()) || !target(view)) return chain.proceed();
             settings.accept(view.getContext());
             views.put(view, (int) chain.getArg(0));
             return enabled.getAsBoolean() ? chain.proceed(new Object[]{View.GONE}) : chain.proceed();
@@ -40,8 +40,7 @@ final class CarrierVisibilityHooks {
             installer.hook(name, inflate.getName(), chain -> {
                 Object result = chain.proceed();
                 View root = (View) chain.getThisObject();
-                for (String id : IDS) {
-                    int resource = root.getResources().getIdentifier(id, "id", "com.android.systemui");
+                for (int resource : resolveIds(root)) {
                     if (resource != 0) track(root.findViewById(resource));
                 }
                 return result;
@@ -58,20 +57,25 @@ final class CarrierVisibilityHooks {
         deoptimize.accept(noSim);
     }
 
-    private boolean target(View view) {
-        if (views.containsKey(view)) return true;
-        if (view.getId() == View.NO_ID) return false;
-        int[] ids = resourceIds.get(view.getResources());
+    private int[] resolveIds(View view) {
+        int[] ids = cachedIds;
         if (ids == null) {
             ids = new int[IDS.length];
             for (int i = 0; i < IDS.length; i++)
                 ids[i] = view.getResources().getIdentifier(IDS[i], "id", "com.android.systemui");
-            resourceIds.put(view.getResources(), ids);
+            cachedIds = ids;
         }
-        for (int resource : ids) {
-            if (resource != 0 && resource == view.getId()) return true;
+        return ids;
+    }
+
+    private boolean target(View view) {
+        int id = view.getId();
+        if (id != View.NO_ID) {
+            for (int resource : resolveIds(view)) {
+                if (resource != 0 && resource == id) return true;
+            }
         }
-        return false;
+        return !views.isEmpty() && views.containsKey(view);
     }
 
     private void track(View view) {

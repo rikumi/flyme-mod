@@ -22,6 +22,8 @@ import java.util.function.Consumer;
 
 final class CollapsedTileRowHooks {
     static final String ROW_TAG="flyme_mod_collapsed_switch_row";
+    private static final Map<View,String> TILE_SPECS=new WeakHashMap<>();
+    static String specOf(View view){return TILE_SPECS.get(view);}
     private static final String IMPL="com.flyme.systemui.qs.MzQSImpl";
     private static final String MINI="com.flyme.systemui.controlcenter.phone.MzQQSPanel";
     private static final String CONTROLLER=MINI+"Controller";
@@ -38,7 +40,10 @@ final class CollapsedTileRowHooks {
     private final Method positionsInstance;
     private final Object positionsCompanion;
     private final Map<Object,WeakReference<State>> states=new WeakHashMap<>();
+    private final Map<View,WeakReference<State>> panelLookup=new WeakHashMap<>();
+    private final Map<Object,WeakReference<State>> implLookup=new WeakHashMap<>();
     private final Map<Object,WeakReference<State>> owned=new WeakHashMap<>();
+    private int cachedMarginHId = -1, cachedMarginVId = -1, cachedIconSizeId = -1;
     private final Handler handler=new Handler(Looper.getMainLooper());
     private boolean queued;
     private java.util.function.Function<View,int[]> gridGeometry = ignored -> null;
@@ -88,7 +93,7 @@ final class CollapsedTileRowHooks {
                         || (name.equals(IMPL)&&method.getName().equals("setQsExpansion")))deoptimize.accept(method);
         installer.hook(IMPL,"onComponentCreated",chain->{
             Object result=chain.proceed();Object owner=chain.getThisObject(), controller=implController.get(owner);
-            if(controller!=null){State state=state(controller);state.owner=new WeakReference<>(owner);state.update();}
+            if(controller!=null){State state=state(controller);state.owner=new WeakReference<>(owner);implLookup.put(owner,new WeakReference<>(state));state.update();}
             return result;
         },component,Bundle.class);
         installer.hook(CONTROLLER,"setTiles",chain->{
@@ -115,12 +120,15 @@ final class CollapsedTileRowHooks {
                 Object result=chain.proceed();scheduleRefresh();return result;
             },boolean.class);
         installer.hook("android.widget.LinearLayout","onMeasure",chain->{
+            if(panelLookup.isEmpty())return chain.proceed();
             State state=findPanel((View)chain.getThisObject());
             if(state!=null)state.measure(View.MeasureSpec.getSize((Integer)chain.getArg(0)));
             return chain.proceed();
         },int.class,int.class);
         installer.hook("android.widget.LinearLayout","onLayout",chain->{
-            Object result=chain.proceed();State state=findPanel((View)chain.getThisObject());
+            Object result=chain.proceed();
+            if(panelLookup.isEmpty())return result;
+            State state=findPanel((View)chain.getThisObject());
             if(state!=null){state.laidOutExtent=state.desiredExtent();state.syncMinimum();}
             return result;
         },boolean.class,int.class,int.class,int.class,int.class);
@@ -138,9 +146,12 @@ final class CollapsedTileRowHooks {
             return CollapsedTileSelection.pendingMinimum(original,state.desiredExtent(),state.laidOutExtent);
         });
         installer.hook(QS,"setExpansionHeight",chain->{
+            if(implLookup.isEmpty())return chain.proceed();
             Object controller=chain.getThisObject();State state=findImpl(qsPlugin.get(controller));
-            if(state==null)return chain.proceed();state.qs=new WeakReference<>(controller);
-            if(state.syncing || (!state.managed && state.desiredExtent()==0))return chain.proceed();
+            if(state==null)return chain.proceed();
+            if(state.qs.get()!=controller)state.qs=new WeakReference<>(controller);
+            int desired = state.desiredExtent();
+            if(state.syncing || (!state.managed && desired==0) || desired==state.laidOutExtent)return chain.proceed();
             float before=((Number)getHeight.invoke(controller)).floatValue();
             state.syncing=true;
             try{updateMin.invoke(controller);}finally{state.syncing=false;}
@@ -159,11 +170,24 @@ final class CollapsedTileRowHooks {
     private void scheduleRefresh(){if(queued)return;queued=true;handler.post(()->{queued=false;refresh();});}
     private State state(Object controller) throws ReflectiveOperationException {
         WeakReference<State> ref=states.get(controller);State state=ref==null?null:ref.get();
-        if(state==null){state=new State(controller,(LinearLayout)miniView.get(controller));states.put(controller,new WeakReference<>(state));}
+        if(state==null){
+            LinearLayout panel = (LinearLayout)miniView.get(controller);
+            state=new State(controller,panel);
+            WeakReference<State> stateRef = new WeakReference<>(state);
+            states.put(controller,stateRef);
+            panelLookup.put(panel,stateRef);
+        }
         return state;
     }
-    private State findPanel(View panel){for(WeakReference<State> ref:states.values()){State state=ref.get();if(state!=null&&state.panel.get()==panel)return state;}return null;}
-    private State findImpl(Object impl){if(impl==null)return null;for(WeakReference<State> ref:states.values()){State state=ref.get();if(state!=null&&state.owner.get()==impl)return state;}return null;}
+    private State findPanel(View panel){
+        WeakReference<State> ref=panelLookup.get(panel);
+        return ref==null?null:ref.get();
+    }
+    private State findImpl(Object impl){
+        if(impl==null)return null;
+        WeakReference<State> ref=implLookup.get(impl);
+        return ref==null?null:ref.get();
+    }
     private static Field field(Class<?> type,String name) throws NoSuchFieldException {
         for(Class<?> current=type;current!=null;current=current.getSuperclass()) {
             try{Field f=current.getDeclaredField(name);f.setAccessible(true);return f;}catch(NoSuchFieldException ignored){}
@@ -210,6 +234,7 @@ final class CollapsedTileRowHooks {
                     try{
                         for(int i=0;i<next.size();i++){
                             Object tile=next.get(i).tile(),rec=record.newInstance();View view=(View)square.newInstance(mini.getContext(),false,null);
+                            TILE_SPECS.put(view,next.get(i).spec());
                             setTile.invoke(rec,tile);recordView.set(rec,view);viewPosition.invoke(view,i);setupAnimation.invoke(view,true);
                             records.add(rec);owned.put(rec,new WeakReference<>(this));
                             panelAdd.invoke(mini,rec);((List<Object>)miniRecords.get(c)).add(rec);
@@ -227,13 +252,17 @@ final class CollapsedTileRowHooks {
         }
         void measure(int width){
             LinearLayout mini=panel.get();if(mini==null||records.isEmpty())return;
-            int id=mini.getResources().getIdentifier("qs_tile_margin_horizontal","dimen","com.android.systemui");
-            int nextGap=id==0?Math.round(16*mini.getResources().getDisplayMetrics().density):mini.getResources().getDimensionPixelSize(id);
-            int vertical=mini.getResources().getIdentifier("qs_tile_margin_vertical","dimen","com.android.systemui");
-            int nextVertical=vertical==0?nextGap:mini.getResources().getDimensionPixelSize(vertical);
+            android.content.res.Resources res = mini.getResources();
+            if (cachedMarginHId < 0) {
+                cachedMarginHId = res.getIdentifier("qs_tile_margin_horizontal","dimen","com.android.systemui");
+                cachedMarginVId = res.getIdentifier("qs_tile_margin_vertical","dimen","com.android.systemui");
+                cachedIconSizeId = res.getIdentifier("qs_icon_size","dimen","com.android.systemui");
+            }
+            int nextGap=cachedMarginHId==0?Math.round(16*res.getDisplayMetrics().density):res.getDimensionPixelSize(cachedMarginHId);
+            int nextVertical=cachedMarginVId==0?nextGap:res.getDimensionPixelSize(cachedMarginVId);
             int available=width-mini.getPaddingLeft()-mini.getPaddingRight();
             int nextHeight=available>3*nextGap?(available-3*nextGap)/4:height;
-            if(nextHeight<=0){int icon=mini.getResources().getIdentifier("qs_icon_size","dimen","com.android.systemui");nextHeight=icon==0?Math.round(72*mini.getResources().getDisplayMetrics().density):3*mini.getResources().getDimensionPixelSize(icon);}
+            if(nextHeight<=0){nextHeight=cachedIconSizeId==0?Math.round(72*res.getDisplayMetrics().density):3*res.getDimensionPixelSize(cachedIconSizeId);}
             int[] expanded=gridGeometry.apply(mini);
             if(expanded!=null) {nextGap=expanded[2];nextVertical=expanded[3];nextHeight=expanded[1];}
             gap=nextVertical;height=nextHeight;

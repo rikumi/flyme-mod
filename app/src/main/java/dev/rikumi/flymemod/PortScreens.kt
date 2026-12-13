@@ -68,7 +68,12 @@ internal fun HiddenNotificationsScreen(context: Context, onBack: () -> Unit) {
     PortPage(context.getString(R.string.ui_category_hidden_notifications), onBack) {
         if (!access || !state.connected) item {
             FluixCard { PortAction(context.getString(R.string.hidden_notifications_permission), context.getString(R.string.hidden_notifications_permission_hint)) {
-                try { context.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) }
+                try {
+                    context.startActivity(
+                        Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
+                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                    )
+                }
                 catch (_: RuntimeException) { Toast.makeText(context, R.string.hidden_notifications_settings_failed, Toast.LENGTH_LONG).show() }
             } }
         }

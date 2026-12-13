@@ -47,32 +47,37 @@ final class FolderAppearanceHooks {
         installer.hook(PREVIEW, "drawBackground", chain -> {
             if (failed || (!restoreColor.getAsBoolean() && !customRadius.getAsBoolean())) return chain.proceed();
             Object preview = chain.getThisObject();
-            Integer originalColor = null;
-            Float originalRadius = null;
+            boolean hasColor = false, hasRadius = false, hasSmoothness = false;
+            int originalColor = 0;
+            float originalRadius = 0f, originalSmoothness = 0f;
             Object blurUtils = null;
-            Float originalSmoothness = null;
             try {
                 Context ctx = (Context) context.get(preview);
                 if (folderIcon.isInstance(delegate.get(preview)) && ctx != null) {
                     settings.accept(ctx);
-                    originalColor = color.getInt(preview);
-                    originalRadius = radius.getFloat(preview);
                     if (restoreColor.getAsBoolean()) {
+                        originalColor = color.getInt(preview);
+                        hasColor = true;
                         color.setInt(preview, PREVIEW_BACKGROUND_COLOR);
                         blurUtils = blur.get(preview);
                         if (blurUtils != null) {
                             originalSmoothness = smoothness.getFloat(blurUtils);
+                            hasSmoothness = true;
                             smoothness.setFloat(blurUtils, PREVIEW_SMOOTHNESS);
                         }
                     }
                     if (customRadius.getAsBoolean()) {
                         Rect rect = (Rect) bounds.invoke(preview);
-                        if (rect != null) radius.setFloat(preview, boundedRadius(radiusDp.getAsInt(),
-                                ctx.getResources().getDisplayMetrics().density, rect.width(), rect.height()));
+                        if (rect != null) {
+                            originalRadius = radius.getFloat(preview);
+                            hasRadius = true;
+                            radius.setFloat(preview, boundedRadius(radiusDp.getAsInt(),
+                                    ctx.getResources().getDisplayMetrics().density, rect.width(), rect.height()));
+                        }
                     }
                 }
             } catch (ReflectiveOperationException | RuntimeException | LinkageError error) {
-                restore(preview, originalColor, originalRadius, blurUtils, originalSmoothness);
+                restore(preview, hasColor, originalColor, hasRadius, originalRadius, blurUtils, hasSmoothness, originalSmoothness);
                 failed = true;
                 log.accept("Disabled folder appearance override after preparation failed", error);
                 return chain.proceed();
@@ -80,7 +85,9 @@ final class FolderAppearanceHooks {
             try {
                 return chain.proceed();
             } finally {
-                restore(preview, originalColor, originalRadius, blurUtils, originalSmoothness);
+                if (hasColor || hasRadius || hasSmoothness) {
+                    restore(preview, hasColor, originalColor, hasRadius, originalRadius, blurUtils, hasSmoothness, originalSmoothness);
+                }
             }
         }, Canvas.class);
         installer.hook("com.android.launcher3.folder.PreviewItemManager", "draw", chain -> {
@@ -118,12 +125,13 @@ final class FolderAppearanceHooks {
         }, Canvas.class);
     }
 
-    private void restore(Object preview, Integer originalColor, Float originalRadius,
-                         Object blurUtils, Float originalSmoothness) {
+    private void restore(Object preview, boolean hasColor, int originalColor,
+                         boolean hasRadius, float originalRadius,
+                         Object blurUtils, boolean hasSmoothness, float originalSmoothness) {
         try {
-            if (originalColor != null) color.setInt(preview, originalColor);
-            if (originalRadius != null) radius.setFloat(preview, originalRadius);
-            if (originalSmoothness != null) smoothness.setFloat(blurUtils, originalSmoothness);
+            if (hasColor) color.setInt(preview, originalColor);
+            if (hasRadius) radius.setFloat(preview, originalRadius);
+            if (hasSmoothness) smoothness.setFloat(blurUtils, originalSmoothness);
         } catch (ReflectiveOperationException | RuntimeException | LinkageError error) {
             if (!failed) log.accept("Cannot restore native folder appearance fields", error);
             failed = true;

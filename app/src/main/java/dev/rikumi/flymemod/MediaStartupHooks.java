@@ -30,15 +30,20 @@ final class MediaStartupHooks {
     private Method user, pkg, token, song, artist;
     private boolean internalRemoval;
     private Method disconnect;
+    private volatile boolean fixEnabled;
     private final SharedPreferences.OnSharedPreferenceChangeListener changes = (preferences, key) -> {
-        if (key == null || ModuleSettings.FIX_MEDIA_STARTUP.equals(key)) main.post(this::refresh);
+        if (key == null || ModuleSettings.FIX_MEDIA_STARTUP.equals(key)) {
+            fixEnabled = preferences.getBoolean(ModuleSettings.FIX_MEDIA_STARTUP, false);
+            main.post(this::refresh);
+        }
     };
 
     MediaStartupHooks(XposedInit module) {
         this.module = module;
         prefs = module.getRemotePreferences(CameraSettingsBridge.REMOTE_FILE);
+        fixEnabled = prefs.getBoolean(ModuleSettings.FIX_MEDIA_STARTUP, false);
     }
-    private boolean enabled() { return prefs.getBoolean(ModuleSettings.FIX_MEDIA_STARTUP, false); }
+    private boolean enabled() { return fixEnabled; }
 
     void install(ClassLoader loader) throws ReflectiveOperationException {
         Class<?> data = loader.loadClass("com.android.systemui.media.controls.shared.model.MediaData");
@@ -110,6 +115,8 @@ final class MediaStartupHooks {
         module.deoptimize(method);
     }
     private boolean allowed(Object data) throws ReflectiveOperationException {
+        boolean on = enabled();
+        if (!on) return true;
         MediaSession.Token session = (MediaSession.Token) token.invoke(data);
         String title = Objects.toString(song.invoke(data), ""), author = Objects.toString(artist.invoke(data), "");
         String mediaId = "";
@@ -119,6 +126,7 @@ final class MediaStartupHooks {
             try {
                 MediaController controller = new MediaController(context, session);
                 PlaybackState state = controller.getPlaybackState();
+                boolean isPlayingState = state != null && state.getState() == PlaybackState.STATE_PLAYING;
                 MediaMetadata metadata = controller.getMetadata();
                 CharSequence currentTitle = metadata == null ? null : metadata.getText(MediaMetadata.METADATA_KEY_TITLE);
                 if (metadata != null) {
@@ -126,12 +134,11 @@ final class MediaStartupHooks {
                     duration = metadata.getLong(MediaMetadata.METADATA_KEY_DURATION);
                 }
                 // Never credit a stale displayed track using another track's PLAYING state.
-                playing = state != null && state.getState() == PlaybackState.STATE_PLAYING
-                        && (currentTitle == null || title.contentEquals(currentTitle));
+                playing = isPlayingState && (currentTitle == null || title.contentEquals(currentTitle));
             } catch (RuntimeException ignored) { /* A dead session supplies no playback evidence. */ }
         }
         List<?> track = Arrays.asList(user.invoke(data), pkg.invoke(data), session, title, author, mediaId, duration);
-        return history.allow(track, playing, enabled());
+        return history.allow(track, playing, on);
     }
     private void refresh() {
         try {

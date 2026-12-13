@@ -36,10 +36,15 @@ final class ColorOsMaterialHooks {
     private final Set<View> mediaViews = Collections.newSetFromMap(new WeakHashMap<>());
     private final ClassLoader loader;
     private final MediaSwipeCornerHooks mediaSwipeCorners;
-    private final Map<String, String> sources = new HashMap<>();
-    private Context assets;
-    private final Class<?> notificationOutline;
-    private final Method childNeedsClipping, customChildClipPath, notificationClipPath;
+    private final Map<String, String> sources = new java.util.concurrent.ConcurrentHashMap<>();
+    private final Map<String, BitmapShader> sharedTileMasks = new java.util.LinkedHashMap<>(16, 0.75f, true) {
+        @Override protected boolean removeEldestEntry(Map.Entry<String, BitmapShader> eldest) { return size() > 16; }
+    };
+    private final java.util.concurrent.atomic.AtomicBoolean assetsPrewarmed = new java.util.concurrent.atomic.AtomicBoolean();
+    private volatile Context assets;
+    private final Class<?> notificationOutline, notificationBackgroundClass, mediaClass, brightnessSliderClass, smoothDrawableClass, notificationStackClass;
+    private final Method childNeedsClipping, customChildClipPath, notificationClipPath, generatePath, dismissCutoutPath;
+    private final Field outlinePath;
 
     ColorOsMaterialHooks(ClassLoader loader, Consumer<Context> settings,
             BooleanSupplier contour, BooleanSupplier splitNetwork, BooleanSupplier notification, IntSupplier notificationLightOpacity, IntSupplier notificationDarkOpacity,
@@ -51,14 +56,27 @@ final class ColorOsMaterialHooks {
         // Carousel clipping follows the card's corner setting, independently of contour lighting.
         mediaSwipeCorners = new MediaSwipeCornerHooks(loader, settings, notificationRadius);
         notificationOutline = loader.loadClass("com.android.systemui.statusbar.notification.row.ExpandableOutlineView");
+        notificationBackgroundClass = loader.loadClass("com.android.systemui.statusbar.notification.row.NotificationBackgroundView");
+        mediaClass = loader.loadClass("com.flyme.systemui.media.controls.ui.view.MediaCarouseTransitionLayout");
+        brightnessSliderClass = loader.loadClass("com.android.systemui.settings.brightness.BrightnessSliderView");
+        smoothDrawableClass = loader.loadClass("com.android.systemui.qs.CustomSmoothCornerDrawable");
+        notificationStackClass = loader.loadClass("com.android.systemui.statusbar.notification.stack.NotificationStackScrollLayout");
         childNeedsClipping = notificationOutline.getMethod("childNeedsClipping",View.class);
         customChildClipPath = notificationOutline.getMethod("getCustomClipPath",View.class);
         notificationClipPath = notificationOutline.getMethod("getClipPath",boolean.class);
-
+        Class<?> generator = loader.loadClass("com.meizu.common.util.SmoothCornerPathGenerator");
+        generatePath = generator.getMethod("genSmoothCornerPath", float.class, float.class,
+                float.class, float.class, float.class, float.class, boolean.class);
+        outlinePath = Outline.class.getField("mPath");
+        Method cutout = null;
+        try { cutout = notificationBackgroundClass.getMethod("calculateDismissButtonCutoutPath", Rect.class); }
+        catch (NoSuchMethodException ignored) {}
+        dismissCutoutPath = cutout;
     }
 
     void install(ClassLoader loader, SignalHooks.Installer installer) throws ReflectiveOperationException {
         if (Build.VERSION.SDK_INT < 33) return;
+        ShadeMotionBudget.addSettledListener(this::refresh);
         mediaSwipeCorners.install(installer);
         String tile = "com.flyme.systemui.controlcenter.qs.UnifiedQSTileView";
         loader.loadClass(tile).getDeclaredMethod("getMDeleteBadge");
@@ -91,6 +109,7 @@ final class ColorOsMaterialHooks {
         View.class.getDeclaredMethod("invalidateOutline");
         installer.hook("android.view.View", "invalidateOutline", chain -> {
             Object result = chain.proceed();
+            if (hosts.isEmpty()) return result;
             View view = (View) chain.getThisObject();
             Host host = hosts.get(view);
             if (host != null && host.outline != null) {
@@ -105,8 +124,15 @@ final class ColorOsMaterialHooks {
             View view = (View) chain.getThisObject();
             settings.accept(view.getContext());
             if (!notificationEnabled.getAsBoolean()) {
-                Contour previous = notificationContours.get(view);
-                if (previous != null) previous.renderCache.clear();
+                if (!notificationContours.isEmpty()) {
+                    Contour previous = notificationContours.get(view);
+                    if (previous != null) previous.renderCache.clear();
+                }
+                return result;
+            }
+            ShadeMotionBudget.beginFrameIfNeeded();
+            if (ShadeMotionBudget.isAnimating() && !ShadeMotionBudget.hasBudget(ShadeMotionBudget.DECORATION_BUDGET_NANOS)) {
+                ShadeMotionBudget.markDeferred();
                 return result;
             }
             try {
@@ -122,9 +148,8 @@ final class ColorOsMaterialHooks {
                         canvas.clipRect(0, ((Number) field(view, "mClipTopAmount")).intValue(), view.getWidth(),
                                 height - ((Number) field(view, "mClipBottomAmount")).intValue());
                     }
-                    if ((Boolean) field(view, "mDrawDismissButtonCutout")) {
-                        canvas.clipPath((Path) view.getClass().getMethod("calculateDismissButtonCutoutPath", Rect.class)
-                                .invoke(view, bounds));
+                    if ((Boolean) field(view, "mDrawDismissButtonCutout") && dismissCutoutPath != null) {
+                        canvas.clipPath((Path) dismissCutoutPath.invoke(view, bounds));
                     }
                     Contour contour = notificationContours.get(view);
                     if (contour == null) {
@@ -168,7 +193,11 @@ final class ColorOsMaterialHooks {
                 Object result = chain.proceed(); track((View) chain.getThisObject()); return result;
             });
             installer.hook(name, "handleStateChanged", chain -> {
-                Object result = chain.proceed(); track((View) chain.getThisObject()); return result;
+                Object result = chain.proceed();
+                View view = (View) chain.getThisObject();
+                if (hosts.containsKey(view)) apply(view, false);
+                else track(view);
+                return result;
             }, state);
         }
         // Controllers supply the two card roots after XML inflation; initialize() binds the sliders later.
@@ -264,8 +293,8 @@ final class ColorOsMaterialHooks {
         style.update();
     }
 
-    private static boolean isMedia(View view) {
-        return view.getClass().getName().equals("com.flyme.systemui.media.controls.ui.view.MediaCarouseTransitionLayout");
+    private boolean isMedia(View view) {
+        return mediaClass.isInstance(view);
     }
     private void invalidateMediaWithin(View ancestor) {
         if (!notificationEnabled.getAsBoolean()) return;
@@ -290,23 +319,24 @@ final class ColorOsMaterialHooks {
             background.invalidate();
     }
 
-    private final class ButtonStyle implements View.OnAttachStateChangeListener, ViewTreeObserver.OnPreDrawListener {
+    private final class ButtonStyle implements View.OnAttachStateChangeListener, View.OnLayoutChangeListener {
         final WeakReference<ImageView> owner;
         Drawable original;
         NotificationButtonDrawable styled;
-        ViewTreeObserver observer;
         int previousOpacity = -1;
         boolean failed;
         ButtonStyle(ImageView view) { owner = new WeakReference<>(view); }
         public void onViewAttachedToWindow(View view) {
-            if(observer==view.getViewTreeObserver() && observer.isAlive())return;
-            observer = view.getViewTreeObserver(); observer.addOnPreDrawListener(this); update();
+            view.removeOnLayoutChangeListener(this);
+            view.addOnLayoutChangeListener(this);
+            update();
         }
         public void onViewDetachedFromWindow(View view) {
-            if (observer != null && observer.isAlive()) observer.removeOnPreDrawListener(this);
-            observer = null;
+            view.removeOnLayoutChangeListener(this);
         }
-        public boolean onPreDraw() { update(); return true; }
+        public void onLayoutChange(View v, int l, int t, int r, int b, int ol, int ot, int or, int ob) {
+            if (v.isShown()) update();
+        }
         void update() {
             ImageView view = owner.get(); if (view == null || failed) return;
             settings.accept(view.getContext());
@@ -324,10 +354,10 @@ final class ColorOsMaterialHooks {
                 }
                 boolean night = (view.getResources().getConfiguration().uiMode & android.content.res.Configuration.UI_MODE_NIGHT_MASK)
                         == android.content.res.Configuration.UI_MODE_NIGHT_YES;
-                int opacity = NotificationBackgroundOpacity.effective(notificationLightOpacity.getAsInt(), notificationDarkOpacity.getAsInt(), night);
-                if (opacity != previousOpacity) {
-                    styled.backgroundAlpha = Math.round(opacity * 255f / 100f);
-                    styled.invalidateSelf(); previousOpacity = opacity;
+                int value = NotificationBackgroundOpacity.effective(notificationLightOpacity.getAsInt(), notificationDarkOpacity.getAsInt(), night);
+                if (value != previousOpacity) {
+                    styled.backgroundColor = NotificationBackgroundOpacity.color(value, true);
+                    styled.invalidateSelf(); previousOpacity = value;
                 }
             } catch (Exception | LinkageError error) {
                 failed = true;
@@ -387,7 +417,7 @@ final class ColorOsMaterialHooks {
         final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG), cross = new Paint(Paint.ANTI_ALIAS_FLAG);
         final Contour contour;
         final int width, height;
-        int backgroundAlpha, alpha = 255;
+        int backgroundColor, alpha = 255;
         NotificationButtonDrawable(View view, Drawable original) throws Exception {
             int nativeSize = Math.round(48f * view.getResources().getDisplayMetrics().density);
             width = original != null && original.getIntrinsicWidth() > 0 ? original.getIntrinsicWidth() : nativeSize;
@@ -400,7 +430,7 @@ final class ColorOsMaterialHooks {
             int saved = canvas.save();
             int layer = alpha < 255 ? canvas.saveLayerAlpha(bounds.left,bounds.top,bounds.right,bounds.bottom,alpha) : -1;
             canvas.translate(bounds.left,bounds.top); canvas.scale(bounds.width()/48f,bounds.height()/48f);
-            fill.setColor(Color.argb(backgroundAlpha,255,255,255)); canvas.drawCircle(24f,24f,23f,fill);
+            fill.setColor(backgroundColor); canvas.drawCircle(24f,24f,23f,fill);
 
             int strokeSave = canvas.save();
             canvas.translate(1f,1f);
@@ -436,11 +466,15 @@ final class ColorOsMaterialHooks {
     private void track(View view) { track(view, 0); }
     private void track(View view, int networkRole) {
         settings.accept(view.getContext());
+        prewarmAssets(view.getContext());
         if (isMedia(view)) mediaViews.add(view);
-        if (corners != null && networkRole != 3 && !view.getClass().getName().endsWith(".MediaCarouseTransitionLayout")) corners.observe(view, networkRole);
+        if (corners != null && networkRole != 3 && !isMedia(view)) corners.observe(view, networkRole);
         if (!hosts.containsKey(view)) {
             hosts.put(view, new Host());
-            view.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> apply(v, false));
+            view.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
+                if (l == ol && t == ot && r == or && b == ob) return;
+                apply(v, false);
+            });
             view.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
                 public void onViewAttachedToWindow(View v) { apply(v); }
                 public void onViewDetachedFromWindow(View v) { remove(v); }
@@ -516,10 +550,38 @@ final class ColorOsMaterialHooks {
             log.accept("Cannot render ColorOS contour for " + view.getClass().getName(), error);
         }
     }
+    private void prewarmAssets(Context host) {
+        if (host == null || !(contourEnabled.getAsBoolean() || notificationEnabled.getAsBoolean())) return;
+        if (!assetsPrewarmed.compareAndSet(false, true)) return;
+        Context appContext = host.getApplicationContext();
+        Thread t = new Thread(() -> {
+            try {
+                Context ctx = assets;
+                if (ctx == null) {
+                    ctx = appContext.createPackageContext("dev.rikumi.flymemod", 0);
+                    assets = ctx;
+                }
+                for (String name : new String[]{"contour_round", "contour_native_path"}) {
+                    if (!sources.containsKey(name)) {
+                        try (java.io.InputStream input = ctx.getAssets().open("coloros_material/" + name + ".agsl")) {
+                            sources.put(name, new String(input.readAllBytes(), StandardCharsets.UTF_8));
+                        }
+                    }
+                }
+            } catch (Exception ignored) {}
+        }, "FlymeMod-contour-prewarm");
+        t.setDaemon(true);
+        t.start();
+    }
     private String source(View view, String name) throws Exception {
-        if (sources.containsKey(name)) return sources.get(name);
-        if (assets == null) assets = view.getContext().createPackageContext("dev.rikumi.flymemod", 0);
-        try (java.io.InputStream input = assets.getAssets().open("coloros_material/" + name + ".agsl")) {
+        String cached = sources.get(name);
+        if (cached != null) return cached;
+        Context ctx = assets;
+        if (ctx == null) {
+            ctx = view.getContext().createPackageContext("dev.rikumi.flymemod", 0);
+            assets = ctx;
+        }
+        try (java.io.InputStream input = ctx.getAssets().open("coloros_material/" + name + ".agsl")) {
             String value = new String(input.readAllBytes(), StandardCharsets.UTF_8); sources.put(name, value); return value;
         }
     }
@@ -546,9 +608,9 @@ final class ColorOsMaterialHooks {
                         key -> resources.getIdentifier(name, type, "com.android.systemui"));
     }
     private static boolean night(View view) { return (view.getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES; }
-    private static Drawable nativeFill(View view, Drawable fallback) {
+    private Drawable nativeFill(View view, Drawable fallback) {
 
-        if (view.getClass().getName().endsWith(".NotificationBackgroundView")) {
+        if (notificationBackgroundClass.isInstance(view)) {
             try { if (field(view, "mBackground") instanceof Drawable drawable) return drawable; }
             catch (ReflectiveOperationException ignored) { }
         }
@@ -577,11 +639,11 @@ final class ColorOsMaterialHooks {
             drawable.getOutline(outline);
             if (!outline.isEmpty()) return outline.getRadius();
         }
-        if (corners != null && corners.isEnabled() && !(hosts.containsKey(view) && hosts.get(view).networkRole == 3) && !view.getClass().getName().endsWith(".NotificationBackgroundView")
-                && !view.getClass().getName().endsWith(".MediaCarouseTransitionLayout"))
+        if (corners != null && corners.isEnabled() && !(host != null && host.networkRole == 3)
+                && !notificationBackgroundClass.isInstance(view) && !mediaClass.isInstance(view))
             return corners.radius(view, view.getWidth(), view.getHeight());
         // Both slider cards use the root's native outline rather than the progress Drawable's rectangle.
-        if (view.getClass().getName().equals("com.android.systemui.settings.brightness.BrightnessSliderView")) {
+        if (brightnessSliderClass.isInstance(view)) {
             int id = resourceId(view, "qs_corner_radius", "dimen");
             if (id != 0) return view.getResources().getDimension(id);
         }
@@ -599,14 +661,16 @@ final class ColorOsMaterialHooks {
     private final class Contour extends Drawable implements View.OnAttachStateChangeListener {
         final WeakReference<View> owner;
         final boolean circularButton;
-        final RuntimeShader round, notificationRound, nativeCurve;
+        final boolean isNotificationBg;
+        final boolean isBrightnessSlider;
+        RuntimeShader round, notificationRound, nativeCurve;
+        Bitmap reusableMaskBitmap;
+        Canvas reusableMaskCanvas;
         final Rect visibleBounds = new Rect(), canvasClip = new Rect(), outlineRect = new Rect();
         final NotificationCornerPath notificationShape = new NotificationCornerPath();
         final RectF mappedClip = new RectF();
         final Matrix toAncestor = new Matrix(), fromAncestor = new Matrix();
         final Outline ancestorOutline = new Outline();
-        final Method generatePath;
-        final Field outlinePath;
         final MediaContourGeometry mediaGeometry;
         ViewOutlineProvider maskProvider;
         int maskWidth, maskHeight;
@@ -632,23 +696,26 @@ final class ColorOsMaterialHooks {
         Contour(View view, boolean circularButton) throws Exception {
             owner = new WeakReference<>(view);
             this.circularButton = circularButton;
-            mediaGeometry = isMedia(view) ? new MediaContourGeometry(loader) : null;
-            round = new RuntimeShader(source(view, "contour_round"));
-            notificationRound = new RuntimeShader(source(view,"contour_round")
+            this.isNotificationBg = notificationBackgroundClass.isInstance(view);
+            this.isBrightnessSlider = brightnessSliderClass.isInstance(view);
+            mediaGeometry = mediaClass.isInstance(view) ? new MediaContourGeometry(loader) : null;
+            if (isNotificationBg) view.addOnAttachStateChangeListener(this);
+        }
+        private RuntimeShader roundShader(View view) throws Exception {
+            if (round == null) round = new RuntimeShader(source(view, "contour_round"));
+            return round;
+        }
+        private RuntimeShader notificationRoundShader(View view) throws Exception {
+            if (notificationRound == null) notificationRound = new RuntimeShader(source(view,"contour_round")
                     .replace("uniform float2 u_size;", "uniform float4 u_notificationCorners; uniform float2 u_size;")
                     .replace("float corner = min(inputParams.corner, min(halfSize.x, halfSize.y));",
                             "float corner = min(pos.x < 0.0 ? (pos.y < 0.0 ? u_notificationCorners.x : u_notificationCorners.w)"
                             + " : (pos.y < 0.0 ? u_notificationCorners.y : u_notificationCorners.z), min(halfSize.x, halfSize.y));"));
-            {
-                nativeCurve = new RuntimeShader(source(view, "contour_native_path"));
-                Class<?> generator = loader.loadClass("com.meizu.common.util.SmoothCornerPathGenerator");
-                generatePath = generator.getMethod("genSmoothCornerPath", float.class, float.class,
-                        float.class, float.class, float.class, float.class, boolean.class);
-
-                outlinePath = Outline.class.getField("mPath");
-            }
-            if (view.getClass().getName().endsWith(".NotificationBackgroundView"))
-                view.addOnAttachStateChangeListener(this);
+            return notificationRound;
+        }
+        private RuntimeShader nativeCurveShader(View view) throws Exception {
+            if (nativeCurve == null) nativeCurve = new RuntimeShader(source(view, "contour_native_path"));
+            return nativeCurve;
         }
         @Override public void onViewAttachedToWindow(View view) { }
         @Override public void onViewDetachedFromWindow(View view) { renderCache.clear(); }
@@ -658,8 +725,13 @@ final class ColorOsMaterialHooks {
             Host host=hosts.get(view);
             if(!circularButton&&host!=null&&!networkContourVisible(view,host))return;
 
-            if (!circularButton && !view.getClass().getName().endsWith(".NotificationBackgroundView")
-                    && view.getTag(TILE_CONTOUR_TAG) != this) return;
+            if (!circularButton && !isNotificationBg && view.getTag(TILE_CONTOUR_TAG) != this) return;
+            ShadeMotionBudget.beginFrameIfNeeded();
+            boolean animating = ShadeMotionBudget.isAnimating();
+            if (animating && !ShadeMotionBudget.hasBudget(ShadeMotionBudget.DECORATION_BUDGET_NANOS)) {
+                ShadeMotionBudget.markDeferred();
+                return;
+            }
             int mediaSave = mediaGeometry == null ? -1 : canvas.save();
             try {
                 if (mediaGeometry != null) {
@@ -672,10 +744,9 @@ final class ColorOsMaterialHooks {
                 float radius = circularButton ? Math.min(bounds.width(),bounds.height()) / 2f
                         : Math.min(radius(view, surface), Math.min(bounds.width(), bounds.height()) / 2f);
                 RuntimeShader shader;
-                boolean slider = view.getClass().getName().equals("com.android.systemui.settings.brightness.BrightnessSliderView");
-                boolean naturalCard = surface != null && surface.getClass().getName()
-                        .equals("com.android.systemui.qs.CustomSmoothCornerDrawable");
-                boolean notification = view.getClass().getName().endsWith(".NotificationBackgroundView");
+                boolean slider = isBrightnessSlider;
+                boolean naturalCard = surface != null && smoothDrawableClass.isInstance(surface);
+                boolean notification = isNotificationBg;
                 if (notification) {
                     Drawable notificationBackground = (Drawable) field(view, "mBackground");
                     float[] radii = (float[]) field(view, "mCornerRadii");
@@ -689,13 +760,19 @@ final class ColorOsMaterialHooks {
                     }
                     if (Double.isFinite(notificationRadius.applyAsDouble(view))) {
                         float rt=uniform?radius:radii[0], rb=uniform?radius:radii[4];
-                        setNativeMask(notificationShape.update(0,0,bounds.width(),bounds.height(),rt,rb),
-                                bounds,2f*view.getResources().getDisplayMetrics().density);
-                        shader=nativeCurve;
-                    } else if (uniform) shader = round;
+                        float strokeW = 2f*view.getResources().getDisplayMetrics().density;
+                        Path notifPath = notificationShape.update(0,0,bounds.width(),bounds.height(),rt,rb);
+                        if (animating && !renderedMask.matches(notifPath, bounds.width(), bounds.height(), strokeW)) {
+                            // Avoid per-frame CPU path rasterization + 1MB bitmap upload while dragging/expanding.
+                            ShadeMotionBudget.markDeferred();
+                            shader = roundShader(view);
+                        } else {
+                            shader = nativeCurveShader(view);
+                            setNativeMask(shader, notifPath, bounds, strokeW);
+                        }
+                    } else if (uniform) shader = roundShader(view);
                     else {
-
-                        shader = notificationRound;
+                        shader = notificationRoundShader(view);
                         if (configuredCorners[0] != radii[0] || configuredCorners[1] != radii[2]
                                 || configuredCorners[2] != radii[4] || configuredCorners[3] != radii[6]) {
                             shader.setFloatUniform("u_notificationCorners",radii[0],radii[2],radii[4],radii[6]);
@@ -704,12 +781,17 @@ final class ColorOsMaterialHooks {
                         }
                     }
                 } else if (mediaGeometry != null) {
-
-                    setNativeMask(mediaGeometry.path, bounds, 2f * view.getResources().getDisplayMetrics().density);
-                    shader = nativeCurve;
+                    float strokeW = 2f * view.getResources().getDisplayMetrics().density;
+                    if (animating && !renderedMask.matches(mediaGeometry.path, bounds.width(), bounds.height(), strokeW)) {
+                        ShadeMotionBudget.markDeferred();
+                        shader = roundShader(view);
+                    } else {
+                        shader = nativeCurveShader(view);
+                        setNativeMask(shader, mediaGeometry.path, bounds, strokeW);
+                    }
                 } else if (slider || naturalCard) {
-                    shader = updateNativeMask(view, bounds, radius, surface, slider) ? nativeCurve : round;
-                } else shader = round;
+                    shader = updateNativeMask(view, bounds, radius, surface, slider, animating) ? nativeCurveShader(view) : roundShader(view);
+                } else shader = roundShader(view);
 
                 float width = 2f * view.getResources().getDisplayMetrics().density;
                 boolean dark = night(view);
@@ -740,7 +822,7 @@ final class ColorOsMaterialHooks {
                     paint.setAlpha(alpha); canvas.drawRect(bounds, paint);
                 }
             } catch (Exception | LinkageError error) {
-                if (view.getClass().getName().endsWith(".NotificationBackgroundView")) {
+                if (isNotificationBg) {
                     if (notificationErrors.add(view)) log.accept("Cannot render ColorOS notification contour", error);
                 } else fail(view, error);
             } finally {
@@ -752,11 +834,24 @@ final class ColorOsMaterialHooks {
             if (!canvas.getClipBounds(canvasClip)) { visibleBounds.setEmpty(); return visibleBounds; }
             visibleBounds.left=Math.max(visibleBounds.left,canvasClip.left);
             visibleBounds.right=Math.min(visibleBounds.right,canvasClip.right);
-            toAncestor.reset();
+            boolean hasTransform = false;
+            float offsetX = 0f, offsetY = 0f;
             for (View child=view; child.getParent() instanceof View ancestor; child=ancestor) {
-                toAncestor.postConcat(child.getMatrix());
-                toAncestor.postTranslate(child.getLeft()-ancestor.getScrollX(),child.getTop()-ancestor.getScrollY());
-                if (!toAncestor.invert(fromAncestor)) { visibleBounds.setEmpty(); break; }
+                Matrix childMatrix = child.getMatrix();
+                int dx = child.getLeft() - ancestor.getScrollX();
+                int dy = child.getTop() - ancestor.getScrollY();
+                if (!hasTransform && childMatrix.isIdentity()) {
+                    offsetX += dx;
+                    offsetY += dy;
+                } else {
+                    if (!hasTransform) {
+                        toAncestor.setTranslate(offsetX, offsetY);
+                        hasTransform = true;
+                    }
+                    toAncestor.postConcat(childMatrix);
+                    toAncestor.postTranslate(dx, dy);
+                    if (!toAncestor.invert(fromAncestor)) { visibleBounds.setEmpty(); break; }
+                }
 
                 if (notificationOutline.isInstance(ancestor)
                         && Boolean.TRUE.equals(childNeedsClipping.invoke(ancestor,child))) {
@@ -765,41 +860,45 @@ final class ColorOsMaterialHooks {
                     if (childPath != null) {
                         if (childPath.isEmpty()) { visibleBounds.setEmpty(); break; }
                         childPath.computeBounds(mappedClip,true);
-                        intersectHorizontal(mappedClip.left,mappedClip.right,ancestor.getHeight());
+                        intersectHorizontal(mappedClip.left,mappedClip.right,ancestor.getHeight(),hasTransform,offsetX);
                     }
                 }
-                Rect clip=ancestor.getClipBounds();
-                if (clip!=null) intersectHorizontal(clip.left,clip.right,ancestor.getHeight());
+                if (ancestor.getClipBounds(outlineRect)) intersectHorizontal(outlineRect.left,outlineRect.right,ancestor.getHeight(),hasTransform,offsetX);
                 if (ancestor instanceof android.view.ViewGroup group) {
-                    if (group.getClipChildren()) intersectHorizontal(0,ancestor.getWidth(),ancestor.getHeight());
+                    if (group.getClipChildren()) intersectHorizontal(0,ancestor.getWidth(),ancestor.getHeight(),hasTransform,offsetX);
                     if (group.getClipToPadding()) intersectHorizontal(ancestor.getPaddingLeft(),
-                            ancestor.getWidth()-ancestor.getPaddingRight(),ancestor.getHeight());
+                            ancestor.getWidth()-ancestor.getPaddingRight(),ancestor.getHeight(),hasTransform,offsetX);
                 }
                 if (ancestor.getClipToOutline() && ancestor.getOutlineProvider()!=null) {
                     ancestorOutline.setEmpty();
                     ancestor.getOutlineProvider().getOutline(ancestor,ancestorOutline);
                     if (ancestorOutline.getRect(outlineRect))
-                        intersectHorizontal(outlineRect.left,outlineRect.right,ancestor.getHeight());
+                        intersectHorizontal(outlineRect.left,outlineRect.right,ancestor.getHeight(),hasTransform,offsetX);
                     else if (outlinePath.get(ancestorOutline) instanceof Path path && !path.isEmpty()) {
                         path.computeBounds(mappedClip,true);
-                        intersectHorizontal(mappedClip.left,mappedClip.right,ancestor.getHeight());
+                        intersectHorizontal(mappedClip.left,mappedClip.right,ancestor.getHeight(),hasTransform,offsetX);
                     }
                 }
-                if (ancestor.getClass().getName().equals("com.android.systemui.statusbar.notification.stack.NotificationStackScrollLayout")
+                if (notificationStackClass.isInstance(ancestor)
                         && (Boolean)field(ancestor,"mShouldUseRoundedRectClipping"))
                     intersectHorizontal(((Number)field(ancestor,"mRoundedRectClippingLeft")).floatValue(),
-                            ((Number)field(ancestor,"mRoundedRectClippingRight")).floatValue(),ancestor.getHeight());
+                            ((Number)field(ancestor,"mRoundedRectClippingRight")).floatValue(),ancestor.getHeight(),hasTransform,offsetX);
             }
             if (visibleBounds.left>=visibleBounds.right) visibleBounds.setEmpty();
             return visibleBounds;
         }
-        private void intersectHorizontal(float left,float right,int height) {
-            mappedClip.set(left,0,right,height);
-            fromAncestor.mapRect(mappedClip);
-            visibleBounds.left=Math.max(visibleBounds.left,(int)Math.ceil(mappedClip.left));
-            visibleBounds.right=Math.min(visibleBounds.right,(int)Math.floor(mappedClip.right));
+        private void intersectHorizontal(float left,float right,int height,boolean hasTransform,float offsetX) {
+            if (hasTransform) {
+                mappedClip.set(left,0,right,height);
+                fromAncestor.mapRect(mappedClip);
+                visibleBounds.left=Math.max(visibleBounds.left,(int)Math.ceil(mappedClip.left));
+                visibleBounds.right=Math.min(visibleBounds.right,(int)Math.floor(mappedClip.right));
+            } else {
+                visibleBounds.left=Math.max(visibleBounds.left,(int)Math.ceil(left - offsetX));
+                visibleBounds.right=Math.min(visibleBounds.right,(int)Math.floor(right - offsetX));
+            }
         }
-        private boolean updateNativeMask(View view, Rect bounds, float radius, Drawable surface, boolean slider)
+        private boolean updateNativeMask(View view, Rect bounds, float radius, Drawable surface, boolean slider, boolean animating)
                 throws ReflectiveOperationException {
             float stroke = 2f * view.getResources().getDisplayMetrics().density;
             boolean natural = true;
@@ -814,6 +913,39 @@ final class ColorOsMaterialHooks {
                     && maskStroke == stroke && maskSmooth == natural && maskSource == nativePath
                     && maskGeneration == (nativePath == null ? 0 : nativePath.getGenerationId())
                     && maskSmoothness == smoothness && maskProvider == provider) return true;
+            // Share immutable rasterized masks across identical standard tiles to avoid 20x CPU rasterization on first shade open.
+            if (!slider && !isNotificationBg && mediaGeometry == null) {
+                String maskKey = bounds.width() + "x" + bounds.height() + ":" + Float.floatToIntBits(radius)
+                        + ":" + Float.floatToIntBits(smoothness) + ":" + Float.floatToIntBits(stroke);
+                BitmapShader shared;
+                synchronized (sharedTileMasks) { shared = sharedTileMasks.get(maskKey); }
+                if (shared == null) {
+                    if (animating) {
+                        ShadeMotionBudget.markDeferred();
+                        return false;
+                    }
+                    Path path = nativePath != null && !nativePath.isEmpty() ? new Path(nativePath)
+                            : (Path) generatePath.invoke(null, 0f, 0f, (float) bounds.width(),
+                            (float) bounds.height(), smoothness, radius, false);
+                    Bitmap bitmap = Bitmap.createBitmap(bounds.width(), bounds.height(), Bitmap.Config.ARGB_8888);
+                    rasterizeMask(bitmap, new Canvas(bitmap), path, stroke);
+                    shared = new BitmapShader(bitmap, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP);
+                    synchronized (sharedTileMasks) { sharedTileMasks.put(maskKey, shared); }
+                }
+                try {
+                    nativeCurveShader(view).setInputBuffer("uMask", shared);
+                    shaderGeneration++;
+                } catch (Exception e) { throw new RuntimeException(e); }
+                maskWidth = bounds.width(); maskHeight = bounds.height(); maskRadius = radius;
+                maskStroke = stroke; maskSmooth = natural;
+                maskSource = nativePath; maskSmoothness = smoothness; maskProvider = provider;
+                maskGeneration = nativePath == null ? 0 : nativePath.getGenerationId();
+                return true;
+            }
+            if (animating) {
+                ShadeMotionBudget.markDeferred();
+                return false;
+            }
             Path path;
             if (slider) {
 
@@ -833,33 +965,51 @@ final class ColorOsMaterialHooks {
             else path = (Path) generatePath.invoke(null, 0f, 0f, (float) bounds.width(),
                     (float) bounds.height(), smoothness, radius, false);
             // Copy the native outline into a local mask; no compositor or background rendering is changed.
-            setNativeMask(path, bounds, stroke);
+            try { setNativeMask(nativeCurveShader(view), path, bounds, stroke); }
+            catch (Exception e) { throw new RuntimeException(e); }
             maskWidth = bounds.width(); maskHeight = bounds.height(); maskRadius = radius;
             maskStroke = stroke; maskSmooth = natural;
             maskSource = nativePath; maskSmoothness = smoothness; maskProvider = provider;
             maskGeneration = nativePath == null ? 0 : nativePath.getGenerationId();
             return true;
         }
-        private void setNativeMask(Path path, Rect bounds, float stroke) {
+        private void rasterizeMask(Bitmap bitmap, Canvas mask, Path path, float stroke) {
+            int saved = mask.save();
+            try {
+                mask.clipPath(path);
+                maskPaint.setStyle(Paint.Style.FILL);
+                maskPaint.setColor(Color.RED);
+                mask.drawPath(path, maskPaint);
+                maskPaint.setStyle(Paint.Style.STROKE);
+                float step = Math.max(1f, stroke / 6f);
+                for (float distance = stroke; distance > 0f; distance -= step) {
+                    int red = Math.round(255f * Math.min(1f, distance / stroke));
+                    maskPaint.setColor(Color.argb(255, red, 0, 0));
+                    maskPaint.setStrokeWidth(distance * 2f);
+                    mask.drawPath(path, maskPaint);
+                }
+            } finally {
+                mask.restoreToCount(saved);
+            }
+        }
+        private void setNativeMask(RuntimeShader targetShader, Path path, Rect bounds, float stroke) {
 
             if (renderedMask.matches(path, bounds.width(), bounds.height(), stroke)) return;
             shaderGeneration++;
-            Bitmap bitmap = Bitmap.createBitmap(bounds.width(), bounds.height(), Bitmap.Config.ARGB_8888);
-            Canvas mask = new Canvas(bitmap);
-            mask.clipPath(path);
-            maskPaint.setStyle(Paint.Style.FILL);
-            maskPaint.setColor(Color.RED);
-            mask.drawPath(path, maskPaint);
-            maskPaint.setStyle(Paint.Style.STROKE);
-
-            for (float distance = stroke; distance > 0f; distance -= .5f) {
-                int red = Math.round(255f * Math.min(1f, distance / stroke));
-                maskPaint.setColor(Color.argb(255, red, 0, 0));
-                maskPaint.setStrokeWidth(distance * 2f);
-                mask.drawPath(path, maskPaint);
+            int bw = bounds.width(), bh = bounds.height();
+            Bitmap bitmap = reusableMaskBitmap;
+            Canvas mask = reusableMaskCanvas;
+            if (bitmap == null || bitmap.getWidth() != bw || bitmap.getHeight() != bh) {
+                bitmap = Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888);
+                mask = new Canvas(bitmap);
+                reusableMaskBitmap = bitmap;
+                reusableMaskCanvas = mask;
+            } else {
+                bitmap.eraseColor(0);
             }
-            nativeCurve.setInputBuffer("uMask", new BitmapShader(bitmap, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP));
-            renderedMask.remember(path, bounds.width(), bounds.height(), stroke);
+            rasterizeMask(bitmap, mask, path, stroke);
+            targetShader.setInputBuffer("uMask", new BitmapShader(bitmap, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP));
+            renderedMask.remember(path, bw, bh, stroke);
         }
         public void setAlpha(int value) { if (alpha != value) { alpha = value; invalidateSelf(); } }
         public void setColorFilter(ColorFilter filter) { paint.setColorFilter(filter); invalidateSelf(); }

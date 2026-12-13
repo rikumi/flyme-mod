@@ -22,6 +22,9 @@ final class NetworkIconOrderHooks {
     private final IntSupplier mode, style;
     private final Map<View, Integer> reservedWidths = new WeakHashMap<>();
     private final Set<ViewGroup> containers = Collections.newSetFromMap(new WeakHashMap<>());
+    private final Map<Class<?>, Method[]> iconMethods = new java.util.HashMap<>();
+    private Class<?> wifiClass, mobileClass;
+    private int mobileGroupId = Integer.MIN_VALUE;
 
     NetworkIconOrderHooks(Consumer<Context> settings, IntSupplier mode, IntSupplier style) {
         this.settings = settings; this.mode = mode; this.style = style;
@@ -29,6 +32,8 @@ final class NetworkIconOrderHooks {
 
     void install(ClassLoader loader, SignalHooks.Installer installer, Consumer<Method> deoptimize) throws ReflectiveOperationException {
         Class<?> type = loader.loadClass(CONTAINER);
+        try { wifiClass = loader.loadClass(WIFI); } catch (ClassNotFoundException ignored) {}
+        try { mobileClass = loader.loadClass(MOBILE); } catch (ClassNotFoundException ignored) {}
         Method stateFor = type.getDeclaredMethod("getViewStateFromChild", View.class);
         stateFor.setAccessible(true);
         Class<?> stateType = stateFor.getReturnType();
@@ -43,10 +48,8 @@ final class NetworkIconOrderHooks {
             boolean rtl = root.getLayoutDirection() == View.LAYOUT_DIRECTION_RTL;
             for (int i = 0; i < root.getChildCount(); i++) {
                 View view = root.getChildAt(rtl ? root.getChildCount() - 1 - i : i);
-                if (view.getClass().getName().equals(WIFI)) reservedWidths.remove(view);
-                if (view.getVisibility() != View.VISIBLE
-                        || !(Boolean) view.getClass().getMethod("isIconVisible").invoke(view)
-                        || (Boolean) view.getClass().getMethod("isIconBlocked").invoke(view)) continue;
+                if (isWifi(view)) reservedWidths.remove(view);
+                if (view.getVisibility() != View.VISIBLE || !isIconVisibleAndUnblocked(view)) continue;
                 int kind = kind(root, view);
                 if (kind < 0) continue;
                 kinds.add(kind);
@@ -110,11 +113,32 @@ final class NetworkIconOrderHooks {
         deoptimize.accept(type.getDeclaredMethod("onMeasure", int.class, int.class));
     }
 
-    private static int kind(ViewGroup root, View view) {
-        String name = view.getClass().getName();
-        if (name.equals(WIFI)) return NetworkIconOrder.WIFI;
-        if (!name.equals(MOBILE)) return NetworkIconOrder.OTHER;
-        int id = root.getResources().getIdentifier("mobile_group", "id", "com.android.systemui");
+    private boolean isWifi(View view) {
+        return wifiClass != null ? wifiClass.isInstance(view) : view.getClass().getName().equals(WIFI);
+    }
+
+    private boolean isMobile(View view) {
+        return mobileClass != null ? mobileClass.isInstance(view) : view.getClass().getName().equals(MOBILE);
+    }
+
+    private boolean isIconVisibleAndUnblocked(View view) throws ReflectiveOperationException {
+        Class<?> cls = view.getClass();
+        Method[] pair = iconMethods.get(cls);
+        if (pair == null) {
+            pair = new Method[]{cls.getMethod("isIconVisible"), cls.getMethod("isIconBlocked")};
+            iconMethods.put(cls, pair);
+        }
+        return (Boolean) pair[0].invoke(view) && !(Boolean) pair[1].invoke(view);
+    }
+
+    private int kind(ViewGroup root, View view) {
+        if (isWifi(view)) return NetworkIconOrder.WIFI;
+        if (!isMobile(view)) return NetworkIconOrder.OTHER;
+        int id = mobileGroupId;
+        if (id == Integer.MIN_VALUE) {
+            id = root.getResources().getIdentifier("mobile_group", "id", "com.android.systemui");
+            mobileGroupId = id;
+        }
         View group = id == 0 ? null : view.findViewById(id);
         // The merged second SIM has no slot even though its native state is visible.
         return group != null && group.getAlpha() == 0f ? -1 : NetworkIconOrder.MOBILE;

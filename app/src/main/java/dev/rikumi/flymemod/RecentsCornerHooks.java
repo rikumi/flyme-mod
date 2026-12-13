@@ -61,15 +61,18 @@ final class RecentsCornerHooks {
             return result;
         },Context.class);
         installer.hook(PARAMS,"setProgress",chain -> {
-            Object params=chain.getThisObject(); State state;
+            Object params=chain.getThisObject();
+            if(params.getClass()!=paramsClass) return chain.proceed();
+            State state;
             synchronized(states) { state=states.get(params); }
-            if(state==null || params.getClass()!=paramsClass) return chain.proceed();
+            if(state==null) return chain.proceed();
             state.progress=(Float)chain.getArg(0); state.parentScale=(Float)chain.getArg(1);
             state.taskScale=(Float)chain.getArg(2); state.hasProgress=true;
+            if(!enabled.getAsBoolean() || state.parentScale<=0 || state.taskScale<=0)
+                return chain.proceed();
             float nativeTask=taskRadius.getFloat(params);
             // The standalone legacy thumbnail starts with zero providers until a real TaskView assigns its params.
-            if(!enabled.getAsBoolean() || nativeTask<=0 || state.parentScale<=0 || state.taskScale<=0)
-                return chain.proceed();
+            if(nativeTask<=0) return chain.proceed();
             float task=cardPixels(state);
             if(!Float.isFinite(task) || task<=0) return chain.proceed();
             taskRadius.setFloat(params,task);
@@ -95,6 +98,7 @@ final class RecentsCornerHooks {
             return chain.proceed();
         },paramsClass);
         installer.hook("com.android.quickstep.util.TaskViewSimulator","apply",chain -> {
+            if(!enabled.getAsBoolean()) return chain.proceed();
             Object simulator=chain.getThisObject();
             trackOwner(simulatorParams.get(simulator),(Context)simulatorContext.get(simulator),simulator,true);
             return chain.proceed();
@@ -121,31 +125,45 @@ final class RecentsCornerHooks {
         }
     }
     private void trackOwner(Object params,Context context,Object owner,boolean simulator) {
-        track(params,context);
+        if(params==null || params.getClass()!=paramsClass) return;
+        float density=context.getResources().getDisplayMetrics().density;
         synchronized(states) {
             State state=states.get(params);
-            if(state!=null) {
-                if(state.owner==null || state.owner.get()!=owner)state.owner=new WeakReference<>(owner);
-                state.simulator=simulator;
+            if(state==null) {
+                state=new State(density);
+                states.put(params,state);
+            } else {
+                state.density=density;
             }
+            if(state.owner==null || state.owner.get()!=owner) {
+                state.owner=new WeakReference<>(owner);
+                state.cachedProfileWidth=0;
+            }
+            state.simulator=simulator;
         }
     }
     private float cardPixels(State state) throws ReflectiveOperationException {
         Object owner=state.owner==null?null:state.owner.get();
         if(owner==null) return Float.NaN;
         float width;
-        Object profile;
+        int dpWidth;
         if(state.simulator) {
-
             width=((Rect)simulatorTaskBounds.get(owner)).width();
-            profile=simulatorProfile.get(owner);
+            Object profile=simulatorProfile.get(owner);
+            if(profile==null) return Float.NaN;
+            dpWidth=profileWidth.getInt(profile);
         } else {
             View card=(View)owner;
             width=card.getMeasuredWidth();
-            profile=deviceProfile.invoke(container.invoke(card));
+            dpWidth=state.cachedProfileWidth;
+            if(dpWidth<=0) {
+                Object profile=deviceProfile.invoke(container.invoke(card));
+                if(profile==null) return Float.NaN;
+                dpWidth=profileWidth.getInt(profile);
+                state.cachedProfileWidth=dpWidth;
+            }
         }
-        return profile==null?Float.NaN:RecentsCornerGeometry.cardPixels(radiusDp.getAsInt(),state.density,
-                width,profileWidth.getInt(profile));
+        return RecentsCornerGeometry.cardPixels(radiusDp.getAsInt(),state.density,width,dpWidth);
     }
     void refresh() {
         ArrayList<Map.Entry<Object,State>> current;
@@ -169,6 +187,7 @@ final class RecentsCornerHooks {
         boolean simulator;
         float progress, parentScale=1, taskScale=1;
         boolean hasProgress;
+        int cachedProfileWidth;
         State(float density) { this.density=density; }
     }
 }

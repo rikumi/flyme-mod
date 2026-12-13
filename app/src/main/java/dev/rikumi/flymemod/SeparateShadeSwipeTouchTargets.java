@@ -11,8 +11,12 @@ final class SeparateShadeSwipeTouchTargets {
 
     static boolean reserved(View view, float x, float y, View tilePager) {
         if (view == null || view.getVisibility() != View.VISIBLE) return false;
-        Rect bounds = new Rect();
-        if (!view.getGlobalVisibleRect(bounds) || !bounds.contains((int) x, (int) y)) return false;
+        return reserved(view, (int) x, (int) y, tilePager, new Rect());
+    }
+
+    private static boolean reserved(View view, int x, int y, View tilePager, Rect bounds) {
+        if (view == null || view.getVisibility() != View.VISIBLE) return false;
+        if (!view.getGlobalVisibleRect(bounds) || !bounds.contains(x, y)) return false;
         String name = view.getClass().getName();
 
         boolean tilePagerMember = belongsTo(view, tilePager);
@@ -21,7 +25,7 @@ final class SeparateShadeSwipeTouchTargets {
                 || (name.contains("ViewPager") && view != tilePager && !pagerInternal) || name.contains("HorizontalScrollView")
                 || name.endsWith("ExpandableNotificationRow")) return true;
         if (view instanceof ViewGroup group) {
-            for (int i = group.getChildCount() - 1; i >= 0; i--) if (reserved(group.getChildAt(i), x, y, tilePager)) return true;
+            for (int i = group.getChildCount() - 1; i >= 0; i--) if (reserved(group.getChildAt(i), x, y, tilePager, bounds)) return true;
         }
         return false;
     }

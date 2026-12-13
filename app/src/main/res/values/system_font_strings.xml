@@ -21,6 +21,8 @@
     <string name="ui_system_font_mount_enabled">为 WebView 应用挂载字体配置</string>
     <string name="ui_font_emoji_downloading">正在下载 Emoji 字体…</string>
     <string name="ui_font_emoji_ready">字体已就绪，可重启 Zygote 应用</string>
+    <string name="ui_font_mounting">正在挂载字体…</string>
+    <string name="ui_font_mounted">字体挂载完成，可重启 Zygote 应用</string>
     <string name="ui_font_importing">正在导入自定义字体…</string>
     <string name="ui_font_restart_preparing">正在等待字体保存和挂载完成…</string>
     <string name="ui_font_restart_failed">字体尚未就绪，已取消重启。请重新应用字体设置并查看模块日志</string>

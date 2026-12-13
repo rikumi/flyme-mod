@@ -44,6 +44,11 @@ final class LauncherContourHooks {
     private final Map<View, ClearButtonStyle> clearButtons = new WeakHashMap<>();
     private final Set<View> hosts = Collections.newSetFromMap(new WeakHashMap<>());
     private final Set<View> errors = Collections.newSetFromMap(new WeakHashMap<>());
+    private final Paint iconShadowPaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
+    private final Rect scratchRect = new Rect();
+    private final RectF scratchRectF = new RectF();
+    private final Matrix scratchTransform = new Matrix();
+    private final Matrix scratchInverse = new Matrix();
     private ContentObserver observer;
 
     LauncherContourHooks(ClassLoader loader, Consumer<Context> settings, BooleanSupplier folder,
@@ -109,7 +114,8 @@ final class LauncherContourHooks {
                 float radius = customRadius.getAsBoolean() ? FolderAppearanceHooks.boundedRadius(
                         radiusDp.getAsInt(), density(host), r.width(), r.height()) : folderRadius.getFloat(preview);
                 Object blur = folderBlur.get(preview);
-                drawSurface(host, (Canvas) chain.getArg(0), new RectF(r), radius, alpha(blur), blur);
+                scratchRectF.set(r);
+                drawSurface(host, (Canvas) chain.getArg(0), scratchRectF, radius, alpha(blur), blur);
             } catch (Exception | LinkageError e) { report(host, e); }
             return result;
         }, Canvas.class);
@@ -122,19 +128,24 @@ final class LauncherContourHooks {
                 Object blur = widgetBlur.get(host);
                 if (blur != null) {
                     if (!hideBlur.getBoolean(host)) {
-                        Rect r = new Rect(); widgetDragBounds.invoke(host, r);
+                        widgetDragBounds.invoke(host, scratchRect);
                         float scale = ((Number) widgetScale.invoke(host)).floatValue();
-                        int x = (int)(r.width()*(1f-scale)/2f), y = (int)(r.height()*(1f-scale)/2f);
-                        r.inset(x+(int)(host.getPaddingLeft()*scale), y+(int)(host.getPaddingTop()*scale),
+                        int x = (int)(scratchRect.width()*(1f-scale)/2f), y = (int)(scratchRect.height()*(1f-scale)/2f);
+                        scratchRect.inset(x+(int)(host.getPaddingLeft()*scale), y+(int)(host.getPaddingTop()*scale),
                                 x+(int)(host.getPaddingRight()*scale), y+(int)(host.getPaddingBottom()*scale));
-                        drawSurface(host, canvas, new RectF(r), widgetRadius.getFloat(host), alpha(blur), blur);
+                        scratchRectF.set(scratchRect);
+                        drawSurface(host, canvas, scratchRectF, widgetRadius.getFloat(host), alpha(blur), blur);
                     }
                 } else drawWidgetMask(host, canvas);
             } catch (Exception | LinkageError e) { report(host, e); }
             return result;
         }, Canvas.class);
         installer.hook(WIDGET, "onLayout", chain -> {
-            Object result = chain.proceed(); masks.remove((View) chain.getThisObject()); return result;
+            View host = (View) chain.getThisObject();
+            int prevW = host.getWidth(), prevH = host.getHeight();
+            Object result = chain.proceed();
+            if (host.getWidth() != prevW || host.getHeight() != prevH) masks.remove(host);
+            return result;
         }, boolean.class, int.class, int.class, int.class, int.class);
         installer.hook(WIDGET, "updateAppWidget", chain -> {
             masks.remove((View) chain.getThisObject()); return chain.proceed();
@@ -176,6 +187,15 @@ final class LauncherContourHooks {
         }, boolean.class, boolean.class);
         installer.hook("com.android.launcher3.icons.FastBitmapDrawable", "draw", chain -> {
             Object result = chain.proceed();
+            if (!icon.getAsBoolean() && observer != null) {
+                Drawable drawable = (Drawable) chain.getThisObject();
+                if (drawable.getCallback() instanceof View host && !hosts.contains(host)
+                        && (bubbleTextView.isInstance(host)
+                        || host instanceof ImageView && floatingIconView.isInstance(host.getParent()))) {
+                    hosts.add(host);
+                }
+                return result;
+            }
             Drawable drawable = (Drawable) chain.getThisObject();
             if(IconContourDrawScope.isRaw() || LauncherPreviewContourHooks.drawsTransitionIcon())return result;
             if (!(drawable.getCallback() instanceof View host) || !(bubbleTextView.isInstance(host)
@@ -219,25 +239,34 @@ final class LauncherContourHooks {
                 return result;
             }, method.equals("setAlpha") ? float.class : boolean.class);
         }
-        // Avoid compiled callers bypassing the small draw/layout/visibility methods.
-        for (String name : new String[]{PREVIEW, WIDGET, POPUP,
-                "com.android.launcher3.popup.PopupContainerWithArrow", SPRING,
-                "com.meizu.flyme.launcher.popup.PopupContainerSpringAnimationSet$$ExternalSyntheticLambda0",
-                "com.android.launcher3.folder.FolderIcon",
-                "com.android.launcher3.widget.LauncherAppWidgetHostView",
-                "com.meizu.flyme.launcher.widget.FlymeLauncherAppWidgetHostView",
-                "com.android.launcher3.icons.FastBitmapDrawable", "com.android.launcher3.BubbleTextView",
-                "com.meizu.flyme.launcher.utils.BackgroundBlurUtils"}) {
-            for (Method method : loader.loadClass(name).getDeclaredMethods()) deoptimize.accept(method);
-        }
-        for (Method method : View.class.getDeclaredMethods()) {
-            if (method.getName().equals("draw") || method.getName().equals("updateDisplayListIfDirty")) deoptimize.accept(method);
-        }
-        for (Method method : android.widget.TextView.class.getDeclaredMethods()) {
-            if (method.getName().equals("onDraw")) deoptimize.accept(method);
-        }
+        // Avoid compiled callers bypassing the small draw/layout/visibility methods without deoptimizing unrelated methods.
+        deoptimizeByName(loader, deoptimize, PREVIEW, "drawBackground", "draw");
+        deoptimizeByName(loader, deoptimize, "com.android.launcher3.folder.FolderIcon", "dispatchDraw", "onDraw", "draw");
+        deoptimizeByName(loader, deoptimize, WIDGET, "dispatchDraw", "draw", "onLayout", "updateAppWidget");
+        deoptimizeByName(loader, deoptimize, "com.android.launcher3.widget.LauncherAppWidgetHostView", "dispatchDraw", "draw", "onLayout", "updateAppWidget");
+        deoptimizeByName(loader, deoptimize, "com.meizu.flyme.launcher.widget.FlymeLauncherAppWidgetHostView", "dispatchDraw", "draw", "onLayout", "updateAppWidget");
+        deoptimizeByName(loader, deoptimize, POPUP, "onLayout", "showArrow", "addArrow", "flymeOrientAboutObject", "orientAboutObject");
+        deoptimizeByName(loader, deoptimize, "com.android.launcher3.popup.PopupContainerWithArrow", "onLayout", "showArrow", "addArrow", "orientAboutObject");
+        deoptimizeByName(loader, deoptimize, SPRING, "animateOpen");
+        deoptimizeByName(loader, deoptimize, "com.meizu.flyme.launcher.popup.PopupContainerSpringAnimationSet$$ExternalSyntheticLambda0", "run", "onAnimationStart", "onAnimationEnd");
+        deoptimizeByName(loader, deoptimize, "com.android.launcher3.icons.FastBitmapDrawable", "draw");
+        deoptimizeByName(loader, deoptimize, "com.android.launcher3.BubbleTextView", "onDraw", "draw");
+        deoptimizeByName(loader, deoptimize, "com.meizu.flyme.launcher.utils.BackgroundBlurUtils", "setAlpha", "setVisible");
         for (Method method : ViewGroup.class.getDeclaredMethods()) {
-            if (method.getName().equals("dispatchDraw") || method.getName().equals("drawChild")) deoptimize.accept(method);
+            if (method.getName().equals("dispatchDraw")) deoptimize.accept(method);
+        }
+    }
+
+    private static void deoptimizeByName(ClassLoader loader, Consumer<Method> deoptimize, String className, String... names)
+            throws ClassNotFoundException {
+        for (Method method : loader.loadClass(className).getDeclaredMethods()) {
+            String methodName = method.getName();
+            for (String target : names) {
+                if (methodName.equals(target)) {
+                    deoptimize.accept(method);
+                    break;
+                }
+            }
         }
     }
 
@@ -416,10 +445,10 @@ final class LauncherContourHooks {
         int save=canvas.save(); float scale=iconScale.getFloat(drawable);
         canvas.scale(scale,scale,bounds.exactCenterX(),bounds.exactCenterY());
         try {
-            Paint shade = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
-            shade.setAlpha(drawable.getAlpha());
-            canvas.drawBitmap(cache.shadow,null,bounds,shade);
-            renderer(host).drawIcon(host,canvas,new RectF(bounds),drawable.getAlpha()/255f,cache.mask);
+            iconShadowPaint.setAlpha(drawable.getAlpha());
+            canvas.drawBitmap(cache.shadow,null,bounds,iconShadowPaint);
+            scratchRectF.set(bounds);
+            renderer(host).drawIcon(host,canvas,scratchRectF,drawable.getAlpha()/255f,cache.mask);
         } finally { canvas.restoreToCount(save); }
     }
 
@@ -455,10 +484,10 @@ final class LauncherContourHooks {
             masks.put(host, mask); target = mask.target.get();
         }
         if (target == null || !target.isShown()) return;
-        Matrix transform = new Matrix(), inverse = new Matrix();
-        target.transformMatrixToGlobal(transform); host.transformMatrixToGlobal(inverse);
-        if (!inverse.invert(inverse)) return;
-        transform.postConcat(inverse);
+        scratchTransform.reset(); scratchInverse.reset();
+        target.transformMatrixToGlobal(scratchTransform); host.transformMatrixToGlobal(scratchInverse);
+        if (!scratchInverse.invert(scratchInverse)) return;
+        scratchTransform.postConcat(scratchInverse);
         float alpha = 1f;
         for (View v = target; v != host; ) {
             alpha *= v.getAlpha(); if (!(v.getParent() instanceof View parent)) return; v = parent;
@@ -470,13 +499,14 @@ final class LauncherContourHooks {
                 View content = target;
                 while (content.getParent() instanceof View parent && parent != host) content = parent;
                 if (!widgetTitle.isInstance(content) && !customWidgetTag.equals(content.getTag())) {
-                    Rect pivot = new Rect(); pressedWidgetBounds.invoke(host, content, pivot);
+                    pressedWidgetBounds.invoke(host, content, scratchRect);
                     float scale = ((Number)widgetScale.invoke(host)).floatValue();
-                    canvas.scale(scale, scale, pivot.exactCenterX(), pivot.exactCenterY());
+                    canvas.scale(scale, scale, scratchRect.exactCenterX(), scratchRect.exactCenterY());
                 }
             }
-            canvas.concat(transform);
-            renderer(host).draw(host, canvas, new RectF(0, 0, mask.width, mask.height), 0f, alpha, mask.edge);
+            canvas.concat(scratchTransform);
+            scratchRectF.set(0, 0, mask.width, mask.height);
+            renderer(host).draw(host, canvas, scratchRectF, 0f, alpha, mask.edge);
         } finally { canvas.restoreToCount(save); }
     }
     private static void collect(View v, List<View> candidates) {

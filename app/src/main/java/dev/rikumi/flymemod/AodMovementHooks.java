@@ -95,7 +95,7 @@ final class AodMovementHooks {
             settings.accept(ctx);
             if (!enabled.getAsBoolean()) return chain.proceed();
             int range = rangePx(ctx);
-            report("controller", "range=" + range + "px, input=" + chain.getArg(0) + "," + chain.getArg(1));
+            if (needsReport("controller")) report("controller", "range=" + range + "px, input=" + chain.getArg(0) + "," + chain.getArg(1));
             return chain.proceed(new Object[]{Math.max(-range, Math.min(range, (Float) chain.getArg(0))),
                     Math.max(-range, Math.min(range, (Float) chain.getArg(1)))});
         }, float.class, float.class);
@@ -109,23 +109,10 @@ final class AodMovementHooks {
 
             x.setInt(data, clamp(x.getInt(data), range));
             y.setInt(data, clamp(y.getInt(data), range));
-            report("binder", "style=" + chain.getArg(0) + ", offset=" + x.getInt(data) + "," + y.getInt(data));
+            if (needsReport("binder")) report("binder", "style=" + chain.getArg(0) + ", offset=" + x.getInt(data) + "," + y.getInt(data));
             return result;
         }, int.class, int.class, authController, boolean.class);
 
-        installer.hook("android.view.View", "layout", chain -> {
-            View owner = layout.get();
-            if (owner == null || legacyContent.get(owner) != chain.getThisObject()) return chain.proceed();
-            int left = (Integer) chain.getArg(0), top = (Integer) chain.getArg(1);
-            int width = (Integer) chain.getArg(2) - left, height = (Integer) chain.getArg(3) - top;
-            int range = rangePx(owner.getContext());
-            int centerLeft = (owner.getWidth() - width) / 2;
-            int boundedLeft = centerLeft + clamp(left - centerLeft, range);
-            int boundedTop = anchor.getInt(owner) + clamp(top - anchor.getInt(owner), range);
-            report("legacy-layout", "range=" + range + "px, input=" + left + "," + top
-                    + ", output=" + boundedLeft + "," + boundedTop);
-            return chain.proceed(new Object[]{boundedLeft, boundedTop, boundedLeft + width, boundedTop + height});
-        }, int.class, int.class, int.class, int.class);
         installer.hook(DISPLAY, "onLayout", chain -> {
             View view = (View) chain.getThisObject();
             settings.accept(view.getContext());
@@ -137,10 +124,15 @@ final class AodMovementHooks {
 
                 if (legacyContent.get(view) instanceof View content) {
                     int range = rangePx(view.getContext());
-                    int top = anchor.getInt(view) + clamp(content.getTop() - anchor.getInt(view), range);
+                    int anchorTop = anchor.getInt(view);
+                    int top = anchorTop + clamp(content.getTop() - anchorTop, range);
                     int centerLeft = (view.getWidth() - content.getWidth()) / 2;
                     int left = centerLeft + clamp(content.getLeft() - centerLeft, range);
-                    content.layout(left, top, left + content.getWidth(), top + content.getHeight());
+                    if (left != content.getLeft() || top != content.getTop()) {
+                        if (needsReport("legacy-layout")) report("legacy-layout", "range=" + range + "px, input="
+                                + content.getLeft() + "," + content.getTop() + ", output=" + left + "," + top);
+                        content.layout(left, top, left + content.getWidth(), top + content.getHeight());
+                    }
                 }
                 return result;
             } finally {
@@ -229,6 +221,10 @@ final class AodMovementHooks {
         }
         deoptimizer.accept(loader.loadClass(PHOTO).getDeclaredMethod("createAodState", photoData, hostState));
         trace.accept("AOD movement hooks registered: legacy layout, binder, controller, colorful, photo, self");
+    }
+
+    private boolean needsReport(String path) {
+        synchronized (reported) { return !reported.contains(path); }
     }
 
     private void report(String path, String detail) {

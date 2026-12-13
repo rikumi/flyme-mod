@@ -11,12 +11,15 @@ import android.view.ViewGroup;
 import android.widget.RelativeLayout;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
+import java.lang.reflect.Method;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.WeakHashMap;
 import java.util.IdentityHashMap;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.BooleanSupplier;
 import io.github.libxposed.api.XposedInterface;
 
@@ -36,10 +39,25 @@ final class FolderHooks {
     private final BooleanSupplier center;
     // Preview organizers retain their own geometry; only open-folder organizers change.
     private final Map<Object, Boolean> organizers = Collections.synchronizedMap(new WeakHashMap<>());
-    private final Map<View, View> indicators = new WeakHashMap<>();
+    private final Map<View, IndicatorState> indicators = new WeakHashMap<>();
     private final Map<ViewGroup, HiddenPages> animationPages = new WeakHashMap<>();
-    private final ThreadLocal<Map<Object, Integer>> pageOverrides = ThreadLocal.withInitial(WeakHashMap::new);
+    private final ThreadLocal<Map<Object, Integer>> pageOverrides = new ThreadLocal<>();
     private final ThreadLocal<Object> closingFolder = new ThreadLocal<>();
+    private static final ConcurrentHashMap<FieldKey, Field> fieldCache = new ConcurrentHashMap<>();
+    private static final ConcurrentHashMap<MethodKey, Method> methodCache = new ConcurrentHashMap<>();
+    private record FieldKey(Class<?> owner, String name) {}
+    private record MethodKey(Class<?> owner, String name, int paramHash) {
+        static MethodKey of(Class<?> owner, String name, Class<?>[] types) {
+            return new MethodKey(owner, name, Arrays.hashCode(types));
+        }
+    }
+    private static final class IndicatorState {
+        final View view;
+        int lastPages = -1;
+        int lastPage = -1;
+        int lastVisibility = -1;
+        IndicatorState(View view) { this.view = view; }
+    }
 
     FolderHooks(ClassLoader loader, Installer installer, BooleanSupplier paging, BooleanSupplier center) {
         this.loader = loader;
@@ -128,7 +146,9 @@ final class FolderHooks {
 
         // addViewForRank computes a page index but Flyme always inserts into page zero.
         installer.hook(FOLDER + "FolderPagedView", "getPageAt", chain -> {
-            Integer page = pageOverrides.get().get(chain.getThisObject());
+            Map<Object, Integer> overrides = pageOverrides.get();
+            if (overrides == null) return chain.proceed();
+            Integer page = overrides.get(chain.getThisObject());
             return page != null && (Integer) chain.getArg(0) == 0
                     ? chain.proceed(new Object[]{page}) : chain.proceed();
         }, int.class);
@@ -141,12 +161,21 @@ final class FolderHooks {
                 // CellLayout clears its occupancy before the item's coordinates change.
                 cellLayout.removeView(view);
             }
-            Integer old = pageOverrides.get().put(pager, (Integer) chain.getArg(2) / PAGE_SIZE);
+            Map<Object, Integer> overrides = pageOverrides.get();
+            if (overrides == null) {
+                overrides = new WeakHashMap<>();
+                pageOverrides.set(overrides);
+            }
+            Integer old = overrides.put(pager, (Integer) chain.getArg(2) / PAGE_SIZE);
             try {
                 return chain.proceed();
             } finally {
-                if (old == null) pageOverrides.get().remove(pager);
-                else pageOverrides.get().put(pager, old);
+                if (old == null) {
+                    overrides.remove(pager);
+                    if (overrides.isEmpty()) pageOverrides.remove();
+                } else {
+                    overrides.put(pager, old);
+                }
             }
         }, View.class, itemType, int.class);
         installer.hook(FOLDER + "FolderPagedView", "realTimeReorder", chain -> {
@@ -281,7 +310,8 @@ final class FolderHooks {
             // Hide before Flyme seeks to the first animation frame, not just at start.
             HiddenPages old = animationPages.remove(pager);
             if (old != null) old.restore();
-            HiddenPages hidden = new HiddenPages(pager, indicators.get(pager));
+            IndicatorState ind = indicators.get(pager);
+            HiddenPages hidden = new HiddenPages(pager, ind == null ? null : ind.view);
             animationPages.put(pager, hidden);
             animator.addListener(new AnimatorListenerAdapter() {
                 private void restore() {
@@ -330,14 +360,20 @@ final class FolderHooks {
             Object result = chain.proceed();
             if (center.getAsBoolean()) {
                 View folder = (View) chain.getThisObject();
-                Object activity = field(folder, "mActivityContext");
-                Object dragLayer = call(activity, "getDragLayer");
-                Rect iconRect = new Rect();
-                call(dragLayer, "getDescendantRectRelativeToSelf", new Class<?>[]{View.class, Rect.class},
-                        call(folder, "getFolderIcon"), iconRect);
-                Object params = folder.getLayoutParams();
-                folder.setPivotX(iconRect.centerX() - (Integer) field(params, "x"));
-                folder.setPivotY(iconRect.centerY() - (Integer) field(params, "y"));
+                Object folderIcon = call(folder, "getFolderIcon");
+                ViewGroup.LayoutParams params = folder.getLayoutParams();
+                if (folderIcon instanceof View iconView) {
+                    Object activity = field(folder, "mActivityContext");
+                    Object dragLayer = call(activity, "getDragLayer");
+                    Rect iconRect = new Rect();
+                    call(dragLayer, "getDescendantRectRelativeToSelf", new Class<?>[]{View.class, Rect.class},
+                            iconView, iconRect);
+                    folder.setPivotX(iconRect.centerX() - (Integer) field(params, "x"));
+                    folder.setPivotY(iconRect.centerY() - (Integer) field(params, "y"));
+                } else if (params != null) {
+                    folder.setPivotX(params.width / 2f);
+                    folder.setPivotY(params.height / 2f);
+                }
             }
             return result;
         });
@@ -345,7 +381,8 @@ final class FolderHooks {
 
     private void updateIndicator(ViewGroup pager) throws ReflectiveOperationException {
         if (!(pager.getParent() instanceof RelativeLayout parent)) return;
-        View dots = indicators.get(pager);
+        IndicatorState state = indicators.get(pager);
+        View dots = state == null ? null : state.view;
         if (dots == null) {
             dots = (View) type("com.meizu.flyme.launcher.view.indicator.FlymeWorkspaceIndicatorView")
                     .getConstructor(Context.class).newInstance(pager.getContext());
@@ -363,20 +400,32 @@ final class FolderHooks {
             params.addRule(RelativeLayout.ALIGN_PARENT_BOTTOM);
             parent.addView(dots, params);
             pager.setPadding(pager.getPaddingLeft(), pager.getPaddingTop(), pager.getPaddingRight(), pager.getPaddingBottom() + height);
-            indicators.put(pager, dots);
+            state = new IndicatorState(dots);
+            indicators.put(pager, state);
         }
         int pages = pager.getChildCount();
         int page = (Integer) call(pager, "getNextPage");
-        Object adapter = call(dots, "getAdapter");
-        @SuppressWarnings("unchecked")
-        List<Integer> screens = (List<Integer>) field(adapter, "mScreens");
-        if (screens.size() != pages) {
-            screens.clear();
-            for (int i = 0; i < pages; i++) screens.add(i);
-            call(dots, "onDataSetChanged");
+        int visibility = pages > 1 && !animationPages.containsKey(pager) ? View.VISIBLE : View.INVISIBLE;
+        if (state.lastPages == pages && state.lastPage == page && state.lastVisibility == visibility) return;
+        if (state.lastPages != pages) {
+            Object adapter = call(dots, "getAdapter");
+            @SuppressWarnings("unchecked")
+            List<Integer> screens = (List<Integer>) field(adapter, "mScreens");
+            if (screens.size() != pages) {
+                screens.clear();
+                for (int i = 0; i < pages; i++) screens.add(i);
+                call(dots, "onDataSetChanged");
+            }
+            state.lastPages = pages;
         }
-        call(dots, "setActiveMarker", new Class<?>[]{int.class}, page);
-        dots.setVisibility(pages > 1 && !animationPages.containsKey(pager) ? View.VISIBLE : View.INVISIBLE);
+        if (state.lastPage != page) {
+            call(dots, "setActiveMarker", new Class<?>[]{int.class}, page);
+            state.lastPage = page;
+        }
+        if (state.lastVisibility != visibility) {
+            dots.setVisibility(visibility);
+            state.lastVisibility = visibility;
+        }
     }
 
     private static final class HiddenPages {
@@ -475,10 +524,15 @@ final class FolderHooks {
     }
 
     private static Field findField(Object object, String name) throws NoSuchFieldException {
-        for (Class<?> type = object.getClass(); type != null; type = type.getSuperclass()) {
+        Class<?> cls = object.getClass();
+        FieldKey key = new FieldKey(cls, name);
+        Field cached = fieldCache.get(key);
+        if (cached != null) return cached;
+        for (Class<?> type = cls; type != null; type = type.getSuperclass()) {
             try {
                 Field result = type.getDeclaredField(name);
                 result.setAccessible(true);
+                fieldCache.put(key, result);
                 return result;
             } catch (NoSuchFieldException ignored) { }
         }
@@ -493,11 +547,21 @@ final class FolderHooks {
         findField(object, name).set(object, value);
     }
 
+    private static final Class<?>[] NO_PARAMS = new Class<?>[0];
+
     private static Object call(Object object, String name) throws ReflectiveOperationException {
-        return call(object, name, new Class<?>[0]);
+        return call(object, name, NO_PARAMS);
     }
 
     private static Object call(Object object, String name, Class<?>[] types, Object... args) throws ReflectiveOperationException {
-        return object.getClass().getMethod(name, types).invoke(object, args);
+        Class<?> cls = object.getClass();
+        MethodKey key = MethodKey.of(cls, name, types);
+        Method method = methodCache.get(key);
+        if (method == null || !Arrays.equals(method.getParameterTypes(), types)) {
+            method = cls.getMethod(name, types);
+            method.setAccessible(true);
+            methodCache.put(key, method);
+        }
+        return method.invoke(object, args);
     }
 }

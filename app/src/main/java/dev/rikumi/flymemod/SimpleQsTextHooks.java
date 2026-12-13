@@ -1,12 +1,14 @@
 package dev.rikumi.flymemod;
 
 import android.content.Context;
+import android.content.res.Resources;
 import android.graphics.Typeface;
 import android.util.TypedValue;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.LinearLayout;
 import android.widget.TextView;
+import java.lang.reflect.Method;
 import java.util.Map;
 import java.util.WeakHashMap;
 import java.util.ArrayList;
@@ -19,10 +21,13 @@ final class SimpleQsTextHooks {
     private static final String NETWORK = "com.flyme.systemui.qs.tileimpl.ConnectivityQSTileViewImpl";
     private static final String DEVICE = "com.flyme.systemui.qs.tileimpl.DeviceCenterQSTileViewImpl";
     private static final String TILE = "com.android.systemui.qs.tileimpl.QSTileViewImpl";
+    private static final String SQUARE = "com.flyme.systemui.qs.tileimpl.SquareQSTileViewImpl";
     private final Consumer<Context> settings;
     private final BooleanSupplier optimize;
     private final BiConsumer<String, Throwable> log;
     private final IntSupplier networkStyle;
+    private final Class<?> tileClass, squareClass;
+    private final Method getTileOrientation;
     private final Map<View, Original> originals = new WeakHashMap<>();
     private final Map<View, Boolean> tiles = new WeakHashMap<>();
 
@@ -42,9 +47,10 @@ final class SimpleQsTextHooks {
             network.getField(prefix + "TextContainer");
         }
         loader.loadClass(DEVICE).getField("deviceCenterText");
-        Class<?> tile = loader.loadClass(TILE);
-        for (String field : new String[]{"tileSpec", "label", "secondaryLabel", "labelContainer"}) tile.getField(field);
-
+        tileClass = loader.loadClass(TILE);
+        squareClass = loader.loadClass(SQUARE);
+        getTileOrientation = tileClass.getMethod("getTileOrientation");
+        for (String field : new String[]{"tileSpec", "label", "secondaryLabel", "labelContainer"}) tileClass.getField(field);
     }
 
     void install(ClassLoader loader, SignalHooks.Installer installer) throws ClassNotFoundException {
@@ -72,7 +78,12 @@ final class SimpleQsTextHooks {
             apply((View) chain.getThisObject());
             return result;
         });
+    }
 
+    private boolean isHorizontalTile(View tile) {
+        if (!tileClass.isInstance(tile) || squareClass.isInstance(tile)) return false;
+        try { return (Integer) getTileOrientation.invoke(tile) == 0; }
+        catch (ReflectiveOperationException ignored) { return false; }
     }
 
     private void apply(View tile) throws ReflectiveOperationException {
@@ -96,21 +107,14 @@ final class SimpleQsTextHooks {
             }
         } else if (DEVICE.equals(type)) {
             TextView title = (TextView) field(tile, "deviceCenterText");
-            if (title != null) text(title, optimizeText, 0f, optimizeText);
+            if (title != null) {
+                float base = primaryBaseSize(title.getContext(), remember(title).size);
+                text(title, optimizeText, base, optimizeText);
+            }
         } else {
-            boolean horizontal = "dnd".equals(field(tile, "tileSpec"));
+            boolean horizontal = isHorizontalTile(tile);
             pair((TextView) field(tile, "label"), (TextView) field(tile, "secondaryLabel"),
                     (LinearLayout) field(tile, "labelContainer"), optimizeText && horizontal);
-            if (horizontal && optimizeText) {
-                shiftText((TextView) field(tile, "label"), 7f);
-                shiftText((TextView) field(tile, "secondaryLabel"), 7f);
-                Original original = remember(tile);
-                int end = dndEndPadding(original.paddingEnd, tile.getResources().getDisplayMetrics().density);
-                if (tile.getPaddingEnd() != end)
-                    tile.setPaddingRelative(original.paddingStart, original.paddingTop, end, original.paddingBottom);
-            } else {
-                restore(tile);
-            }
             View arrow = (View) field(tile, "chevronView");
             if (arrow != null) {
                 if (optimizeText && horizontal) { remember(arrow).titleHidden = true; arrow.setVisibility(View.GONE); }
@@ -143,16 +147,46 @@ final class SimpleQsTextHooks {
         return target.getClass().getField(name).get(target);
     }
 
+    private static float primaryBaseSize(Context context, float fallback) {
+        Resources res = context.getResources();
+        int sizeId = res.getIdentifier("qs_tile_text_size", "dimen", "com.android.systemui");
+        int maxId = res.getIdentifier("qs_text_size_max", "dimen", "com.android.systemui");
+        if (sizeId == 0) return fallback;
+        float size = res.getDimension(sizeId);
+        return maxId == 0 ? size : Math.min(size, res.getDimension(maxId));
+    }
+
+    private static float secondaryBaseSize(Context context, float fallback) {
+        Resources res = context.getResources();
+        int sizeId = res.getIdentifier("qs_tile_secondary_text_size", "dimen", "com.android.systemui");
+        int maxId = res.getIdentifier("qs_sub_text_size_max", "dimen", "com.android.systemui");
+        if (sizeId == 0) return fallback;
+        float size = res.getDimension(sizeId);
+        return maxId == 0 ? size : Math.min(size, res.getDimension(maxId));
+    }
+
     private void pair(TextView title, TextView subtitle, LinearLayout group, boolean optimizeText) {
         if (title == null || subtitle == null || group == null) return;
         if (!optimizeText) { restore(title); restore(subtitle); restore(group); return; }
-        text(title, true, 0f, true);
-        text(subtitle, true, 0f, true);
-        Original second = remember(subtitle);
-        if (subtitle.getLayoutParams() instanceof ViewGroup.MarginLayoutParams params) {
-            int margin = second.topMargin + Math.round(2f * subtitle.getResources().getDisplayMetrics().density);
-            if (params.topMargin != margin) { params.topMargin = margin; subtitle.setLayoutParams(params); }
+        float titleBase = primaryBaseSize(title.getContext(), remember(title).size);
+        float subtitleBase = secondaryBaseSize(subtitle.getContext(), remember(subtitle).size);
+        text(title, true, titleBase, true);
+        text(subtitle, true, subtitleBase, true);
+        remember(subtitle);
+        ViewGroup.LayoutParams rawParams = subtitle.getLayoutParams();
+        boolean layoutChanged = false;
+        if (rawParams != null && rawParams.height != ViewGroup.LayoutParams.WRAP_CONTENT) {
+            rawParams.height = ViewGroup.LayoutParams.WRAP_CONTENT;
+            layoutChanged = true;
         }
+        if (rawParams instanceof ViewGroup.MarginLayoutParams params) {
+            int margin = Math.round(2f * subtitle.getResources().getDisplayMetrics().density);
+            if (params.topMargin != margin) {
+                params.topMargin = margin;
+                layoutChanged = true;
+            }
+        }
+        if (layoutChanged) subtitle.setLayoutParams(rawParams);
     }
 
     private void text(TextView text, boolean adjust, float baseSize, boolean optimizeText) {
@@ -224,10 +258,5 @@ final class SimpleQsTextHooks {
             visibility = view.getVisibility();
             topMargin = view.getLayoutParams() instanceof ViewGroup.MarginLayoutParams params ? params.topMargin : 0;
         }
-    }
-
-    static int dndEndPadding(int original, float density) {
-        // Gain at most 4dp, retaining at least 8dp; never enlarge a smaller native inset.
-        return Math.min(original, Math.max(Math.round(8f * density), original - Math.round(4f * density)));
     }
 }

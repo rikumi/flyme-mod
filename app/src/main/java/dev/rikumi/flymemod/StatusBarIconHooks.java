@@ -25,8 +25,15 @@ final class StatusBarIconHooks {
     private final Field level, charging, powerSave, tint, position, hidePercent, circle;
     private final Method measured, togglePercent;
     private final Map<View, StatusBarBatteryDrawing> batteryDrawings = new WeakHashMap<>();
+    private final java.util.concurrent.ConcurrentHashMap<Integer, Boolean> signalViewIds = new java.util.concurrent.ConcurrentHashMap<>();
+    private final java.util.concurrent.ConcurrentHashMap<Integer, Boolean> systemIconsIds = new java.util.concurrent.ConcurrentHashMap<>();
+    private Field wifiActivityInField, wifiActivityOutField;
+    private boolean wifiActivityFieldsResolved;
+    private int cachedBatteryMode = -1, cachedBatteryWidth, cachedBatteryHeight;
     private StatusBarIconAssets assets;
     private java.util.function.BooleanSupplier wifiActivity = () -> false, wifiVersion = () -> false;
+    private Consumer<View> batteryVisibleListener;
+    void setBatteryVisibleListener(Consumer<View> listener) { batteryVisibleListener = listener; }
     void setWifiDetails(java.util.function.BooleanSupplier activity, java.util.function.BooleanSupplier version) {
         wifiActivity = activity; wifiVersion = version;
     }
@@ -97,15 +104,18 @@ final class StatusBarIconHooks {
         installer.hook("android.widget.ImageView", "setImageDrawable", chain -> {
             Object result = chain.proceed();
             if (Boolean.TRUE.equals(writing.get())) return result;
-            ImageView image = (ImageView) chain.getThisObject(); Entry entry = images.get(image);
+            ImageView image = (ImageView) chain.getThisObject();
             Drawable drawable = (Drawable) chain.getArg(0);
-            if (isSignalView(image) && StatusBarSignalDrawable.isCellular(drawable)) {
+            if (StatusBarSignalDrawable.isCellular(drawable) && isSignalView(image)) {
                 settings.accept(image.getContext());
-                entry = new Entry(drawable, StatusBarIconStyle.cellular(drawable.getLevel()));
+                Entry entry = new Entry(drawable, StatusBarIconStyle.cellular(drawable.getLevel()));
                 images.put(image, entry); apply(image, entry);
-            } else if (entry != null && !(drawable instanceof StatusBarSignalDrawable)) {
-                if (StatusBarSignalDrawable.isCellular(entry.original)) images.remove(image);
-                else { entry.original = drawable; entry.applied = -1; apply(image, entry); }
+            } else if (!images.isEmpty()) {
+                Entry entry = images.get(image);
+                if (entry != null && !(drawable instanceof StatusBarSignalDrawable)) {
+                    if (StatusBarSignalDrawable.isCellular(entry.original)) images.remove(image);
+                    else { entry.original = drawable; entry.applied = -1; apply(image, entry); }
+                }
             }
             return result;
         }, Drawable.class);
@@ -131,6 +141,7 @@ final class StatusBarIconHooks {
         installer.hook(BATTERY, "toggleBatteryPercent", chain -> {
             View view = (View) chain.getThisObject();
             settings.accept(view.getContext());
+            batteries.putIfAbsent(view, false);
             int original = position.getInt(view);
             if (mode(view.getContext()) != StatusBarIconStyle.COLOR_OS_VERTICAL || original != 2) return chain.proceed();
             // Let Flyme manage its existing external TextView; keep the user's
@@ -146,14 +157,32 @@ final class StatusBarIconHooks {
             syncBatteryPercent(view, mode);
             Object result = chain.proceed();
             if (mode == 0 || nativeBattery(view)) return result;
-            Drawable frame = assets(view.getContext()).battery(mode, "frame");
-            int height = frame.getIntrinsicHeight(), width = frame.getIntrinsicWidth();
-            if (height > 0 && width > 0) measured.invoke(view, width + (int) Math.ceil(assets(view.getContext()).batterySpacing(mode)), height);
+            if (cachedBatteryMode != mode) {
+                StatusBarIconAssets resources = assets(view.getContext());
+                Drawable frame = resources.battery(mode, "frame");
+                int height = frame.getIntrinsicHeight(), width = frame.getIntrinsicWidth();
+                cachedBatteryWidth = height > 0 && width > 0 ? width + (int) Math.ceil(resources.batterySpacing(mode)) : 0;
+                cachedBatteryHeight = height > 0 && width > 0 ? height : 0;
+                cachedBatteryMode = mode;
+            }
+            if (cachedBatteryHeight > 0 && cachedBatteryWidth > 0) measured.invoke(view, cachedBatteryWidth, cachedBatteryHeight);
             return result;
         }, int.class, int.class);
         installer.hook(BATTERY, "onDraw", chain -> {
             View view = (View) chain.getThisObject(); settings.accept(view.getContext()); batteries.putIfAbsent(view, false);
+            Consumer<View> visibleListener = batteryVisibleListener;
+            if (visibleListener != null) visibleListener.accept(view);
             int mode = mode(view.getContext());
+            if (mode == StatusBarIconStyle.COLOR_OS_VERTICAL && position.getInt(view) == 2
+                    && !Boolean.TRUE.equals(batteries.get(view))) {
+                view.post(() -> {
+                    try {
+                        syncBatteryPercent(view, mode(view.getContext()));
+                        view.requestLayout();
+                        view.invalidate();
+                    } catch (ReflectiveOperationException | RuntimeException ignored) {}
+                });
+            }
             if (mode == 0 || nativeBattery(view) || level.getInt(view) < 0) return chain.proceed();
             StatusBarIconAssets resources = assets(view.getContext());
             Canvas canvas = (Canvas) chain.getArg(0);
@@ -186,17 +215,31 @@ final class StatusBarIconHooks {
     private boolean nativeBattery(Object battery) throws IllegalAccessException {
         return position.getInt(battery) == 3 || circle.getBoolean(battery);
     }
-    private static boolean isSignalView(ImageView image) {
-        if (image.getId() == View.NO_ID || !"com.android.systemui".equals(image.getContext().getPackageName())) return false;
+    private boolean isSignalView(ImageView image) {
+        int id = image.getId();
+        if (id == View.NO_ID) return false;
+        Boolean cached = signalViewIds.get(id);
+        if (cached != null) return cached;
+        if (!"com.android.systemui".equals(image.getContext().getPackageName())) return false;
+        boolean match;
         try {
-            String id = image.getResources().getResourceEntryName(image.getId());
-            return "mobile_signal".equals(id) || "wifi_signal".equals(id);
-        } catch (android.content.res.Resources.NotFoundException ignored) { return false; }
+            String name = image.getResources().getResourceEntryName(id);
+            match = "mobile_signal".equals(name) || "wifi_signal".equals(name);
+        } catch (android.content.res.Resources.NotFoundException ignored) { match = false; }
+        signalViewIds.put(id, match);
+        return match;
     }
-    private static boolean isSystemIcons(View view) {
-        if (view.getId() == View.NO_ID || !"com.android.systemui".equals(view.getContext().getPackageName())) return false;
-        try { return "system_icons".equals(view.getResources().getResourceEntryName(view.getId())); }
-        catch (android.content.res.Resources.NotFoundException ignored) { return false; }
+    private boolean isSystemIcons(View view) {
+        int id = view.getId();
+        if (id == View.NO_ID) return false;
+        Boolean cached = systemIconsIds.get(id);
+        if (cached != null) return cached;
+        if (!"com.android.systemui".equals(view.getContext().getPackageName())) return false;
+        boolean match;
+        try { match = "system_icons".equals(view.getResources().getResourceEntryName(id)); }
+        catch (android.content.res.Resources.NotFoundException ignored) { match = false; }
+        systemIconsIds.put(id, match);
+        return match;
     }
     private void capture(ImageView image, int resource) {
         StatusBarIconStyle.Signal signal;
@@ -220,8 +263,16 @@ final class StatusBarIconHooks {
         entry.resourceName = resourceName;
         apply(image, entry);
     }
-    private static boolean activity(Object state, String name) {
-        try { return state.getClass().getField(name).getBoolean(state); }
+    private boolean activity(Object state, String name) {
+        if (!wifiActivityFieldsResolved) {
+            Class<?> cls = state.getClass();
+            try { wifiActivityInField = cls.getField("activityIn"); } catch (ReflectiveOperationException ignored) {}
+            try { wifiActivityOutField = cls.getField("activityOut"); } catch (ReflectiveOperationException ignored) {}
+            wifiActivityFieldsResolved = true;
+        }
+        Field field = "activityIn".equals(name) ? wifiActivityInField : wifiActivityOutField;
+        if (field == null) return false;
+        try { return field.getBoolean(state); }
         catch (ReflectiveOperationException ignored) { return false; }
     }
     private int wifiVersion(ImageView image, Entry entry) {
@@ -278,7 +329,13 @@ final class StatusBarIconHooks {
     }
     void refresh() {
         for (Map.Entry<ImageView, Entry> entry : new ArrayList<>(images.entrySet())) apply(entry.getKey(), entry.getValue());
-        for (View view : new ArrayList<>(batteries.keySet())) { view.requestLayout(); view.invalidate(); }
+        for (View view : new ArrayList<>(batteries.keySet())) {
+            if (view == null) continue;
+            try { syncBatteryPercent(view, mode(view.getContext())); }
+            catch (ReflectiveOperationException | RuntimeException ignored) {}
+            view.requestLayout();
+            view.invalidate();
+        }
         for (View view : new ArrayList<>(rightPadding.keySet())) view.requestLayout();
     }
 }

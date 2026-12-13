@@ -1,8 +1,12 @@
 package dev.rikumi.flymemod;
 
+import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
+import java.lang.reflect.Method;
 
 final class ShadeDimFrame {
+    private static volatile Constructor<?> txCtor;
+    private static volatile Method txRemove, txApply, txClose;
     private Object surface;
     private float fraction;
     private int color;
@@ -16,14 +20,26 @@ final class ShadeDimFrame {
     static void removeImmediately(Object owner, Field surfaceField) throws ReflectiveOperationException {
         Object surface = surfaceField.get(owner);
         if (surface == null) return;
-        Class<?> type = Class.forName("android.view.SurfaceControl$Transaction");
-        Object transaction = type.getConstructor().newInstance();
+        Constructor<?> ctor = txCtor;
+        Method remove = txRemove, apply = txApply, close = txClose;
+        if (ctor == null || remove == null || apply == null || close == null) {
+            Class<?> type = Class.forName("android.view.SurfaceControl$Transaction");
+            ctor = type.getConstructor();
+            remove = type.getMethod("remove", surfaceField.getType());
+            apply = type.getMethod("apply");
+            close = type.getMethod("close");
+            txCtor = ctor;
+            txRemove = remove;
+            txApply = apply;
+            txClose = close;
+        }
+        Object transaction = ctor.newInstance();
         try {
-            type.getMethod("remove", surfaceField.getType()).invoke(transaction, surface);
-            type.getMethod("apply").invoke(transaction);
+            remove.invoke(transaction, surface);
+            apply.invoke(transaction);
             surfaceField.set(owner, null);
         } finally {
-            type.getMethod("close").invoke(transaction);
+            close.invoke(transaction);
         }
     }
 

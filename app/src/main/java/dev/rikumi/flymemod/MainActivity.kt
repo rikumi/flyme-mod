@@ -1,6 +1,9 @@
 package dev.rikumi.flymemod
 
+import android.app.Activity
 import android.os.Bundle
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.activity.ComponentActivity
@@ -93,24 +96,26 @@ class MainActivity : ComponentActivity() {
     private var requestedPage by mutableStateOf<String?>(null)
     private var pageRequest by mutableIntStateOf(0)
     private var resumeRequest by mutableIntStateOf(0)
-    private var launcherEntry by mutableStateOf(false)
+    private var hiddenAppsMigrationPromptRequest by mutableIntStateOf(0)
 
     private fun readPageRequest() {
-        requestedPage = intent.getStringExtra(ModuleSettings.SETTINGS_PAGE_EXTRA)
-        launcherEntry = requestedPage == "hidden_apps" &&
-            intent.getBooleanExtra(ModuleSettings.LAUNCHER_ENTRY_EXTRA, false)
-        if (launcherEntry) overridePendingTransition(0, 0)
-    }
-
-    private fun returnToLauncher() {
-        startActivity(
-            android.content.Intent(android.content.Intent.ACTION_MAIN)
-                .addCategory(android.content.Intent.CATEGORY_HOME)
-                .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK or android.content.Intent.FLAG_ACTIVITY_NO_ANIMATION),
-            android.app.ActivityOptions.makeCustomAnimation(this, 0, 0).toBundle(),
-        )
-        finish()
-        overridePendingTransition(0, 0)
+        val page = intent.getStringExtra(ModuleSettings.SETTINGS_PAGE_EXTRA)
+        if (page == "hidden_apps") {
+            intent.removeExtra(ModuleSettings.SETTINGS_PAGE_EXTRA)
+            val preferences = ModuleSettings.preferences(this)
+            if (ModuleSettings.hasPendingLegacyHiddenAppsMigration(preferences)) {
+                requestedPage = null
+                hiddenAppsMigrationPromptRequest++
+            } else if (!PrivacySpaceStore.isPrivacyModeOn(this)) {
+                PrivacySpaceStore.openPrivacySpaceSettings(this)
+                requestedPage = null
+            } else {
+                openLauncherHiddenApps(this, migrateLegacy = false)
+                requestedPage = null
+            }
+            return
+        }
+        requestedPage = page
     }
 
     override fun onNewIntent(intent: android.content.Intent) {
@@ -122,14 +127,6 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         resumeRequest++
-    }
-
-    override fun onStop() {
-        super.onStop()
-        if (!isChangingConfigurations) {
-            launcherEntry = false
-            intent.removeExtra(ModuleSettings.LAUNCHER_ENTRY_EXTRA)
-        }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -167,7 +164,14 @@ class MainActivity : ComponentActivity() {
                     textStyles = fluixTextStyles(),
                 ) {
                     FluixStatusBar()
-                    FluixOverscrollHost { SettingsScreen(requestedPage, pageRequest, resumeRequest, launcherEntry, ::returnToLauncher) }
+                    FluixOverscrollHost {
+                        SettingsScreen(
+                            requestedPage = requestedPage,
+                            pageRequest = pageRequest,
+                            resumeRequest = resumeRequest,
+                            hiddenAppsMigrationPromptRequest = hiddenAppsMigrationPromptRequest,
+                        )
+                    }
                     if (RestartUiState.showLoading) RestartLoadingOverlay()
                 }
             }
@@ -175,25 +179,58 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+private fun openLauncherHiddenApps(context: android.content.Context, migrateLegacy: Boolean = false) {
+    val intent = android.content.Intent(android.content.Intent.ACTION_MAIN)
+        .addCategory(android.content.Intent.CATEGORY_HOME)
+        .setPackage("com.meizu.flyme.launcher")
+        .putExtra(ModuleSettings.LAUNCHER_OPEN_HIDDEN_APPS_EXTRA, true)
+        .putExtra(ModuleSettings.LAUNCHER_MIGRATE_HIDDEN_APPS_EXTRA, migrateLegacy)
+        .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+    if (runCatching { context.startActivity(intent); true }.getOrDefault(false).not()) {
+        android.widget.Toast.makeText(context, "无法打开系统桌面隐藏应用界面", android.widget.Toast.LENGTH_SHORT).show()
+    }
+}
+
 @Composable
-private fun SettingsScreen(requestedPage: String?, pageRequest: Int, resumeRequest: Int, launcherEntry: Boolean, onReturnToLauncher: () -> Unit) {
+private fun SettingsScreen(
+    requestedPage: String?,
+    pageRequest: Int,
+    resumeRequest: Int,
+    hiddenAppsMigrationPromptRequest: Int,
+) {
+    val context = LocalContext.current
+    val preferences = LocalModulePreferences.current
     val requestedCategory = if (requestedPage == "camera") "storage" else requestedPage
-    var openCategoryId by remember { mutableStateOf(requestedCategory?.takeIf { page -> CATEGORIES.any { it.id == page } }) }
+    var openCategoryId by remember {
+        mutableStateOf(requestedCategory?.takeIf { page -> page != "hidden_apps" && CATEGORIES.any { it.id == page } })
+    }
+    var showHiddenAppsMigrationDialog by remember { mutableStateOf(false) }
+    val migrateAuthLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult(),
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            openLauncherHiddenApps(context, migrateLegacy = true)
+        } else {
+            android.widget.Toast.makeText(context, "验证未通过，未执行迁移", android.widget.Toast.LENGTH_SHORT).show()
+        }
+    }
     LaunchedEffect(pageRequest) {
-        if (requestedCategory != null && CATEGORIES.any { it.id == requestedCategory }) openCategoryId = requestedCategory
+        if (requestedCategory != null && requestedCategory != "hidden_apps" && CATEGORIES.any { it.id == requestedCategory }) {
+            openCategoryId = requestedCategory
+        }
     }
-    val onPageBack: () -> Unit = {
-        if (launcherEntry && openCategoryId == "hidden_apps") onReturnToLauncher()
-        else openCategoryId = null
+    LaunchedEffect(hiddenAppsMigrationPromptRequest) {
+        if (hiddenAppsMigrationPromptRequest > 0 && ModuleSettings.hasPendingLegacyHiddenAppsMigration(preferences)) {
+            openCategoryId = null
+            showHiddenAppsMigrationDialog = true
+        }
     }
+    val onPageBack: () -> Unit = { openCategoryId = null }
     BackHandler(enabled = openCategoryId != null, onBack = onPageBack)
 
     AnimatedContent(
         targetState = openCategoryId,
         transitionSpec = {
-            if (launcherEntry) {
-                androidx.compose.animation.EnterTransition.None.togetherWith(androidx.compose.animation.ExitTransition.None)
-            } else {
             val direction = if (targetState != null) 1 else -1
             val spec = tween<IntOffset>(durationMillis = PAGE_TRANSITION_MS)
             (fadeIn(animationSpec = tween(PAGE_TRANSITION_MS)) +
@@ -202,22 +239,65 @@ private fun SettingsScreen(requestedPage: String?, pageRequest: Int, resumeReque
                     fadeOut(animationSpec = tween(PAGE_TRANSITION_MS)) +
                         slideOutHorizontally(animationSpec = spec) { -direction * it / 5 },
                 )
-            }
         },
         label = "settings_pages",
     ) { pageId ->
         val category = CATEGORIES.firstOrNull { it.id == pageId }
         if (category == null) {
-            HomeScreen(resumeRequest, onOpenCategory = { openCategoryId = it })
+            HomeScreen(resumeRequest, onOpenCategory = { id ->
+                if (id == "hidden_apps") {
+                    if (ModuleSettings.hasPendingLegacyHiddenAppsMigration(preferences)) {
+                        showHiddenAppsMigrationDialog = true
+                    } else if (!PrivacySpaceStore.isPrivacyModeOn(context)) {
+                        PrivacySpaceStore.openPrivacySpaceSettings(context)
+                    } else {
+                        openLauncherHiddenApps(context, migrateLegacy = false)
+                    }
+                } else {
+                    openCategoryId = id
+                }
+            })
         } else if (category.id == "hidden_notifications") {
-            HiddenNotificationsScreen(LocalContext.current, onBack = { openCategoryId = null })
+            HiddenNotificationsScreen(context, onBack = { openCategoryId = null })
         } else if (category.id == DISABLED_APPS_ID) {
-            DisabledAppsScreen(LocalContext.current, onBack = { openCategoryId = null })
-        } else if (category.id == "hidden_apps") {
-            HiddenAppsScreen(LocalContext.current, onBack = onPageBack)
+            DisabledAppsScreen(context, onBack = { openCategoryId = null })
         } else {
             CategoryScreen(category, onBack = { openCategoryId = null })
         }
+    }
+
+    if (showHiddenAppsMigrationDialog) {
+        FluixConfirmDialog(
+            title = "隐藏应用",
+            text = PrivacySpaceStore.MIGRATION_DIALOG_MESSAGE,
+            confirmLabel = "确定",
+            dismissLabel = "暂不迁移",
+            dismissNeutral = true,
+            onConfirm = {
+                showHiddenAppsMigrationDialog = false
+                if (!PrivacySpaceStore.isPrivacyModeOn(context)) {
+                    PrivacySpaceStore.openPrivacySpaceSettings(context)
+                } else {
+                    val authIntent = PrivacySpaceStore.createConfirmAuthIntent(context)
+                    if (authIntent != null) {
+                        val launched = runCatching {
+                            migrateAuthLauncher.launch(authIntent)
+                            true
+                        }.getOrDefault(false)
+                        if (!launched) {
+                            android.widget.Toast.makeText(context, "无法启动隐私密码验证，未执行迁移", android.widget.Toast.LENGTH_SHORT).show()
+                        }
+                    } else {
+                        PrivacySpaceStore.openPrivacySpaceSettings(context)
+                    }
+                }
+            },
+            onDismiss = { showHiddenAppsMigrationDialog = false },
+            onDismissButton = {
+                showHiddenAppsMigrationDialog = false
+                openLauncherHiddenApps(context, migrateLegacy = false)
+            },
+        )
     }
 }
 

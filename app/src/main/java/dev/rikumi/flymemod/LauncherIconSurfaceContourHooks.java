@@ -75,7 +75,11 @@ final class LauncherIconSurfaceContourHooks {
             }
             return result;
         },Canvas.class);
-        for(Method method:type.getDeclaredMethods())deoptimize.accept(method);
+        for(Method method:type.getDeclaredMethods()) {
+            String mName=method.getName();
+            if(mName.equals("recordOriginalBtv")||mName.equals("setIcon")||mName.equals("onDrawForeground")||mName.equals("draw"))
+                deoptimize.accept(method);
+        }
         Class<?> delegate=type.getClassLoader().loadClass("com.meizu.flyme.launcher.floatingsurface.FloatingSurfaceIconDelegate");
         Field delegateIcon=delegate.getDeclaredField("iconDrawable"),delegateSource=delegate.getDeclaredField("btvDrawable");
         delegateIcon.setAccessible(true);delegateSource.setAccessible(true);

@@ -20,19 +20,31 @@ final class BackGestureImeHooks {
         Field context = handler.getField("mContext");
         Field manager = handler.getField("mWindowManager");
         Method admission = handler.getDeclaredMethod("isWithinTouchRegion", MotionEvent.class);
+        final long[] cachedDownTime = {Long.MIN_VALUE};
+        final int[] cachedBounds = new int[5]; // left, top, right, bottom, height
+        final boolean[] cachedVisible = {false};
         installer.hook(handler.getName(), admission.getName(), chain -> {
             Object owner = chain.getThisObject();
             settings.accept((Context) context.get(owner));
             Object result = chain.proceed();
             if (!enabled.getAsBoolean() || !Boolean.TRUE.equals(result)) return result;
             try {
-                WindowMetrics metrics = ((WindowManager) manager.get(owner)).getCurrentWindowMetrics();
-                WindowInsets insets = metrics.getWindowInsets();
-                Rect bounds = metrics.getBounds();
                 MotionEvent event = (MotionEvent) chain.getArg(0);
-                int height = insets.getInsets(WindowInsets.Type.ime()).bottom;
-                return !inKeyboard(event.getX(), event.getY(), bounds.left, bounds.top,
-                        bounds.right, bounds.bottom, insets.isVisible(WindowInsets.Type.ime()), height);
+                long downTime = event.getDownTime();
+                if (event.getActionMasked() == MotionEvent.ACTION_DOWN || cachedDownTime[0] != downTime) {
+                    WindowMetrics metrics = ((WindowManager) manager.get(owner)).getCurrentWindowMetrics();
+                    WindowInsets insets = metrics.getWindowInsets();
+                    Rect bounds = metrics.getBounds();
+                    cachedBounds[0] = bounds.left;
+                    cachedBounds[1] = bounds.top;
+                    cachedBounds[2] = bounds.right;
+                    cachedBounds[3] = bounds.bottom;
+                    cachedBounds[4] = insets.getInsets(WindowInsets.Type.ime()).bottom;
+                    cachedVisible[0] = insets.isVisible(WindowInsets.Type.ime());
+                    cachedDownTime[0] = downTime;
+                }
+                return !inKeyboard(event.getX(), event.getY(), cachedBounds[0], cachedBounds[1],
+                        cachedBounds[2], cachedBounds[3], cachedVisible[0], cachedBounds[4]);
             } catch (RuntimeException error) {
                 log.accept("Cannot read keyboard bounds for back gesture", error);
                 return result;

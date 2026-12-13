@@ -69,24 +69,27 @@ final class CircleTileHooks {
         if (!squareClass.isInstance(tile)) return;
         tiles.put(tile, true);
         settings.accept(tile.getContext());
+        boolean circle = enabled.getAsBoolean();
+        if (!circle && originals.isEmpty()) return;
         float size = Math.min(tile.getWidth(), tile.getHeight());
         if (size <= 0) return;
-        boolean circle = enabled.getAsBoolean();
-        for (Drawable drawable : new Drawable[]{tile.getBackground(), (Drawable) background.get(tile),
-                (Drawable) ripple.get(tile), (Drawable) press.get(tile)}) {
-            shape(drawable, size / 2f, circle);
-        }
-        tile.invalidateOutline();
+        float target = size / 2f;
+        boolean changed = shape(tile.getBackground(), target, circle);
+        changed |= shape((Drawable) background.get(tile), target, circle);
+        changed |= shape((Drawable) ripple.get(tile), target, circle);
+        changed |= shape((Drawable) press.get(tile), target, circle);
+        if (changed) tile.invalidateOutline();
     }
 
-    private void shape(Drawable drawable, float target, boolean circle) throws ReflectiveOperationException {
-        if (drawable == null) return;
+    private boolean shape(Drawable drawable, float target, boolean circle) throws ReflectiveOperationException {
+        if (drawable == null) return false;
+        boolean changed = false;
         if (drawable instanceof LayerDrawable layers) {
-            for (int i = 0; i < layers.getNumberOfLayers(); i++) shape(layers.getDrawable(i), target, circle);
+            for (int i = 0; i < layers.getNumberOfLayers(); i++) changed |= shape(layers.getDrawable(i), target, circle);
         } else if (drawable instanceof StateListDrawable states) {
-            for (int i = 0; i < states.getStateCount(); i++) shape(states.getStateDrawable(i), target, circle);
+            for (int i = 0; i < states.getStateCount(); i++) changed |= shape(states.getStateDrawable(i), target, circle);
         } else if (drawable instanceof DrawableWrapper wrapper) {
-            shape(wrapper.getDrawable(), target, circle);
+            changed |= shape(wrapper.getDrawable(), target, circle);
         } else if (drawable instanceof GradientDrawable gradient) {
             if (circle) {
                 if (!originals.containsKey(drawable)) {
@@ -96,12 +99,14 @@ final class CircleTileHooks {
                 }
                 if (gradient.getCornerRadii() != null || gradient.getCornerRadius() != target) {
                     gradient.mutate(); gradient.setCornerRadius(target);
+                    changed = true;
                 }
             } else {
                 Shape saved = originals.remove(drawable);
                 if (saved != null) {
                     if (saved.corners == null) gradient.setCornerRadius(saved.radius);
                     else gradient.setCornerRadii(saved.corners);
+                    changed = true;
                 }
             }
         } else if (smoothClass.isInstance(drawable)) {
@@ -110,7 +115,7 @@ final class CircleTileHooks {
                 saved = new Shape(radius.getFloat(drawable), smoothness.getFloat(drawable), null);
                 originals.put(drawable, saved);
             }
-            if (saved == null) return;
+            if (saved == null) return false;
             float desiredRadius = circle ? target : saved.radius;
             float desiredSmoothness = circle ? 0f : saved.smoothness;
             if (radius.getFloat(drawable) != desiredRadius || smoothness.getFloat(drawable) != desiredSmoothness) {
@@ -118,9 +123,11 @@ final class CircleTileHooks {
                 setRadius.invoke(drawable, desiredRadius);
                 updatePath.invoke(drawable);
                 drawable.invalidateSelf();
+                changed = true;
             }
             if (!circle) originals.remove(drawable);
         }
+        return changed;
     }
 
     private static final class Shape {

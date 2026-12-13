@@ -15,6 +15,22 @@ final class SmallWindowLimitHooks {
     private static final String WM = "com.android.server.wm.";
     private final SharedPreferences preferences;
     private final BiConsumer<String, Throwable> log;
+    private volatile boolean limitEnabled;
+    private volatile int limitCount = ModuleSettings.SMALL_WINDOW_LIMIT_DEFAULT;
+    private boolean hooksInstalled;
+    private ClassLoader savedLoader;
+    private SignalHooks.Installer savedInstaller;
+    private Consumer<Method> savedDeoptimize;
+    private final SharedPreferences.OnSharedPreferenceChangeListener changes = (prefs, key) -> {
+        if (key == null || ModuleSettings.SMALL_WINDOW_LIMIT_ENABLED.equals(key)
+                || ModuleSettings.SMALL_WINDOW_LIMIT.equals(key)) {
+            readPrefs();
+            if (limitEnabled && !hooksInstalled) {
+                try { installHooks(); }
+                catch (ReflectiveOperationException | RuntimeException | LinkageError error) { reportCountingError(error); }
+            }
+        }
+    };
     private final ThreadLocal<Trim> trimming = new ThreadLocal<>();
     private Field displayArea;
     private Field activityComponent, launchedFromPackage, taskSupervisor;
@@ -26,10 +42,30 @@ final class SmallWindowLimitHooks {
 
     SmallWindowLimitHooks(SharedPreferences preferences, BiConsumer<String, Throwable> log) {
         this.preferences = preferences; this.log = log;
+        readPrefs();
+    }
+
+    private void readPrefs() {
+        limitEnabled = preferences.getBoolean(ModuleSettings.SMALL_WINDOW_LIMIT_ENABLED, false);
+        limitCount = Math.max(1, Math.min(ModuleSettings.SMALL_WINDOW_LIMIT_MAX,
+                preferences.getInt(ModuleSettings.SMALL_WINDOW_LIMIT, ModuleSettings.SMALL_WINDOW_LIMIT_DEFAULT)));
     }
 
     void install(ClassLoader loader, SignalHooks.Installer installer, Consumer<Method> deoptimize)
             throws ReflectiveOperationException {
+        this.savedLoader = loader;
+        this.savedInstaller = installer;
+        this.savedDeoptimize = deoptimize;
+        preferences.registerOnSharedPreferenceChangeListener(changes);
+        if (limitEnabled) installHooks();
+    }
+
+    private synchronized void installHooks() throws ReflectiveOperationException {
+        if (hooksInstalled || savedLoader == null) return;
+        hooksInstalled = true;
+        ClassLoader loader = savedLoader;
+        SignalHooks.Installer installer = savedInstaller;
+        Consumer<Method> deoptimize = savedDeoptimize;
         Class<?> task = loader.loadClass(WM + "Task");
         Class<?> container = loader.loadClass(WM + "WindowContainer");
         Class<?> base = loader.loadClass(WM + "FlymeWindowControllerBase");
@@ -359,7 +395,7 @@ final class SmallWindowLimitHooks {
     }
 
     private boolean enabled() {
-        return preferences.getBoolean(ModuleSettings.SMALL_WINDOW_LIMIT_ENABLED, false);
+        return limitEnabled;
     }
 
     private boolean isFloating(Object task) throws ReflectiveOperationException {
@@ -402,8 +438,7 @@ final class SmallWindowLimitHooks {
             Object child = asTask.invoke(childAt.invoke(area, i));
             if (child != null) ordered.add(child);
         }
-        int limit = Math.max(1, Math.min(ModuleSettings.SMALL_WINDOW_LIMIT_MAX,
-                preferences.getInt(ModuleSettings.SMALL_WINDOW_LIMIT, ModuleSettings.SMALL_WINDOW_LIMIT_DEFAULT)));
+        int limit = limitCount;
         return retain(ordered, incoming, candidate, limit, value -> {
             try { return ((Number) mode.invoke(value)).intValue(); }
             catch (ReflectiveOperationException error) { throw new IllegalStateException(error); }

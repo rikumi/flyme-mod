@@ -268,18 +268,28 @@ final class StackedRecentsHooks {
         installer.hook(RECENTS, "dispatchDraw", chain -> {
             ViewGroup view = (ViewGroup) chain.getThisObject();
             settings.accept(view.getContext());
+            boolean isActive = false;
             try {
-                if (active(view)) {
+                isActive = active(view);
+                if (isActive) {
+                    State state = state(view);
                     // Advance native edge physics once, before mapping its displacement.
-                    state(view).overScroll = ((Number) overScroll.invoke(view)).floatValue();
-                    render(view);
+                    float nextOverScroll = ((Number) overScroll.invoke(view)).floatValue();
+                    int currentScroll = state.horizontal ? view.getScrollX() : view.getScrollY();
+                    boolean skipRender = state.renderedThisFrame && !state.dirty
+                            && state.overScroll == nextOverScroll
+                            && state.renderedScroll == currentScroll;
+                    state.overScroll = nextOverScroll;
+                    state.renderedThisFrame = false;
+                    if (!skipRender) render(view);
                 } else restore(view, false);
             } catch (ReflectiveOperationException | RuntimeException error) {
+                isActive = false;
                 restore(view, true);
                 log.accept("Cannot render Flyme stacked recents", error);
             }
             State state = states.get(view);
-            if (state == null || !active(view)) return chain.proceed();
+            if (state == null || !isActive) return chain.proceed();
             state.drawing = true;
             try { return chain.proceed(); }
             finally { state.drawing = false; }
@@ -296,6 +306,7 @@ final class StackedRecentsHooks {
             return state != null && state.drawing ? 0f : chain.proceed();
         });
         installer.hook("android.view.ViewGroup", "drawChild", chain -> {
+            if (states.isEmpty() || !enabled.getAsBoolean()) return chain.proceed();
             ViewGroup parent = (ViewGroup) chain.getThisObject();
 
             if (!recentsType.isInstance(parent)) return chain.proceed();
@@ -313,7 +324,7 @@ final class StackedRecentsHooks {
             card.bounds.set(0, 0, child.getWidth(), child.getHeight());
             child.getMatrix().mapRect(card.bounds);
             card.bounds.offset(child.getLeft(), child.getTop());
-            int padding = (int) Math.ceil(card.blur * .5f * parent.getResources().getDisplayMetrics().density * 3f) + 2;
+            int padding = (int) Math.ceil(card.blur * parent.getResources().getDisplayMetrics().density * 3f) + 2;
             int left = (int) Math.floor(card.bounds.left) - padding;
             int top = (int) Math.floor(card.bounds.top) - padding;
             int right = (int) Math.ceil(card.bounds.right) + padding;
@@ -403,22 +414,6 @@ final class StackedRecentsHooks {
                 matrix.postTranslate(surface.targetBounds.left - surface.bounds.left,
                         surface.targetBounds.top - surface.bounds.top);
             }
-            State state = states.get(view);
-            if (state != null && state.entryProgress >= .95f) {
-                int stage = !state.entryFinished ? 1 : state.handoffProgress < 1f ? 2 : 4;
-                if ((surface.loggedStages & stage) == 0) {
-                    surface.loggedStages |= stage;
-                    surface.correctedBounds.set((Rect) surfaceCrop.get(chain.getThisObject()));
-                    matrix.mapRect(surface.correctedBounds);
-                    log.accept("StackedRecents surface stage=" + stage + " frames=" + surface.frames
-                            + " submissions=" + surface.submissions + " progress=" + state.entryProgress
-                            + " nativeSize=" + surface.bounds.width() + "x" + surface.bounds.height()
-                            + " targetSize=" + surface.targetBounds.width() + "x" + surface.targetBounds.height()
-                            + " correctedSize=" + surface.correctedBounds.width() + "x" + surface.correctedBounds.height()
-                            + " taskScale=" + task.getScaleX() + "," + task.getScaleY()
-                            + " parentScale=" + view.getScaleX() + "," + view.getScaleY(), null);
-                }
-            }
             boolean previousCorrection = surface.builderCorrecting;
             surface.builderCorrecting = true;
             try { return chain.proceed(); }
@@ -466,8 +461,9 @@ final class StackedRecentsHooks {
         for (String setter : new String[]{"setScaleX", "setScaleY"}) {
             boolean horizontal = setter.equals("setScaleX");
             installer.hook("android.view.View", setter, chain -> {
+                if (states.isEmpty() || !enabled.getAsBoolean()) return chain.proceed();
                 View view = (View) chain.getThisObject();
-                if (!taskType.isInstance(view) || !enabled.getAsBoolean()) return chain.proceed();
+                if (!taskType.isInstance(view)) return chain.proceed();
                 Card card = cards.get(view);
                 if (card != null && card.writingScale) return chain.proceed();
                 State state = states.get(view.getParent());
@@ -499,10 +495,11 @@ final class StackedRecentsHooks {
             }, float.class);
         }
         installer.hook("android.view.View", "setTranslationZ", chain -> {
+            if (cards.isEmpty() || !enabled.getAsBoolean()) return chain.proceed();
             View task = (View) chain.getThisObject();
             if (!taskType.isInstance(task)) return chain.proceed();
             Card card = cards.get(task);
-            if (card == null || card.writingZ || !enabled.getAsBoolean()
+            if (card == null || card.writingZ
                     || !(task.getParent() instanceof View parent) || !active(parent)) return chain.proceed();
 
             return chain.proceed(new Object[]{card.projectedZ});
@@ -510,10 +507,11 @@ final class StackedRecentsHooks {
         for (String setter : new String[]{"setTranslationX", "setTranslationY"}) {
             boolean horizontal = setter.equals("setTranslationX");
             installer.hook("android.view.View", setter, chain -> {
+                if (cards.isEmpty() || !enabled.getAsBoolean()) return chain.proceed();
                 View task = (View) chain.getThisObject();
                 if (!taskType.isInstance(task)) return chain.proceed();
                 Card card = cards.get(task);
-                if (card == null || card.writingTranslation || !enabled.getAsBoolean()
+                if (card == null || card.writingTranslation
                         || !(task.getParent() instanceof View parent) || !active(parent)) return chain.proceed();
                 float value = (Float) chain.getArg(0);
                 State state = states.get(parent);
@@ -576,7 +574,7 @@ final class StackedRecentsHooks {
             });
         }
         installer.hook(FACTORY, "apply", chain -> {
-            if (!alphaType.isInstance(chain.getThisObject())) return chain.proceed();
+            if (cards.isEmpty() || !alphaType.isInstance(chain.getThisObject())) return chain.proceed();
             Object target = alphaTarget.get(chain.getThisObject());
             Card card = cards.get(target);
             if (card == null) return chain.proceed();
@@ -943,6 +941,8 @@ final class StackedRecentsHooks {
             try {
 
                 render((ViewGroup) current);
+                state.renderedThisFrame = true;
+                state.renderedScroll = state.horizontal ? current.getScrollX() : current.getScrollY();
                 if (state.entryProgress != 1f || state.entryFinished) dispatchScroll.invoke(current);
             } catch (ReflectiveOperationException error) {
                 log.accept("Cannot update stacked-recents entry frame", error);
@@ -999,6 +999,8 @@ final class StackedRecentsHooks {
                     state.handoffProgress = progress;
                     try {
                         render((ViewGroup) parent);
+                        state.renderedThisFrame = true;
+                        state.renderedScroll = state.horizontal ? parent.getScrollX() : parent.getScrollY();
                         dispatchScroll.invoke(parent);
                     } catch (ReflectiveOperationException error) {
                         log.accept("Cannot settle stacked-recents geometry", error);
@@ -1057,7 +1059,12 @@ final class StackedRecentsHooks {
             ViewGroup group = owner.get();
             if (group == null || states.get(group) != state || state.dismissToken != token || !enabled.getAsBoolean()) return;
             state.dismissProgress = (Float) animation.getAnimatedValue();
-            try { render(group); dispatchScroll.invoke(group); }
+            try {
+                render(group);
+                state.renderedThisFrame = true;
+                state.renderedScroll = state.horizontal ? group.getScrollX() : group.getScrollY();
+                dispatchScroll.invoke(group);
+            }
             catch (ReflectiveOperationException error) { log.accept("Cannot project remaining task positions", error); }
             group.invalidate();
         });
@@ -1103,7 +1110,7 @@ final class StackedRecentsHooks {
         float density = view.getResources().getDisplayMetrics().density;
         if (state.dirty || state.childCount != view.getChildCount() || state.density != density) {
             restoreCards(state);
-            if (state.density != density) state.effects = new RenderEffect[25];
+            if (state.density != density) state.effects = new RenderEffect[14];
             state.density = density;
             state.horizontal = (Integer) primaryAxis.invoke(orientationHandler.invoke(view), 1, 0) == 1;
             state.childCount = view.getChildCount();
@@ -1121,7 +1128,7 @@ final class StackedRecentsHooks {
             state.step = state.items.size() > 1
                     ? Math.abs(state.items.get(1).scroll - state.items.get(0).scroll) : (state.horizontal ? view.getWidth() : view.getHeight());
             state.dirty = state.items.isEmpty() || state.step <= 0;
-            if (!state.dirty) loadVisible.invoke(view, 15);
+            if (!state.dirty) scheduleLoadVisible(view, state);
         }
         if (state.dirty) return;
         if (!state.clippingChanged) {
@@ -1266,40 +1273,37 @@ final class StackedRecentsHooks {
             writeZ(child, card, card.z + Math.max(0f, Math.min(8f, distance + 4f)) * density * strength);
 
             int blur = launching ? card.blur : state.blurProgress < 1f ? 0
-                    : Math.round((entering ? StackedRecentsGeometry.blurDp(distance) : projection.blur) * fullscreenStrength * 2f);
+                    : Math.min(state.effects.length - 1, Math.round((entering ? StackedRecentsGeometry.blurDp(distance) : projection.blur) * fullscreenStrength));
             if (card.blur != blur) {
                 card.blur = blur;
                 if (blur == 0) card.effect = null;
                 child.setClipToOutline(blur == 0 && card.clipOutline);
                 if (blur > 0) {
                     if (state.effects[blur] == null) {
-                        float radius = blur * .5f * density;
+                        float radius = blur * density;
                         state.effects[blur] = RenderEffect.createBlurEffect(radius, radius, Shader.TileMode.DECAL);
                     }
                     card.effect = state.effects[blur];
                 }
             }
         }
-        if (state.entryStarted && state.entryProgress >= .95f) {
-            int stage = !state.entryFinished ? 1 : state.handoffProgress < 1f ? 2 : 4;
-            if ((state.loggedStages & stage) == 0) {
-                state.loggedStages |= stage;
-                int index = (Integer) runningIndex.invoke(view);
-                View running = index >= 0 && index < view.getChildCount() ? view.getChildAt(index) : null;
-                Card runningCard = cards.get(running);
-                if (runningCard != null) {
-                    log.accept("StackedRecents card stage=" + stage + " progress=" + state.entryProgress
-                            + " page=" + state.entryPage + " scroll=" + (state.horizontal ? view.getScrollX() : view.getScrollY())
-                            + " pageScroll=" + runningCard.scroll
-                            + " nativeScale=" + runningCard.scaleX + "," + runningCard.scaleY
-                            + " renderedScale=" + running.getScaleX() + "," + running.getScaleY()
-                            + " parentScale=" + view.getScaleX() + "," + view.getScaleY()
-                            + " size=" + running.getWidth() + "x" + running.getHeight()
-                            + " fullscreen=" + fullscreen.getFloat(view), null);
-                }
+        if (visibilityChanged) scheduleLoadVisible(view, state);
+    }
+
+    private void scheduleLoadVisible(ViewGroup view, State state) {
+        if (state.pendingLoadVisible) return;
+        state.pendingLoadVisible = true;
+        WeakReference<ViewGroup> ref = new WeakReference<>(view);
+        view.post(() -> {
+            state.pendingLoadVisible = false;
+            ViewGroup target = ref.get();
+            if (target == null || states.get(target) != state) return;
+            try {
+                if (active(target)) loadVisible.invoke(target, 15);
+            } catch (ReflectiveOperationException | RuntimeException error) {
+                log.accept("Cannot load visible stacked recents thumbnails", error);
             }
-        }
-        if (visibilityChanged) loadVisible.invoke(view, 15);
+        });
     }
 
     private void restore(View view, boolean remove) {
@@ -1359,12 +1363,12 @@ final class StackedRecentsHooks {
 
     private static final class State {
         final ArrayList<Card> items = new ArrayList<>();
-        RenderEffect[] effects = new RenderEffect[25];
+        RenderEffect[] effects = new RenderEffect[14];
         boolean dirty = true, pendingFocus, fromHome, horizontal = true;
-        boolean batchingEntryScroll;
+        boolean batchingEntryScroll, renderedThisFrame, pendingLoadVisible;
         boolean clippingChanged, clipChildren, clipPadding, drawing, entryStarted, nativeEntryEnded, entrySettled;
         float overScroll, entryTargetScroll;
-        int entryPage = -1;
+        int entryPage = -1, renderedScroll;
         boolean entryFinished = true;
         float entryProgress = 1f, blurProgress = 1f, handoffProgress = 1f;
         ValueAnimator entryAnimator, blurAnimator;

@@ -28,13 +28,24 @@ import java.util.concurrent.Executors;
 import java.util.function.UnaryOperator;
 
 final class SystemIconPackClient {
-    private static final ThreadLocal<Integer> nativeDepth=ThreadLocal.withInitial(()->0);
-    static boolean isNative() { return nativeDepth.get()>0; }
-    static NativeScope nativeScope() { return new NativeScope(); }
+    private static final ThreadLocal<int[]> nativeDepth = new ThreadLocal<>();
+    private static final NativeScope SCOPE = new NativeScope();
+    static boolean isNative() {
+        int[] depth = nativeDepth.get();
+        return depth != null && depth[0] > 0;
+    }
+    static NativeScope nativeScope() {
+        int[] depth = nativeDepth.get();
+        if (depth == null) nativeDepth.set(new int[]{1});
+        else depth[0]++;
+        return SCOPE;
+    }
     static final class NativeScope implements AutoCloseable {
-        final int previous=nativeDepth.get();
-        NativeScope() { nativeDepth.set(previous+1); }
-        @Override public void close() { if(previous==0) nativeDepth.remove(); else nativeDepth.set(previous); }
+        @Override public void close() {
+            int[] depth = nativeDepth.get();
+            if (depth == null) return;
+            if (--depth[0] <= 0) nativeDepth.remove();
+        }
     }
     private static final LruCache<String,Bitmap> images=new LruCache<>(16*1024*1024) {
         @Override protected int sizeOf(String key,Bitmap bitmap) { return bitmap.getAllocationByteCount(); }
@@ -128,10 +139,15 @@ final class SystemIconPackClient {
         }
         void refresh() {
             boolean enabled=settings!=null && settings.getBoolean(ModuleSettings.SYSTEM_ICON_PACK, false);
-            Drawable next=enabled?lookup(context,pkg,component,user,density):null;
-            Bitmap pixels=next instanceof BitmapDrawable?((BitmapDrawable)next).getBitmap():null;
+            Bitmap pixels=enabled?lookupBitmap(context,pkg,component,user):null;
             if(pixels==shown) return;
             shown=pixels;
+            Drawable next=null;
+            if(pixels!=null) {
+                BitmapDrawable drawable=new BitmapDrawable(context.getResources(),pixels);
+                if(density>0) drawable.setTargetDensity(density);
+                next=drawable.mutate();
+            }
             setDrawable(next==null?original:badge.apply(next));
             super.setAlpha(alpha);
             if(tintSet) super.setTintList(tint);
@@ -145,14 +161,17 @@ final class SystemIconPackClient {
         @Override public void setTintList(ColorStateList tint) { this.tint=tint; tintSet=true; super.setTintList(tint); }
         @Override public void setTintMode(PorterDuff.Mode mode) { this.mode=mode; super.setTintMode(mode); }
     }
-    static Drawable lookup(Context context,String pkg,String component,int user,int density) {
+    private static Bitmap lookupBitmap(Context context,String pkg,String component,int user) {
         if(context==null || pkg==null || isNative()) return null;
         if(application==null) {
             Context app=context.getApplicationContext();
             if(app==null) return null;
             application=app;
         }
-        Bitmap bitmap=cache.get(new Request(pkg,component,user));
+        return cache.get(new Request(pkg,component,user));
+    }
+    static Drawable lookup(Context context,String pkg,String component,int user,int density) {
+        Bitmap bitmap=lookupBitmap(context,pkg,component,user);
         if(bitmap==null) return null;
         BitmapDrawable drawable=new BitmapDrawable(context.getResources(),bitmap);
         if(density>0) drawable.setTargetDensity(density);
@@ -169,7 +188,7 @@ final class SystemIconPackClient {
             Bundle result=context.getContentResolver().call(SystemIconPackStore.URI,"lookup",request.pkg,args);
             if(result==null) return new SystemIconPackCache.Result<>(null,1,1000);
             String file=result.getString("file");
-            if(file==null) return new SystemIconPackCache.Result<>(null,1,result.containsKey("generation")?30000:1000);
+            if(file==null) return new SystemIconPackCache.Result<>(null,1,result.containsKey("generation")?600000:1000);
             Bitmap bitmap=images.get(file);
             if(bitmap==null) {
                 try(InputStream input=context.getContentResolver().openInputStream(SystemIconPackStore.URI.buildUpon().appendEncodedPath(file).build())) {
@@ -179,7 +198,7 @@ final class SystemIconPackClient {
                 bitmap.setDensity(result.getInt("density"));
                 images.put(file,bitmap);
             }
-            return new SystemIconPackCache.Result<>(bitmap,bitmap.getAllocationByteCount(),30000);
+            return new SystemIconPackCache.Result<>(bitmap,bitmap.getAllocationByteCount(),600000);
         } catch(Exception | LinkageError unavailable) { return new SystemIconPackCache.Result<>(null,1,1000); }
     }
     static Drawable applicationIcon(Context context,ApplicationInfo app) {

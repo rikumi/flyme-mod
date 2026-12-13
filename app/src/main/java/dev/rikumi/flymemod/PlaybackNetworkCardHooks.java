@@ -110,6 +110,7 @@ final class PlaybackNetworkCardHooks {
             return chain.proceed();
         });
         installer.hook(View.class.getName(),"setVisibility",chain->{
+            if (hidden.isEmpty()) return chain.proceed();
             View view=(View)chain.getThisObject();
             if (!Boolean.TRUE.equals(writingVisibility.get()) && hidden.containsKey(view)) {
                 hidden.put(view,(Integer)chain.getArg(0));
@@ -119,24 +120,27 @@ final class PlaybackNetworkCardHooks {
         },int.class);
         installer.hook(PAGES,"onMeasure",chain->{
             Panel state=owner((View)chain.getThisObject());
+            if (state == null) return chain.proceed();
+            settings.accept(((View)chain.getThisObject()).getContext());
+            int currentMode = mode.getAsInt();
+            if (currentMode != 2 && lastMode == currentMode && !state.active && state.binding == null) {
+                return chain.proceed();
+            }
             Object[] args=chain.getArgs().toArray();
-            if (state!=null) {
-                settings.accept(((View)chain.getThisObject()).getContext());
-                try {
-                    if (lastMode!=mode.getAsInt()) { idle.restoreAll(); lastMode=mode.getAsInt(); }
-                    state.prepare();
-                    if (state.active && state.binding!=null) {
-                        Binding b=state.binding;
-                        calculateCells.invoke(b.grid,View.MeasureSpec.getSize((Integer)args[0]),View.MeasureSpec.getSize((Integer)args[1]));
-                        int rows=Math.max(gridRows.getInt(null),state.rows);
-                        int height=rows*(cellHeight.getInt(b.grid)+gapY.getInt(b.grid))-gapY.getInt(b.grid)
-                                +b.grid.getPaddingTop()+b.grid.getPaddingBottom()
-                                +((View)chain.getThisObject()).getPaddingTop()+((View)chain.getThisObject()).getPaddingBottom();
-                        if (height>0) args[1]=View.MeasureSpec.makeMeasureSpec(height,View.MeasureSpec.EXACTLY);
-                    }
-                } catch (ReflectiveOperationException | RuntimeException error) {
-                    log.accept("Cannot prepare playback network layout",error); state.restore(true);
+            try {
+                if (lastMode!=currentMode) { idle.restoreAll(); lastMode=currentMode; }
+                state.prepare();
+                if (state.active && state.binding!=null) {
+                    Binding b=state.binding;
+                    calculateCells.invoke(b.grid,View.MeasureSpec.getSize((Integer)args[0]),View.MeasureSpec.getSize((Integer)args[1]));
+                    int rows=Math.max(gridRows.getInt(null),state.rows);
+                    int height=rows*(cellHeight.getInt(b.grid)+gapY.getInt(b.grid))-gapY.getInt(b.grid)
+                            +b.grid.getPaddingTop()+b.grid.getPaddingBottom()
+                            +((View)chain.getThisObject()).getPaddingTop()+((View)chain.getThisObject()).getPaddingBottom();
+                    if (height>0) args[1]=View.MeasureSpec.makeMeasureSpec(height,View.MeasureSpec.EXACTLY);
                 }
+            } catch (ReflectiveOperationException | RuntimeException error) {
+                log.accept("Cannot prepare playback network layout",error); state.restore(true);
             }
             return chain.proceed(args);
         },int.class,int.class);
@@ -177,10 +181,15 @@ final class PlaybackNetworkCardHooks {
     }
     private void startPolling() {
         if (polling || mode.getAsInt()!=2) return;
-        boolean attached=false;
-        for (View panel:panels.keySet()) attached|=panel.isAttachedToWindow();
+        boolean attached=false, shown=false;
+        for (View panel:panels.keySet()) {
+            if (panel != null && panel.isAttachedToWindow()) {
+                attached = true;
+                if (panel.isShown()) shown = true;
+            }
+        }
         if (!attached) return;
-        polling=true; handler.postDelayed(()->{polling=false;scheduleRefresh();},1000);
+        polling=true; handler.postDelayed(()->{polling=false;scheduleRefresh();}, shown ? 1000 : 4000);
     }
     private Panel panel(View view) { WeakReference<Panel> ref=panels.get(view); return ref==null?null:ref.get(); }
     private Panel owner(View view) {

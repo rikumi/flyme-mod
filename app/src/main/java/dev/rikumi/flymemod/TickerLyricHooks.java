@@ -31,6 +31,7 @@ final class TickerLyricHooks {
     private Method cutoutMethod;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final Map<Object, View> tickers = new WeakHashMap<>();
+    private final java.util.Set<View> tickerViews = java.util.Collections.newSetFromMap(new WeakHashMap<>());
 
     private final Map<View, Boolean> exitingHidden = new WeakHashMap<>();
     private final Map<View, Float> textAlpha = new WeakHashMap<>();
@@ -52,6 +53,7 @@ final class TickerLyricHooks {
             Object result=chain.proceed();
             View view=(View)chain.getArg(0);
             tickers.put(chain.getThisObject(),view);
+            tickerViews.add(view);
             view.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob)->{if(l!=ol||t!=ot||r!=or||b!=ob)refresh();});
             if(context==null){
                 context=view.getContext(); settings.accept(context);
@@ -137,8 +139,9 @@ final class TickerLyricHooks {
             return chain.proceed(args);
         },boolean.class,int.class,int.class,int.class,boolean.class,boolean.class,int.class);
         installer.hook("android.widget.LinearLayout","onMeasure",chain->{
+            if(!leftOnly.getAsBoolean()||tickerViews.isEmpty())return chain.proceed();
             View view=(View)chain.getThisObject();
-            if(!leftOnly.getAsBoolean()||!tickers.containsValue(view))return chain.proceed();
+            if(!tickerViews.contains(view))return chain.proceed();
             WindowInsets insets=view.getRootWindowInsets();
             if(insets==null||insets.getDisplayCutout()==null)return chain.proceed();
             Rect hole=insets.getDisplayCutout().getBoundingRectTop();

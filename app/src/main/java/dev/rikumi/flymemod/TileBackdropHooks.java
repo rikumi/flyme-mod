@@ -178,7 +178,9 @@ final class TileBackdropHooks {
     private final Field stackClipping, stackClipLeft, stackClipTop, stackClipRight, stackClipBottom;
     private final Class<?> notificationOutline;
     private final Method rowNeedsClip, rowCustomClip, rowClip;
+    private static final Map<Long, float[]> CURVE_CACHE = new ConcurrentHashMap<>();
     private final Map<View, WeakReference<State>> states = new WeakHashMap<>();
+    private boolean prewarmAttachScheduled;
     private boolean detailShowing;
     private final TileBackdropBatch batchCompositor;
     private volatile boolean batchFailed;
@@ -270,6 +272,7 @@ final class TileBackdropHooks {
 
     void install(SignalHooks.Installer installer, Consumer<Method> deoptimize) throws ReflectiveOperationException {
         if (batchCompositor != null) batchCompositor.install(installer);
+        ShadeMotionBudget.addSettledListener(this::refresh);
         for(String host:new String[]{"com.android.systemui.qs.QSTileHost","com.android.systemui.qs.QSHostAdapter"}) {
             notificationBackground.getClassLoader().loadClass(host).getDeclaredMethod("setShowingDetail",boolean.class);
             installer.hook(host,"setShowingDetail",chain->{
@@ -281,7 +284,8 @@ final class TileBackdropHooks {
         installPositionUpdateOptimization(installer);
         try {
             new BackdropSnapshotCache().install(trackerNode.getDeclaringClass().getClassLoader(),
-                    liveShaderIds, installer, deoptimize, log);
+                    liveShaderIds, batchCompositor != null ? batchCompositor::bindRegion : null,
+                    installer, deoptimize, log);
         } catch (ReflectiveOperationException | RuntimeException error) {
             log.accept("Cannot install backdrop snapshot cache", error);
         }
@@ -461,6 +465,45 @@ final class TileBackdropHooks {
             State state = reference.get();
             if (state != null) state.update();
         }
+        schedulePrewarmAttach();
+    }
+
+    private void schedulePrewarmAttach() {
+        if (prewarmAttachScheduled || batchCompositor == null || batchFailed) return;
+        if (!(enabled.getAsBoolean() || notificationsEnabled.getAsBoolean())) return;
+        prewarmAttachScheduled = true;
+        android.os.Looper.getMainLooper().getQueue().addIdleHandler(() -> {
+            prewarmAttachScheduled = false;
+            if (batchCompositor == null || batchFailed) return false;
+            if (!(enabled.getAsBoolean() || notificationsEnabled.getAsBoolean())) return false;
+            int budget = 4;
+            boolean remaining = false;
+            for (WeakReference<State> ref : states.values()) {
+                State state = ref.get();
+                if (state == null || !state.needsPrewarmAttach()) continue;
+                if (budget > 0) {
+                    state.prewarmAttach();
+                    budget--;
+                } else {
+                    remaining = true;
+                    break;
+                }
+            }
+            if (remaining) {
+                prewarmAttachScheduled = true;
+                return true;
+            }
+            return false;
+        });
+    }
+
+    private float[] cachedCurvePoints(float radius, float smoothing) throws ReflectiveOperationException {
+        long key = ((long) Float.floatToIntBits(radius) << 32) | (Float.floatToIntBits(smoothing) & 0xFFFFFFFFL);
+        float[] cached = CURVE_CACHE.get(key);
+        if (cached != null) return cached;
+        float[] points = (float[]) curvePoints.invoke(createCurve.invoke(curveCompanion, radius, smoothing));
+        if (CURVE_CACHE.size() < 64) CURVE_CACHE.put(key, points);
+        return points;
     }
 
     private final class State implements View.OnAttachStateChangeListener, View.OnLayoutChangeListener,
@@ -493,6 +536,8 @@ final class TileBackdropHooks {
         final float[] mappedMediaRadius=new float[2];
         int mediaClipCount;
         final float[] appliedNotificationCorners={-1,-1,-1,-1};
+        final TileBackdropBatch.Tile tileData = new TileBackdropBatch.Tile();
+        long lastClipFrame = -1L;
         final int backgroundId, radiusId;
         State(View view, int networkRole) {
             owner = new WeakReference<>(view); this.networkRole = networkRole;
@@ -502,23 +547,47 @@ final class TileBackdropHooks {
             backgroundId = view.getResources().getIdentifier("background", "id", "com.android.systemui");
             radiusId = slider ? view.getResources().getIdentifier("qs_corner_radius", "dimen", "com.android.systemui") : 0;
         }
+        WeakReference<Object> cachedRoot = new WeakReference<>(null);
+        boolean warmupObserved;
         @Override public void onViewAttachedToWindow(View view) {
 
             if (observer==view.getViewTreeObserver() && observer.isAlive()) return;
             observer = view.getViewTreeObserver(); observer.addOnPreDrawListener(this);
+            cachedRoot.clear();
+            warmupObserved = false;
             observeWarmup(view);
             update();
+            if (effect == null) schedulePrewarmAttach();
         }
         @Override public void onLayoutChange(View view,int left,int top,int right,int bottom,
                 int oldLeft,int oldTop,int oldRight,int oldBottom) {
-
+            if (left == oldLeft && top == oldTop && right == oldRight && bottom == oldBottom && effect != null) return;
             update();
         }
         @Override public void onViewDetachedFromWindow(View view) {
             if (observer != null && observer.isAlive()) observer.removeOnPreDrawListener(this);
-            observer = null; remove(view); failed = false;
+            observer = null; cachedRoot.clear(); warmupObserved = false; remove(view); failed = false;
         }
-        @Override public boolean onPreDraw() { update(); return true; }
+        @Override public boolean onPreDraw() {
+            View view = owner.get();
+            if (view == null) return true;
+            if (!(notification || media ? notificationsEnabled : enabled).getAsBoolean()) {
+                if (effect != null) remove(view);
+                return true;
+            }
+            if (!view.isShown()) {
+                if (effect != null && drawableRenderable) setEffectVisibility(false, 0);
+                return true;
+            }
+            ShadeMotionBudget.beginFrameIfNeeded();
+            if (ShadeMotionBudget.isAnimating() && effect != null && !appliedBounds.isEmpty()
+                    && !ShadeMotionBudget.hasBudget(ShadeMotionBudget.BACKDROP_BUDGET_NANOS)) {
+                ShadeMotionBudget.markDeferred();
+                return true;
+            }
+            update();
+            return true;
+        }
         void remove(View view) {
             if (effect != null) {
                 effect.setVisible(false,false); view.getOverlay().remove(effect);
@@ -534,17 +603,75 @@ final class TileBackdropHooks {
             drawableRenderable = false;
             for(float[] clip:appliedMediaClips)java.util.Arrays.fill(clip,Float.NaN);
         }
+        boolean needsPrewarmAttach() {
+            if (effect != null || failed) return false;
+            View view = owner.get();
+            if (view == null || !view.isAttachedToWindow()) return false;
+            if (!(notification || media ? notificationsEnabled : enabled).getAsBoolean()) return false;
+            boolean split = networkStyle.getAsInt() != 0;
+            if ((networkRole == 1 && split) || (networkRole == 2 && !split)) return false;
+            return true;
+        }
+        void prewarmAttach() {
+            View view = owner.get();
+            if (view == null || effect != null || failed || !view.isAttachedToWindow()) return;
+            if (batchCompositor == null || batchFailed) return;
+            Object root = cachedRoot.get();
+            if (root == null) {
+                try { root = getRoot.invoke(view); }
+                catch (ReflectiveOperationException error) { return; }
+                if (root != null) cachedRoot = new WeakReference<>(root);
+            }
+            if (root == null) return;
+            TileBackdropBatch.Batch ready = batchCompositor.prepare(root);
+            if (ready == null) return;
+            try {
+                Map<Object, Long> registry = media ? mediaEffects : effects;
+                Long id = registry.get(root);
+                if (id == null) {
+                    id = batchCompositor.sourceId(root, media);
+                    if (id == 0) return;
+                    registry.put(root, id);
+                    if (!media) shaderId = id;
+                    liveShaderIds.add(id);
+                }
+                effect = (Drawable) createDrawable.invoke(root, id);
+                batch = ready;
+                batchCompositor.bindTile(effect, tileData);
+                effectRoot = new WeakReference<>(root);
+                synchronized (tileData) { tileData.notification = notification ? 1f : 0f; }
+                effect.setAlpha(0);
+                effect.setVisible(false, false);
+                drawableRenderable = false;
+                view.getOverlay().add(effect);
+                java.util.Arrays.fill(appliedNotificationCorners, -1f);
+            } catch (ReflectiveOperationException | RuntimeException error) {
+                remove(view); failed = true;
+                log.accept("Cannot pre-attach live tile backdrop", error);
+            }
+        }
         void update() {
             View view = owner.get();
             if (view == null) return;
-            if (!(notification || media ? notificationsEnabled : enabled).getAsBoolean() || !view.isAttachedToWindow()) { remove(view); return; }
-            if (batchCompositor == null || batchFailed) { remove(view); return; }
-            observeWarmup(view);
-            Object root;
-            try { root = getRoot.invoke(view); }
-            catch (ReflectiveOperationException error) { log.accept("Cannot find backdrop window", error); return; }
+            if (!(notification || media ? notificationsEnabled : enabled).getAsBoolean() || !view.isAttachedToWindow()) {
+                if (effect != null) remove(view);
+                return;
+            }
+            if (batchCompositor == null || batchFailed) {
+                if (effect != null) remove(view);
+                return;
+            }
+            Object root = cachedRoot.get();
+            if (root == null) {
+                try { root = getRoot.invoke(view); }
+                catch (ReflectiveOperationException error) { log.accept("Cannot find backdrop window", error); return; }
+                if (root != null) cachedRoot = new WeakReference<>(root);
+            }
             batch = root == null ? null : batchCompositor.prepare(root);
-            if (batch == null) return; // Native backgrounds stay in use until GPU presentation confirms warmup.
+            if (batch == null) {
+                if (!warmupObserved) { warmupObserved = true; observeWarmup(view); }
+                return; // Native backgrounds stay in use until GPU presentation confirms warmup.
+            }
             if(!notification&&!media&&networkRole != 3&&detailShowing) {
                 if(effect!=null)setEffectVisibility(false,0);
                 return;
@@ -554,12 +681,24 @@ final class TileBackdropHooks {
             if (failed || view.getWidth() == 0 || view.getHeight() == 0) return;
             try {
                 float alpha = view.getAlpha();
-                if (notification) alpha *= notificationAlpha.getInt(view) / 255f;
-                boolean visible = view.getVisibility() == View.VISIBLE;
+                if (alpha <= 0f || view.getVisibility() != View.VISIBLE) {
+                    if (effect != null) setEffectVisibility(false, 0);
+                    return;
+                }
+                if (notification) {
+                    alpha *= notificationAlpha.getInt(view) / 255f;
+                    if (alpha <= 0f) {
+                        if (effect != null) setEffectVisibility(false, 0);
+                        return;
+                    }
+                }
+                boolean visible = true;
                 for (android.view.ViewParent parent = view.getParent(); parent instanceof View ancestor;
                      parent = ancestor.getParent()) {
-                    alpha *= ancestor.getAlpha();
-                    visible &= ancestor.getVisibility() == View.VISIBLE;
+                    if (ancestor.getVisibility() != View.VISIBLE) { visible = false; break; }
+                    float a = ancestor.getAlpha();
+                    if (a <= 0f) { alpha = 0f; break; }
+                    alpha *= a;
                 }
 
                 if (!visible || alpha <= 0f) {
@@ -578,12 +717,13 @@ final class TileBackdropHooks {
                 }
                 boolean smooth = smoothDrawable.isInstance(background);
                 float radius = 0, smoothing = 0;
+                int cachedNotificationActualHeight = -1;
                 if (notification) {
                     if (background == null) { remove(view); return; }
-
+                    cachedNotificationActualHeight = ((Number)notificationActualHeight.invoke(view)).intValue();
                     NotificationBackdropGeometry.setBounds(bounds, view.getWidth(),
                             ((Number)notificationActualWidth.invoke(view)).intValue(),
-                            ((Number)notificationActualHeight.invoke(view)).intValue(),
+                            cachedNotificationActualHeight,
                             notificationClipBottom.getInt(view), notificationBottomRounded.getBoolean(view),
                             notificationBottomClips.getBoolean(view), notificationExpanding.getBoolean(view),
                             (Boolean)notificationAlignedRight.invoke(view));
@@ -613,14 +753,24 @@ final class TileBackdropHooks {
                     radius = Math.max(0, outline.getRadius());
                 }
                 if (bounds.isEmpty()) { remove(view); return; }
-                updateVisibleBounds(view);
+                boolean motion = ShadeMotionBudget.isAnimating();
+                long frame = ShadeMotionBudget.currentFrameSeq();
+                boolean throttleClip = motion && !notification && !media && effect != null
+                        && !appliedClip.isEmpty() && lastClipFrame >= 0 && (frame - lastClipFrame) < 2;
+                if (throttleClip) {
+                    visibleBounds.set(appliedClip);
+                    ShadeMotionBudget.markDeferred();
+                } else {
+                    updateVisibleBounds(view);
+                    lastClipFrame = frame;
+                }
                 if (bounds.isEmpty() || visibleBounds.isEmpty()) {
                     if (effect != null) setEffectVisibility(false,0);
                     return;
                 }
                 if (notification && !notificationExpanding.getBoolean(view))
                     intersectClip(bounds.left,notificationClipTop.getInt(view),bounds.right,
-                            ((Number)notificationActualHeight.invoke(view)).intValue()-notificationClipBottom.getInt(view));
+                            cachedNotificationActualHeight-notificationClipBottom.getInt(view));
                 if (!notification && !media && networkRole != 3 && corners != null && corners.isEnabled()) {
                     radius = corners.radius(view, bounds.width(), bounds.height());
                     smoothing = smooth ? corners.smoothing(radius, bounds.width(), bounds.height()) : 0f;
@@ -628,6 +778,7 @@ final class TileBackdropHooks {
                 }
                 // A different ViewRoot requires a detach, which already clears effectRoot.
                 if (effectRoot.get() != root) remove(view);
+                boolean dataChanged = false;
                 if (effect == null) {
                     Map<Object,Long> registry=media?mediaEffects:effects;
                     Long id = registry.get(root);
@@ -638,12 +789,16 @@ final class TileBackdropHooks {
                         liveShaderIds.add(id);
                     }
                     effect = (Drawable) createDrawable.invoke(root,id);
-                    if (batchCompositor != null) batch = batchCompositor.prepare(root);
+                    if (batchCompositor != null) {
+                        batch = batchCompositor.prepare(root);
+                        batchCompositor.bindTile(effect, tileData);
+                    }
                     effectRoot = new WeakReference<>(root); view.getOverlay().add(effect);
-                    if (notification) setFloat.invoke(effect,"notificationShape",1f);
+                    synchronized (tileData) { tileData.notification = notification ? 1f : 0f; }
+                    dataChanged = true;
                     java.util.Arrays.fill(appliedNotificationCorners,-1f);
                 }
-                if(media)updateMediaUniforms();
+                if (media) dataChanged |= updateMediaUniforms();
                 if (notification) {
                     float[] radii=(float[])notificationRadii.get(view);
 
@@ -652,63 +807,96 @@ final class TileBackdropHooks {
                     float c=uniform?radius:radii[4], d=uniform?radius:radii[6];
                     if (appliedNotificationCorners[0]!=a || appliedNotificationCorners[1]!=b
                             || appliedNotificationCorners[2]!=c || appliedNotificationCorners[3]!=d) {
-                        setFloat4.invoke(effect,"notificationCorners",a,b,c,d);
+                        synchronized (tileData) {
+                            tileData.notificationCorners[0] = a; tileData.notificationCorners[1] = b;
+                            tileData.notificationCorners[2] = c; tileData.notificationCorners[3] = d;
+                        }
                         appliedNotificationCorners[0]=a; appliedNotificationCorners[1]=b;
                         appliedNotificationCorners[2]=c; appliedNotificationCorners[3]=d;
+                        dataChanged = true;
                     }
                 }
                 if (!appliedBounds.equals(bounds)) {
                     effect.setBounds(bounds);
-                    setFloat2.invoke(effect,"shapeSize",(float)bounds.width(),(float)bounds.height());
-
+                    synchronized (tileData) {
+                        tileData.width = bounds.width();
+                        tileData.height = bounds.height();
+                    }
                     RenderNode tracker = (RenderNode) trackerNode.get(effect);
                     tracker.beginRecording(bounds.width(),bounds.height()); tracker.endRecording();
                     appliedBounds.set(bounds);
                     appliedClip.setEmpty();
                     appliedHole.setEmpty();
                     java.util.Arrays.fill(appliedHoleRadii,Float.NaN);
+                    dataChanged = true;
                 }
                 if (!appliedClip.equals(visibleBounds)) {
-
-                    setFloat4.invoke(effect,"shapeClip",visibleBounds.left-bounds.left,
-                            visibleBounds.top-bounds.top,visibleBounds.right-bounds.left,
-                            visibleBounds.bottom-bounds.top);
+                    synchronized (tileData) {
+                        tileData.clip[0] = visibleBounds.left - bounds.left;
+                        tileData.clip[1] = visibleBounds.top - bounds.top;
+                        tileData.clip[2] = visibleBounds.right - bounds.left;
+                        tileData.clip[3] = visibleBounds.bottom - bounds.top;
+                    }
                     appliedClip.set(visibleBounds);
+                    dataChanged = true;
                 }
                 if (!appliedHole.equals(clipHole) || !java.util.Arrays.equals(appliedHoleRadii,holeRadii)) {
-                    setFloat4.invoke(effect,"clipHole",clipHole.left-bounds.left,clipHole.top-bounds.top,
-                            clipHole.right-bounds.left,clipHole.bottom-bounds.top);
-                    setFloat4.invoke(effect,"clipHoleRadii",holeRadii[0],holeRadii[3],0f,0f);
+                    synchronized (tileData) {
+                        tileData.hole[0] = clipHole.left - bounds.left;
+                        tileData.hole[1] = clipHole.top - bounds.top;
+                        tileData.hole[2] = clipHole.right - bounds.left;
+                        tileData.hole[3] = clipHole.bottom - bounds.top;
+                        tileData.holeRadii[0] = holeRadii[0];
+                        tileData.holeRadii[1] = holeRadii[3];
+                        tileData.holeRadii[2] = 0f;
+                        tileData.holeRadii[3] = 0f;
+                    }
                     appliedHole.set(clipHole);
                     System.arraycopy(holeRadii,0,appliedHoleRadii,0,4);
+                    dataChanged = true;
                 }
                 if (radius != previousRadius || smoothing != previousSmoothness) {
-                    setFloat.invoke(effect,"smoothCorner",smooth ? 1f : 0f);
-                    setFloat.invoke(effect,"cornerRadius",radius);
-                    if (smooth) {
-                        float[] points = (float[]) curvePoints.invoke(createCurve.invoke(curveCompanion, radius, smoothing));
-                        for (int i = 0; i < 4; i++) {
-                            int j = i*4;
-                            setFloat4.invoke(effect,"corner"+i, points[j], points[j+1],
-                                    j+2 < points.length ? points[j+2] : 0f, j+3 < points.length ? points[j+3] : 0f);
+                    float[] points = smooth ? cachedCurvePoints(radius, smoothing) : null;
+                    synchronized (tileData) {
+                        tileData.smooth = smooth ? 1f : 0f;
+                        tileData.radius = radius;
+                        if (points != null) {
+                            for (int i = 0; i < 4; i++) {
+                                int j = i * 4;
+                                float[] dst = tileData.corners[i];
+                                dst[0] = points[j];
+                                dst[1] = points[j + 1];
+                                dst[2] = j + 2 < points.length ? points[j + 2] : 0f;
+                                dst[3] = j + 3 < points.length ? points[j + 3] : 0f;
+                            }
                         }
                     }
                     previousRadius = radius; previousSmoothness = smoothing;
+                    dataChanged = true;
                 }
                 visible = !visibleBounds.isEmpty();
                 float saturation = (float) Math.max(0.0, Math.min(1.0,
                         (notification || media ? notificationSaturation : saturationAmount).getAsDouble()));
                 if (saturation != previousSaturation) {
-                    setFloat.invoke(effect,"saturationAmount",saturation);
+                    synchronized (tileData) { tileData.saturation = saturation; }
                     previousSaturation = saturation;
+                    dataChanged = true;
                 }
                 float brightnessBoost = (view.getResources().getConfiguration().uiMode
                         & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES ? .1f : 0f;
                 if (brightnessBoost != previousBrightnessBoost) {
-                    setFloat.invoke(effect,"brightnessBoost",brightnessBoost);
+                    synchronized (tileData) { tileData.brightnessBoost = brightnessBoost; }
                     previousBrightnessBoost = brightnessBoost;
+                    dataChanged = true;
+                }
+                if (dataChanged && batchCompositor != null) {
+                    batchCompositor.markDirty();
                 }
                 setEffectVisibility(visible,Math.round(Math.max(0f,Math.min(1f,alpha))*255));
+                if (dataChanged && drawableRenderable) {
+                    if (!motion) effect.invalidateSelf();
+                    else ShadeMotionBudget.markDeferred();
+                }
                 if (visible && alpha > 0.99f && reportedTypes.add(view.getClass().getName()))
                     trace.accept("Live tile backdrop compositor attached: view=" + view.getClass().getSimpleName()
                             + ", bounds=" + bounds + ", saturation=" + (1f+saturation)
@@ -734,15 +922,28 @@ final class TileBackdropHooks {
             clipHole.setEmpty(); java.util.Arrays.fill(holeRadii,0f);
             if (view.getClipBounds(clipRect)) intersectClip(clipRect.left,clipRect.top,clipRect.right,clipRect.bottom);
             mediaClipCount=0;
-            toAncestor.reset();
+            boolean hasTransform = false;
+            float offsetX = 0f, offsetY = 0f;
             if(media) {
                 Rect transitionClip=(Rect)transitionBounds.get(view);
                 intersectClip(transitionClip.left,transitionClip.top,transitionClip.right,transitionClip.bottom);
             }
             for (View child=view; child.getParent() instanceof View ancestor; child=ancestor) {
-                toAncestor.postConcat(child.getMatrix());
-                toAncestor.postTranslate(child.getLeft()-ancestor.getScrollX(),child.getTop()-ancestor.getScrollY());
-                if (!toAncestor.invert(fromAncestor)) { visibleBounds.setEmpty(); return; }
+                Matrix childMatrix = child.getMatrix();
+                int dx = child.getLeft() - ancestor.getScrollX();
+                int dy = child.getTop() - ancestor.getScrollY();
+                if (!hasTransform && childMatrix.isIdentity()) {
+                    offsetX += dx;
+                    offsetY += dy;
+                } else {
+                    if (!hasTransform) {
+                        toAncestor.setTranslate(offsetX, offsetY);
+                        hasTransform = true;
+                    }
+                    toAncestor.postConcat(childMatrix);
+                    toAncestor.postTranslate(dx, dy);
+                    if (!toAncestor.invert(fromAncestor)) { visibleBounds.setEmpty(); return; }
+                }
                 if ((notification || media) && notificationOutline.isInstance(ancestor)
                         && (Boolean)rowNeedsClip.invoke(ancestor,child)) {
 
@@ -750,96 +951,125 @@ final class TileBackdropHooks {
                     if (path==null) path=(Path)rowClip.invoke(ancestor,false);
                     if (path.isEmpty()) {visibleBounds.setEmpty();return;}
                     path.computeBounds(ancestorBounds,true);
-                    fromAncestor.mapRect(ancestorBounds);
+                    if (hasTransform) fromAncestor.mapRect(ancestorBounds);
+                    else ancestorBounds.offset(-offsetX, -offsetY);
                     if(notification)NotificationBackdropGeometry.clipSides(bounds,ancestorBounds.left,ancestorBounds.right);
                     intersectClip(ancestorBounds.left,ancestorBounds.top,ancestorBounds.right,ancestorBounds.bottom);
                     if (bounds.isEmpty()) {visibleBounds.setEmpty();return;}
                 }
                 if (notification && notificationStack.isInstance(ancestor) && stackClipping.getBoolean(ancestor))
                     mapClip(stackClipLeft.getInt(ancestor),stackClipTop.getInt(ancestor),
-                            stackClipRight.getInt(ancestor),stackClipBottom.getInt(ancestor));
+                            stackClipRight.getInt(ancestor),stackClipBottom.getInt(ancestor),hasTransform,offsetX,offsetY);
                 if(media){
                     if(notificationStack.isInstance(ancestor)&&stackClipping.getBoolean(ancestor)){
                         Path path=(Path)stackMediaPath.get(ancestor);
                         if(path.isEmpty()){visibleBounds.setEmpty();return;}
                         path.computeBounds(ancestorBounds,true);
                         float[] radii=(float[])stackMediaRadii.get(ancestor);
-                        addMediaClip(ancestorBounds.left,ancestorBounds.top,ancestorBounds.right,ancestorBounds.bottom,radii[0],radii[4]);
+                        addMediaClip(ancestorBounds.left,ancestorBounds.top,ancestorBounds.right,ancestorBounds.bottom,radii[0],radii[4],hasTransform,offsetX,offsetY);
                     }
                     if(transitionClass.isInstance(ancestor)){
-                        Rect clip=(Rect)transitionBounds.get(ancestor);mapClip(clip.left,clip.top,clip.right,clip.bottom);
+                        Rect clip=(Rect)transitionBounds.get(ancestor);mapClip(clip.left,clip.top,clip.right,clip.bottom,hasTransform,offsetX,offsetY);
                     }
                     if(mediaContainerClass.isInstance(ancestor)){
-                        addMediaClip(0,0,ancestor.getWidth(),mediaClipHeight.getInt(ancestor),mediaContainerRadius.getFloat(ancestor));
+                        addMediaClip(0,0,ancestor.getWidth(),mediaClipHeight.getInt(ancestor),mediaContainerRadius.getFloat(ancestor),hasTransform,offsetX,offsetY);
                     }
                     if(ancestor.getClipToOutline()&&ancestor.getOutlineProvider()!=null){
                         outline.setEmpty();ancestor.getOutlineProvider().getOutline(ancestor,outline);
-                        if(outline.getRect(clipRect))addMediaClip(clipRect.left,clipRect.top,clipRect.right,clipRect.bottom,Math.max(0,outline.getRadius()));
+                        if(outline.getRect(clipRect))addMediaClip(clipRect.left,clipRect.top,clipRect.right,clipRect.bottom,Math.max(0,outline.getRadius()),hasTransform,offsetX,offsetY);
                     }
                 }
 
-                if (mzQsContainer.isInstance(ancestor)) mapClip(0,0,ancestor.getWidth(),ancestor.getHeight());
+                if (mzQsContainer.isInstance(ancestor)) mapClip(0,0,ancestor.getWidth(),ancestor.getHeight(),hasTransform,offsetX,offsetY);
                 if (qsContainer.isInstance(ancestor)) {
                     Path path = (Path)fancyClipPath.get(ancestor);
                     if (!path.isEmpty()) {
                         path.computeBounds(clipHole,true);
 
                         clipHole.offset(0,-ancestor.getTranslationY());
-                        fromAncestor.mapRect(clipHole);
                         float radius = ((float[])fancyClipRadii.get(ancestor))[0];
-                        holeRadii[0]=radius; holeRadii[1]=0f;
-                        holeRadii[2]=0f; holeRadii[3]=radius;
-                        fromAncestor.mapVectors(holeRadii);
-                        holeRadii[0]=Math.abs(holeRadii[0]); holeRadii[3]=Math.abs(holeRadii[3]);
+                        if (hasTransform) {
+                            fromAncestor.mapRect(clipHole);
+                            holeRadii[0]=radius; holeRadii[1]=0f;
+                            holeRadii[2]=0f; holeRadii[3]=radius;
+                            fromAncestor.mapVectors(holeRadii);
+                            holeRadii[0]=Math.abs(holeRadii[0]); holeRadii[3]=Math.abs(holeRadii[3]);
+                        } else {
+                            clipHole.offset(-offsetX, -offsetY);
+                            holeRadii[0]=radius; holeRadii[1]=0f;
+                            holeRadii[2]=0f; holeRadii[3]=radius;
+                        }
                     }
                 }
                 if (ancestor instanceof ViewGroup group) {
-                    if (group.getClipChildren()) mapClip(0,0,ancestor.getWidth(),ancestor.getHeight());
+                    if (group.getClipChildren()) mapClip(0,0,ancestor.getWidth(),ancestor.getHeight(),hasTransform,offsetX,offsetY);
                     if (group.getClipToPadding()) mapClip(ancestor.getPaddingLeft(),ancestor.getPaddingTop(),
-                            ancestor.getWidth()-ancestor.getPaddingRight(),ancestor.getHeight()-ancestor.getPaddingBottom());
+                            ancestor.getWidth()-ancestor.getPaddingRight(),ancestor.getHeight()-ancestor.getPaddingBottom(),hasTransform,offsetX,offsetY);
                 }
-                if (ancestor.getClipBounds(clipRect)) mapClip(clipRect.left,clipRect.top,clipRect.right,clipRect.bottom);
+                if (ancestor.getClipBounds(clipRect)) mapClip(clipRect.left,clipRect.top,clipRect.right,clipRect.bottom,hasTransform,offsetX,offsetY);
                 if (visibleBounds.isEmpty()) return;
             }
             intersectClip(bounds.left,bounds.top,bounds.right,bounds.bottom);
         }
-        private void addMediaClip(float left,float top,float right,float bottom,float radius) {
-            addMediaClip(left,top,right,bottom,radius,radius);
+        private void addMediaClip(float left,float top,float right,float bottom,float radius,boolean hasTransform,float offsetX,float offsetY) {
+            addMediaClip(left,top,right,bottom,radius,radius,hasTransform,offsetX,offsetY);
         }
-        private void addMediaClip(float left,float top,float right,float bottom,float topRadius,float bottomRadius) {
-            mapClip(left,top,right,bottom);
+        private void addMediaClip(float left,float top,float right,float bottom,float topRadius,float bottomRadius,boolean hasTransform,float offsetX,float offsetY) {
+            mapClip(left,top,right,bottom,hasTransform,offsetX,offsetY);
             if(topRadius<=0&&bottomRadius<=0)return;
             // Refuse an incomplete mask rather than leaking a filter outside native clipping.
             if(mediaClipCount>=mediaClips.length){visibleBounds.setEmpty();return;}
-            RectF clip=mediaClips[mediaClipCount];clip.set(left,top,right,bottom);fromAncestor.mapRect(clip);
+            RectF clip=mediaClips[mediaClipCount];clip.set(left,top,right,bottom);
+            if (hasTransform) fromAncestor.mapRect(clip);
+            else clip.offset(-offsetX, -offsetY);
             float[] radii=mediaClipRadii[mediaClipCount++];
             for(int i=0;i<2;i++){
                 float radius=Math.max(0,i==0?topRadius:bottomRadius);
-                mappedMediaRadius[0]=radius;mappedMediaRadius[1]=radius;
-                fromAncestor.mapVectors(mappedMediaRadius);
-                radii[i*2]=Math.abs(mappedMediaRadius[0]);radii[i*2+1]=Math.abs(mappedMediaRadius[1]);
+                if (hasTransform) {
+                    mappedMediaRadius[0]=radius;mappedMediaRadius[1]=radius;
+                    fromAncestor.mapVectors(mappedMediaRadius);
+                    radii[i*2]=Math.abs(mappedMediaRadius[0]);radii[i*2+1]=Math.abs(mappedMediaRadius[1]);
+                } else {
+                    radii[i*2]=radius;radii[i*2+1]=radius;
+                }
             }
         }
-        private void updateMediaUniforms() throws ReflectiveOperationException {
+        private boolean updateMediaUniforms() {
+            boolean changed = false;
+            boolean hasClips = false;
             for(int i=0;i<mediaClips.length;i++){
                 RectF clip=mediaClips[i];float[] r=mediaClipRadii[i],applied=appliedMediaClips[i];
                 float left=i<mediaClipCount?clip.left-bounds.left:0,top=i<mediaClipCount?clip.top-bounds.top:0;
                 float right=i<mediaClipCount?clip.right-bounds.left:0,bottom=i<mediaClipCount?clip.bottom-bounds.top:0;
                 float rx=i<mediaClipCount?r[0]:0,ry=i<mediaClipCount?r[1]:0;
                 float bx=i<mediaClipCount?r[2]:0,by=i<mediaClipCount?r[3]:0;
+                if (right > left && bottom > top) hasClips = true;
                 if(applied[0]!=left||applied[1]!=top||applied[2]!=right||applied[3]!=bottom
                         ||applied[4]!=rx||applied[5]!=ry||applied[6]!=bx||applied[7]!=by){
-                    setFloat4.invoke(effect,"mediaClip"+i,left,top,right,bottom);
-                    setFloat4.invoke(effect,"mediaRadius"+i,rx,ry,bx,by);
+                    synchronized (tileData) {
+                        float[] mc = tileData.mediaClips[i];
+                        mc[0]=left; mc[1]=top; mc[2]=right; mc[3]=bottom;
+                        float[] mr = tileData.mediaRadii[i];
+                        mr[0]=rx; mr[1]=ry; mr[2]=bx; mr[3]=by;
+                    }
                     applied[0]=left;applied[1]=top;applied[2]=right;applied[3]=bottom;
                     applied[4]=rx;applied[5]=ry;applied[6]=bx;applied[7]=by;
+                    changed = true;
                 }
             }
+            if (changed) {
+                synchronized (tileData) { tileData.hasMediaClips = hasClips; }
+            }
+            return changed;
         }
-        private void mapClip(float left,float top,float right,float bottom) {
-            ancestorBounds.set(left,top,right,bottom);
-            fromAncestor.mapRect(ancestorBounds);
-            intersectClip(ancestorBounds.left,ancestorBounds.top,ancestorBounds.right,ancestorBounds.bottom);
+        private void mapClip(float left,float top,float right,float bottom,boolean hasTransform,float offsetX,float offsetY) {
+            if (hasTransform) {
+                ancestorBounds.set(left,top,right,bottom);
+                fromAncestor.mapRect(ancestorBounds);
+                intersectClip(ancestorBounds.left,ancestorBounds.top,ancestorBounds.right,ancestorBounds.bottom);
+            } else {
+                intersectClip(left - offsetX, top - offsetY, right - offsetX, bottom - offsetY);
+            }
         }
         private void intersectClip(float left,float top,float right,float bottom) {
             if (left>=right || top>=bottom || !visibleBounds.intersect(left,top,right,bottom))

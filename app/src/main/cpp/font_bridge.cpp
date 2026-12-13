@@ -14,6 +14,7 @@
 #include <sys/syscall.h>
 #include <unistd.h>
 #include <unordered_map>
+#include <vector>
 
 // Public LSPosed native-hook ABI, shared by legacy and modern native library registration.
 using Hook = int (*)(void*, void*, void**);
@@ -27,8 +28,9 @@ struct File {
     explicit File(int value) : fd(value) {}
     ~File() { close(fd); }
 };
-using Files = std::unordered_map<std::string, std::shared_ptr<File>>;
-std::shared_ptr<const Files> files;
+using Files = std::unordered_map<std::string, std::unique_ptr<File>>;
+std::atomic<const Files*> filesPtr{nullptr};
+std::vector<std::unique_ptr<Files>> retainedSnapshots;
 std::mutex installation;
 std::unordered_map<void*, void*> originals;
 int (*openOriginal)(const char*, int, ...) = nullptr;
@@ -49,99 +51,107 @@ void log(const char* message) { __android_log_write(ANDROID_LOG_ERROR, "FlymeMod
 bool writable(int flags) {
     return (flags & O_ACCMODE) != O_RDONLY || (flags & (O_CREAT | O_TRUNC | O_APPEND)) != 0;
 }
-std::shared_ptr<File> lookup(const char* path, int directory = AT_FDCWD) {
-    if (!path) return {};
-    // Avoid path resolution and shared-pointer traffic for unrelated application I/O.
-    if (!strstr(path, "fonts") && !strstr(path, "font_fallback.xml") && !strstr(path, ".ttf")) return {};
-    auto snapshot = std::atomic_load(&files);
-    if (!snapshot) return {};
+int lookupFd(const char* path, int directory = AT_FDCWD) {
+    if (!path) return -1;
+    const Files* snapshot = filesPtr.load(std::memory_order_acquire);
+    if (!snapshot) return -1;
+    // Fast rejection for all non-font system paths (/data, /proc, /dev, /vendor, /apex, ...).
+    if (path[0] == '/') {
+        char c1 = path[1];
+        if (c1 != 's' && c1 != 'p' && c1 != '/' && c1 != '.') return -1;
+    }
+    if (!strstr(path, "font") && !strstr(path, ".ttf")) return -1;
     std::string absolute;
     if (*path == '/') absolute = path;
     else {
         char buffer[4096];
         if (directory == AT_FDCWD) {
-            if (!getcwd(buffer, sizeof(buffer))) return {};
+            if (!getcwd(buffer, sizeof(buffer))) return -1;
         } else {
             char fd[64]; snprintf(fd, sizeof(fd), "/proc/self/fd/%d", directory);
             ssize_t count = readlink(fd, buffer, sizeof(buffer) - 1);
-            if (count < 0) return {};
+            if (count < 0) return -1;
             buffer[count] = 0;
         }
         absolute = std::string(buffer) + "/" + path;
     }
     auto found = snapshot->find(fontbridge::normalize(absolute));
-    return found == snapshot->end() ? std::shared_ptr<File>{} : found->second;
+    return found == snapshot->end() ? -1 : found->second->fd;
 }
-int reopen(const std::shared_ptr<File>& file, int flags) {
-    char path[64]; snprintf(path, sizeof(path), "/proc/self/fd/%d", file->fd);
+int reopen(int fd, int flags) {
+    char path[64]; snprintf(path, sizeof(path), "/proc/self/fd/%d", fd);
     // Reopen the pre-authorized FD, not a module private path. Each stream has its own seek offset.
     return openOriginal(path, flags | O_CLOEXEC, 0);
 }
 int openProxy(const char* path, int flags, ...) {
     mode_t mode = 0;
     if ((flags & O_CREAT) || (flags & O_TMPFILE) == O_TMPFILE) { va_list args; va_start(args, flags); mode = va_arg(args, int); va_end(args); }
-    if (!writable(flags)) if (auto file = lookup(path)) return reopen(file, flags);
+    if (!writable(flags)) { int fd = lookupFd(path); if (fd >= 0) return reopen(fd, flags); }
     return openOriginal(path, flags, mode);
 }
 int open64Proxy(const char* path, int flags, ...) {
     mode_t mode = 0;
     if ((flags & O_CREAT) || (flags & O_TMPFILE) == O_TMPFILE) { va_list args; va_start(args, flags); mode = va_arg(args, int); va_end(args); }
-    if (!writable(flags)) if (auto file = lookup(path)) return reopen(file, flags);
+    if (!writable(flags)) { int fd = lookupFd(path); if (fd >= 0) return reopen(fd, flags); }
     return open64Original(path, flags, mode);
 }
 int openatProxy(int dir, const char* path, int flags, ...) {
     mode_t mode = 0;
     if ((flags & O_CREAT) || (flags & O_TMPFILE) == O_TMPFILE) { va_list args; va_start(args, flags); mode = va_arg(args, int); va_end(args); }
-    if (!writable(flags)) if (auto file = lookup(path, dir)) return reopen(file, flags);
+    if (!writable(flags)) { int fd = lookupFd(path, dir); if (fd >= 0) return reopen(fd, flags); }
     return openatOriginal(dir, path, flags, mode);
 }
 int openat64Proxy(int dir, const char* path, int flags, ...) {
     mode_t mode = 0;
     if ((flags & O_CREAT) || (flags & O_TMPFILE) == O_TMPFILE) { va_list args; va_start(args, flags); mode = va_arg(args, int); va_end(args); }
-    if (!writable(flags)) if (auto file = lookup(path, dir)) return reopen(file, flags);
+    if (!writable(flags)) { int fd = lookupFd(path, dir); if (fd >= 0) return reopen(fd, flags); }
     return openat64Original(dir, path, flags, mode);
 }
 int open2Proxy(const char* path, int flags) {
-    if (!writable(flags)) if (auto file = lookup(path)) return reopen(file, flags);
+    if (!writable(flags)) { int fd = lookupFd(path); if (fd >= 0) return reopen(fd, flags); }
     return open2Original(path, flags);
 }
 int openat2Proxy(int dir, const char* path, int flags) {
-    if (!writable(flags)) if (auto file = lookup(path, dir)) return reopen(file, flags);
+    if (!writable(flags)) { int fd = lookupFd(path, dir); if (fd >= 0) return reopen(fd, flags); }
     return openat2Original(dir, path, flags);
 }
-FILE* stream(const std::shared_ptr<File>& file, const char* mode) {
-    int fd = reopen(file, O_RDONLY);
+FILE* stream(int sourceFd, const char* mode) {
+    int fd = reopen(sourceFd, O_RDONLY);
     if (fd < 0) return nullptr;
     FILE* result = fdopen(fd, mode);
     if (!result) close(fd);
     return result;
 }
 FILE* fopenProxy(const char* path, const char* mode) {
-    if (mode && mode[0] == 'r' && !strchr(mode, '+')) if (auto file = lookup(path)) return stream(file, mode);
+    if (mode && mode[0] == 'r' && !strchr(mode, '+')) { int fd = lookupFd(path); if (fd >= 0) return stream(fd, mode); }
     return fopenOriginal(path, mode);
 }
 FILE* fopen64Proxy(const char* path, const char* mode) {
-    if (mode && mode[0] == 'r' && !strchr(mode, '+')) if (auto file = lookup(path)) return stream(file, mode);
+    if (mode && mode[0] == 'r' && !strchr(mode, '+')) { int fd = lookupFd(path); if (fd >= 0) return stream(fd, mode); }
     return fopen64Original(path, mode);
 }
 int statProxy(const char* path, struct stat* result) {
-    if (auto file = lookup(path)) return fstat(file->fd, result);
+    int fd = lookupFd(path);
+    if (fd >= 0) return fstat(fd, result);
     return statOriginal(path, result);
 }
 int stat64Proxy(const char* path, struct stat64* result) {
-    if (auto file = lookup(path)) return fstat64(file->fd, result);
+    int fd = lookupFd(path);
+    if (fd >= 0) return fstat64(fd, result);
     return stat64Original(path, result);
 }
 int fstatatProxy(int dir, const char* path, struct stat* result, int flags) {
-    if (auto file = lookup(path, dir)) return fstat(file->fd, result);
+    int fd = lookupFd(path, dir);
+    if (fd >= 0) return fstat(fd, result);
     return fstatatOriginal(dir, path, result, flags);
 }
 int fstatat64Proxy(int dir, const char* path, struct stat64* result, int flags) {
-    if (auto file = lookup(path, dir)) return fstat64(file->fd, result);
+    int fd = lookupFd(path, dir);
+    if (fd >= 0) return fstat64(fd, result);
     return fstatat64Original(dir, path, result, flags);
 }
 int accessProxy(const char* path, int mode) {
-    if (lookup(path)) { if ((mode & (W_OK | X_OK)) == 0) return 0; errno = EACCES; return -1; }
+    if (lookupFd(path) >= 0) { if ((mode & (W_OK | X_OK)) == 0) return 0; errno = EACCES; return -1; }
     return accessOriginal(path, mode);
 }
 template<typename T> bool intercept(const char* name, void* replacement, T* backup, bool required = false) {
@@ -207,7 +217,7 @@ Java_dev_rikumi_flymemod_NativeFontHooks_configure(JNIEnv* env, jclass, jobjectA
     if (!installed) return false;
     jsize count = env->GetArrayLength(paths);
     if (count < 1 || count > 128 || env->GetArrayLength(descriptors) != count) return false;
-    auto snapshot = std::make_shared<Files>();
+    auto snapshot = std::make_unique<Files>();
     jint* inputs = env->GetIntArrayElements(descriptors, nullptr);
     for (int i = 0; i < count; i++) {
         auto path = static_cast<jstring>(env->GetObjectArrayElement(paths, i));
@@ -217,10 +227,15 @@ Java_dev_rikumi_flymemod_NativeFontHooks_configure(JNIEnv* env, jclass, jobjectA
         if (!fontbridge::allowed(normalized)) { env->ReleaseIntArrayElements(descriptors, inputs, JNI_ABORT); return false; }
         int fd = retain(inputs[i]);
         if (fd < 0) { env->ReleaseIntArrayElements(descriptors, inputs, JNI_ABORT); return false; }
-        (*snapshot)[normalized] = std::make_shared<File>(fd);
+        (*snapshot)[normalized] = std::make_unique<File>(fd);
     }
     env->ReleaseIntArrayElements(descriptors, inputs, JNI_ABORT);
-    std::atomic_store(&files, std::shared_ptr<const Files>(snapshot));
+    {
+        std::lock_guard<std::mutex> lock(installation);
+        const Files* raw = snapshot.get();
+        retainedSnapshots.push_back(std::move(snapshot));
+        filesPtr.store(raw, std::memory_order_release);
+    }
     log("HOOK OK LSPosed native font file redirects");
     return true;
 }

@@ -190,6 +190,7 @@ private fun SwitchSettingRow(
         AnimatedVisibility(visible = checked && expanded, enter = expandVertically(), exit = shrinkVertically()) {
             FluixSlider(
                 value = (value - slider.min).toFloat() / (slider.max - slider.min),
+                referenceValue = ((slider.default - slider.min).toFloat() / (slider.max - slider.min).coerceAtLeast(1)).coerceIn(0f, 1f),
                 onValueChange = {
                     value = slider.snap((slider.min + it * (slider.max - slider.min)).roundToInt())
                 },

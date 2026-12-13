@@ -27,8 +27,34 @@ final class ControlCenterForegroundHooks {
     private final Map<TextView, Tint> texts = new WeakHashMap<>();
     private final Map<ImageView, Tint> icons = new WeakHashMap<>();
     private final Map<ImageView, Filter> filters = new WeakHashMap<>();
+    private final Map<View, Boolean> centerCache = new WeakHashMap<>();
+    private final Map<View, Boolean> preserveCache = new WeakHashMap<>();
     private final Set<View> views = Collections.newSetFromMap(new WeakHashMap<>());
     private final Method filterColor, filterMode;
+    private final View.OnAttachStateChangeListener detachReset = new View.OnAttachStateChangeListener() {
+        @Override public void onViewAttachedToWindow(View v) { centerCache.remove(v); preserveCache.remove(v); }
+        @Override public void onViewDetachedFromWindow(View v) { centerCache.remove(v); preserveCache.remove(v); }
+    };
+
+    private boolean isCenter(View view) {
+        Boolean cached = centerCache.get(view);
+        if (cached != null) return cached;
+        boolean result = inCenter.test(view);
+        if (view.isAttachedToWindow()) {
+            centerCache.put(view, result);
+            view.removeOnAttachStateChangeListener(detachReset);
+            view.addOnAttachStateChangeListener(detachReset);
+        }
+        return result;
+    }
+
+    private boolean isPreserved(View view) {
+        Boolean cached = preserveCache.get(view);
+        if (cached != null) return cached;
+        boolean result = preserveText.test(view);
+        if (view.isAttachedToWindow()) preserveCache.put(view, result);
+        return result;
+    }
 
     ControlCenterForegroundHooks(Predicate<Context> enabled, Predicate<View> inCenter,
             Predicate<View> preserveText) throws ReflectiveOperationException {
@@ -39,12 +65,20 @@ final class ControlCenterForegroundHooks {
     }
 
     void install(SignalHooks.Installer installer) {
+        ShadeMotionBudget.addSettledListener(this::refresh);
         installer.hook("android.widget.TextView", "onDraw", chain -> {
             TextView view = (TextView) chain.getThisObject();
-            boolean center = inCenter.test(view);
+            boolean darkenOn = enabled.test(view.getContext());
+            if (!darkenOn && texts.isEmpty()) return chain.proceed();
+            if (ShadeMotionBudget.isAnimating() && texts.containsKey(view)
+                    && !ShadeMotionBudget.hasBudget(ShadeMotionBudget.DECORATION_BUDGET_NANOS)) {
+                ShadeMotionBudget.markDeferred();
+                return chain.proceed();
+            }
+            boolean center = darkenOn && isCenter(view);
             if (center) views.add(view);
 
-            boolean active = center && enabled.test(view.getContext()) && !preserveText.test(view);
+            boolean active = center && !isPreserved(view);
             Tint saved = texts.get(view);
             if (active) {
                 ColorStateList current = view.getTextColors();
@@ -68,9 +102,16 @@ final class ControlCenterForegroundHooks {
         }, Canvas.class);
         installer.hook("android.widget.ImageView", "onDraw", chain -> {
             ImageView view = (ImageView) chain.getThisObject();
-            boolean center = inCenter.test(view);
+            boolean darkenOn = enabled.test(view.getContext());
+            if (!darkenOn && icons.isEmpty() && filters.isEmpty()) return chain.proceed();
+            if (ShadeMotionBudget.isAnimating() && (icons.containsKey(view) || filters.containsKey(view))
+                    && !ShadeMotionBudget.hasBudget(ShadeMotionBudget.DECORATION_BUDGET_NANOS)) {
+                ShadeMotionBudget.markDeferred();
+                return chain.proceed();
+            }
+            boolean center = darkenOn && isCenter(view);
             if (center) views.add(view);
-            boolean active = center && enabled.test(view.getContext());
+            boolean active = center;
             ColorStateList current = view.getImageTintList();
             Tint saved = icons.get(view);
             if (active && current != null) {

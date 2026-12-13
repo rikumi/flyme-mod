@@ -45,18 +45,20 @@ final class NotificationForegroundHooks {
         expanded=stack.getField("mIsExpanded"); status=stack.getField("mStatusBarState");
     }
     private ColorStateList foreground(View view) throws IllegalAccessException {
-        if(controlCenter.test(view))return null;
+        settings.accept(view.getContext());
         boolean night=(view.getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK)
                 == Configuration.UI_MODE_NIGHT_YES;
+        boolean activeMode = night ? darken.test(view.getContext()) : lightBackground.getAsBoolean();
+        if (!activeMode) return null;
+        if(controlCenter.test(view))return null;
         boolean notification=false;
         for(View current=view;current!=null;current=current.getParent() instanceof View parent?parent:null) {
             if(row.isInstance(current) || landscape.isInstance(current) || media.isInstance(current)) {
                 notification=true;
-                settings.accept(view.getContext());
-                if(!night)return lightBackground.getAsBoolean() ? BLACK : null;
+                if(!night)return BLACK;
             }
             if(stack.isInstance(current))return notification && expanded.getBoolean(current)
-                    && status.getInt(current)==0 && darken.test(view.getContext()) ? WHITE : null;
+                    && status.getInt(current)==0 ? WHITE : null;
         }
         return null;
     }
@@ -69,16 +71,16 @@ final class NotificationForegroundHooks {
                     if(text.getTextColors()!=WHITE && text.getTextColors()!=BLACK)textColors.put(text,text.getTextColors());
                     text.setTextColor(target);
                 }
-            } else {
-                ColorStateList original=textColors.remove(text);
-                if(original!=null && (text.getTextColors()==WHITE || text.getTextColors()==BLACK))text.setTextColor(original);
-            }
-
-            if(target!=null) {
                 for(Drawable drawable:text.getCompoundDrawablesRelative())tintDrawable(drawable,target);
                 compoundStyled.put(text,Boolean.TRUE);
-            } else if(compoundStyled.remove(text)!=null) {
-                for(Drawable drawable:text.getCompoundDrawablesRelative())tintDrawable(drawable,null);
+            } else {
+                if(!textColors.isEmpty()) {
+                    ColorStateList original=textColors.remove(text);
+                    if(original!=null && (text.getTextColors()==WHITE || text.getTextColors()==BLACK))text.setTextColor(original);
+                }
+                if(!compoundStyled.isEmpty() && compoundStyled.remove(text)!=null) {
+                    for(Drawable drawable:text.getCompoundDrawablesRelative())tintDrawable(drawable,null);
+                }
             }
             return chain.proceed();
         },Canvas.class);
@@ -91,12 +93,12 @@ final class NotificationForegroundHooks {
                     if(icon.getImageTintList()!=WHITE && icon.getImageTintList()!=BLACK)iconColors.put(icon,icon.getImageTintList());
                     icon.setImageTintList(target);
                 }
-            } else {
+            } else if(!iconColors.isEmpty()) {
                 ColorStateList original=iconColors.remove(icon);
                 if(original!=null && (icon.getImageTintList()==WHITE || icon.getImageTintList()==BLACK))icon.setImageTintList(original);
             }
             Drawable drawable=icon.getDrawable();
-            if(drawable!=null && (drawable.getColorFilter()!=null || drawableColors.containsKey(drawable)))
+            if(drawable!=null && (target!=null ? drawable.getColorFilter()!=null : !drawableColors.isEmpty() && drawableColors.containsKey(drawable)))
                 tintDrawable(drawable,target);
             return chain.proceed();
         },Canvas.class);

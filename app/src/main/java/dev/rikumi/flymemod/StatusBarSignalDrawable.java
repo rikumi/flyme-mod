@@ -10,12 +10,15 @@ import android.graphics.drawable.Drawable;
 
 /** Extracted SystemUI vectors in native bounds, including the merged SIM rendering path. */
 final class StatusBarSignalDrawable extends Drawable implements Drawable.Callback {
+    private static volatile Class<?> cellularClass;
     private StatusBarIconStyle.Signal signal;
+    private int lastCellularLevel = Integer.MIN_VALUE;
     private final Drawable source;
     private final boolean liveCellular;
     private final int style, width, height;
     private final float horizontalInset;
     private final StatusBarIconAssets assets;
+    private final Rect areaRect = new Rect();
     private Drawable artwork;
     private StatusBarIconStyle.Signal rendered;
     private ColorFilter filter;
@@ -36,7 +39,14 @@ final class StatusBarSignalDrawable extends Drawable implements Drawable.Callbac
         height = full == null ? original.getIntrinsicHeight() : full.getIntrinsicHeight();
     }
     static boolean isCellular(Drawable source) {
-        return source != null && source.getClass().getName().equals("com.android.settingslib.graph.SignalDrawable");
+        if (source == null) return false;
+        Class<?> cls = cellularClass;
+        if (cls != null) return cls.isInstance(source);
+        if (source.getClass().getName().equals("com.android.settingslib.graph.SignalDrawable")) {
+            cellularClass = source.getClass();
+            return true;
+        }
+        return false;
     }
     void connect() { if (liveCellular) source.setCallback(this); }
     int nativeHeight() { return source.getIntrinsicHeight(); }
@@ -53,7 +63,13 @@ final class StatusBarSignalDrawable extends Drawable implements Drawable.Callbac
     @Override public void scheduleDrawable(Drawable who, Runnable what, long when) { scheduleSelf(what, when); }
     @Override public void unscheduleDrawable(Drawable who, Runnable what) { unscheduleSelf(what); }
     @Override public void draw(Canvas canvas) {
-        if (liveCellular) signal = StatusBarIconStyle.cellular(source.getLevel());
+        if (liveCellular) {
+            int level = source.getLevel();
+            if (level != lastCellularLevel) {
+                signal = StatusBarIconStyle.cellular(level);
+                lastCellularLevel = level;
+            }
+        }
         Rect bounds = getBounds(); if (bounds.isEmpty()) return;
         if (!signal.equals(rendered)) { artwork = style == 0 ? source : assets.signal(style, signal); rendered = signal; }
         if (artwork == null) return;
@@ -65,7 +81,11 @@ final class StatusBarSignalDrawable extends Drawable implements Drawable.Callbac
             float scale = Math.min(bounds.width() / (float) Math.max(1, width),
                     bounds.height() / (float) Math.max(1, height));
             offset = horizontalInset * scale;
-            area = new Rect(bounds.left, bounds.top, bounds.right + Math.round(2 * offset), bounds.bottom);
+            areaRect.left = bounds.left;
+            areaRect.top = bounds.top;
+            areaRect.right = bounds.right + Math.round(2 * offset);
+            areaRect.bottom = bounds.bottom;
+            area = areaRect;
         }
         StatusBarIconAssets.fit(artwork, area);
         artwork.setTintList(tint); artwork.setAlpha(alpha); artwork.setColorFilter(filter);

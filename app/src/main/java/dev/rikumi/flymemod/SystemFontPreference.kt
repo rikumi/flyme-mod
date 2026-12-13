@@ -1,5 +1,7 @@
 package dev.rikumi.flymemod
 
+import android.os.Handler
+import android.os.Looper
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -18,7 +20,15 @@ internal fun SystemFontPreference(key: String, title: String, options: List<Stri
     fun save(action: () -> Unit) {
         if (busy) return
         busy = true
+        Toast.makeText(context, R.string.ui_font_mounting, Toast.LENGTH_SHORT).show()
         val pending = SystemFontStore.enqueue(action)
+        pending.invokeOnCompletion { cause ->
+            if (cause == null) {
+                Handler(Looper.getMainLooper()).post {
+                    Toast.makeText(context, R.string.ui_font_mounted, Toast.LENGTH_LONG).show()
+                }
+            }
+        }
         scope.launch {
             try {
                 pending.await()
@@ -44,7 +54,9 @@ internal fun SystemFontPreference(key: String, title: String, options: List<Stri
                 "font/*", "application/x-font-ttf", "application/x-font-opentype",
                 "application/vnd.ms-opentype", "application/octet-stream", "*/*",
             ))
-            else save { SystemFontStore.select(context, key, values[index]) }
+            else if (values[index] != preferences.getInt(key, SystemFontHooks.defaultChoice(key))) {
+                save { SystemFontStore.select(context, key, values[index]) }
+            }
         }
     })
 }

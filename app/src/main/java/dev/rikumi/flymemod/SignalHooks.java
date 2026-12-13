@@ -50,6 +50,14 @@ final class SignalHooks {
     private final ClockTypefaceLoader typeTypefaceLoader = new ClockTypefaceLoader();
     private final BiConsumer<String, Throwable> log;
     private final Map<View, Mobile> mobiles = new WeakHashMap<>();
+    private final Map<View, Mobile> byType = new WeakHashMap<>();
+    private final Map<View, Mobile> bySignal = new WeakHashMap<>();
+    private Class<?> mobileClass;
+    private java.lang.reflect.Field iconSpacingField;
+    private java.lang.reflect.Field imageResourceField;
+    private java.lang.reflect.Method isIconVisibleMethod, isIconBlockedMethod, getSubIdMethod, activeDataSubMethod;
+    private int mobileSignalId, mobileTypeId, mobileGroupId, mobileInoutId, statusBarClockSizeId = Integer.MIN_VALUE;
+    private boolean idsResolved;
     private boolean receiverRegistered;
     private TelephonyCallback dataCallback;
     private ConnectivityManager.NetworkCallback networkCallback;
@@ -75,6 +83,22 @@ final class SignalHooks {
     void install() throws ReflectiveOperationException {
         Class<?> model = type("com.android.systemui.statusbar.pipeline.mobile.ui.viewmodel.LocationBasedMobileViewModel");
         Class<?> logger = type("com.android.systemui.statusbar.pipeline.mobile.ui.MobileViewLogger");
+        mobileClass = type(MOBILE);
+        try {
+            iconSpacingField = type(CONTAINER).getField("mIconSpacing");
+        } catch (ReflectiveOperationException ignored) { }
+        try {
+            isIconVisibleMethod = mobileClass.getMethod("isIconVisible");
+            isIconBlockedMethod = mobileClass.getMethod("isIconBlocked");
+            getSubIdMethod = mobileClass.getMethod("getSubId");
+        } catch (ReflectiveOperationException ignored) { }
+        try {
+            imageResourceField = ImageView.class.getDeclaredField("mResource");
+            imageResourceField.setAccessible(true);
+        } catch (ReflectiveOperationException ignored) { }
+        try {
+            activeDataSubMethod = SubscriptionManager.class.getMethod("getActiveDataSubscriptionId");
+        } catch (ReflectiveOperationException ignored) { }
         installer.hook("com.flyme.systemui.statusbar.net.mobile.ui.binder.FlymeMobileIconBinder", "bind", chain -> {
             ViewGroup root = (ViewGroup) chain.getArg(0);
             settings.accept(root.getContext());
@@ -89,41 +113,50 @@ final class SignalHooks {
         }, int.class, int.class);
         for (String method : new String[]{"getViewTotalMeasuredWidth", "getViewTotalWidth"}) {
             installer.hook(CONTAINER, method, chain -> {
+                if (mobiles.isEmpty()) return chain.proceed();
                 View view = (View) chain.getArg(0);
                 Mobile mobile = mobiles.get(view);
                 if (mobile != null && mobile.secondary && view.getParent() instanceof ViewGroup parent) {
                     // Also remove the extra inter-icon gap allocated to the second SIM.
-                    return -parent.getClass().getField("mIconSpacing").getInt(parent);
+                    java.lang.reflect.Field spacing = iconSpacingField;
+                    if (spacing == null) {
+                        spacing = parent.getClass().getField("mIconSpacing");
+                        iconSpacingField = spacing;
+                    }
+                    return -spacing.getInt(parent);
                 }
                 return chain.proceed();
             }, View.class);
         }
         installer.hook("android.widget.ImageView", "setImageResource", chain -> {
             Object result = chain.proceed();
+            if (byType.isEmpty()) return result;
             ImageView image = (ImageView) chain.getThisObject();
-            for (Mobile mobile : new ArrayList<>(mobiles.values())) {
-                if (mobile.type == image) {
-                    mobile.rat = ratName(image.getContext(), (Integer) chain.getArg(0));
-                    mobile.nativeType = image.getDrawable();
-                    requestUpdate(mobile);
-                    break;
-                }
+            Mobile mobile = byType.get(image);
+            if (mobile != null) {
+                mobile.rat = ratName(image.getContext(), (Integer) chain.getArg(0));
+                mobile.nativeType = image.getDrawable();
+                requestUpdate(mobile);
             }
             return result;
         }, int.class);
         installer.hook("android.widget.ImageView", "setImageDrawable", chain -> {
             Object result = chain.proceed();
+            if (byType.isEmpty()) return result;
             Drawable drawable = (Drawable) chain.getArg(0);
-            if (!(drawable instanceof NetworkTypeDrawable)) for (Mobile mobile : new ArrayList<>(mobiles.values())) {
-                if (mobile.type == chain.getThisObject()) {
-                    mobile.nativeType = drawable; requestUpdate(mobile); break;
+            if (!(drawable instanceof NetworkTypeDrawable)) {
+                Mobile mobile = byType.get(chain.getThisObject());
+                if (mobile != null) {
+                    mobile.nativeType = drawable;
+                    requestUpdate(mobile);
                 }
             }
             return result;
         }, Drawable.class);
         installer.hook("android.view.View", "setVisibility", chain -> {
-            if (!writingTypeVisibility) for (Mobile mobile : new ArrayList<>(mobiles.values())) {
-                if (mobile.type == chain.getThisObject()) {
+            if (!writingTypeVisibility && !byType.isEmpty()) {
+                Mobile mobile = byType.get(chain.getThisObject());
+                if (mobile != null) {
                     mobile.nativeTypeVisibility = (Integer) chain.getArg(0);
                     return chain.proceed(new Object[]{typeVisibility(mobile)});
                 }
@@ -132,33 +165,29 @@ final class SignalHooks {
         }, int.class);
         installer.hook("android.widget.ImageView", "invalidateDrawable", chain -> {
             Object result = chain.proceed();
+            if (bySignal.isEmpty() && byType.isEmpty()) return result;
             View image = (View) chain.getThisObject();
-            for (Mobile mobile : new ArrayList<>(mobiles.values())) {
-                if (mobile.signal == image || mobile.type == image) {
-                    if (mobile.primary != null) mobile.primary.signal.invalidate();
-                    if (mobile.signal == image) {
-                        boolean unavailable = StatusBarSignalDrawable.unavailable(mobile.signal.getDrawable());
-                        if (mobile.unavailable != unavailable) {
-                            mobile.unavailable = unavailable;
-                            requestUpdate(mobile);
-                        }
+            Mobile mobile = bySignal.get(image);
+            boolean isSignal = mobile != null;
+            if (!isSignal) mobile = byType.get(image);
+            if (mobile != null) {
+                if (mobile.primary != null) mobile.primary.signal.invalidate();
+                if (isSignal) {
+                    boolean unavailable = StatusBarSignalDrawable.unavailable(mobile.signal.getDrawable());
+                    if (mobile.unavailable != unavailable) {
+                        mobile.unavailable = unavailable;
+                        requestUpdate(mobile);
                     }
-                    updateTint(mobile);
-                    break;
                 }
+                updateTint(mobile);
             }
             return result;
         }, Drawable.class);
         installer.hook("android.widget.ImageView", "onDraw", chain -> {
+            if (bySignal.isEmpty()) return chain.proceed();
             ImageView image = (ImageView) chain.getThisObject();
-            Mobile combined = null;
-            for (Mobile mobile : mobiles.values()) {
-                if (mobile.signal == image && mobile.mergedSecond != null) {
-                    combined = mobile;
-                    break;
-                }
-            }
-            if (combined == null) return chain.proceed();
+            Mobile combined = bySignal.get(image);
+            if (combined == null || combined.mergedSecond == null) return chain.proceed();
             // A live drawable can change after measurement. Never paint an empty
             // SIM on either row while waiting for the next layout to split them.
             if (!canMerge(combined.signal, combined.mergedSecond.signal)) {
@@ -187,18 +216,27 @@ final class SignalHooks {
             if (network.getAsBoolean() || iconStyle.getAsInt() != 0) observeDefaultNetwork(root.getContext());
             return;
         }
-        ImageView signal = root.findViewById(id(root, "mobile_signal"));
-        ImageView type = root.findViewById(id(root, "mobile_type"));
-        LinearLayout group = root.findViewById(id(root, "mobile_group"));
+        if (!idsResolved) {
+            mobileSignalId = id(root, "mobile_signal");
+            mobileTypeId = id(root, "mobile_type");
+            mobileGroupId = id(root, "mobile_group");
+            mobileInoutId = id(root, "mobile_inout");
+            idsResolved = true;
+        }
+        ImageView signal = root.findViewById(mobileSignalId);
+        ImageView type = root.findViewById(mobileTypeId);
+        LinearLayout group = root.findViewById(mobileGroupId);
         if (signal == null || type == null || group == null) return;
-        ImageView inout = root.findViewById(id(root, "mobile_inout"));
+        ImageView inout = root.findViewById(mobileInoutId);
         Mobile mobile = new Mobile(root, signal, type, inout, group);
         mobiles.put(root, mobile);
-        try {
-            java.lang.reflect.Field resource = ImageView.class.getDeclaredField("mResource");
-            resource.setAccessible(true);
-            mobile.rat = ratName(root.getContext(), resource.getInt(type));
-        } catch (ReflectiveOperationException ignored) { }
+        bySignal.put(signal, mobile);
+        byType.put(type, mobile);
+        if (imageResourceField != null) {
+            try {
+                mobile.rat = ratName(root.getContext(), imageResourceField.getInt(type));
+            } catch (ReflectiveOperationException ignored) { }
+        }
         ensureNetworkLabel(mobile);
         if (!receiverRegistered) {
             IntentFilter filter = new IntentFilter("android.intent.action.ACTION_DEFAULT_DATA_SUBSCRIPTION_CHANGED");
@@ -228,7 +266,10 @@ final class SignalHooks {
         if (network.getAsBoolean() && mobile.label == null) {
             mobile.label = new TextView(mobile.root.getContext());
             mobile.label.setGravity(Gravity.CENTER_VERTICAL);
-            int sizeId = mobile.root.getResources().getIdentifier("status_bar_clock_size", "dimen", "com.android.systemui");
+            if (statusBarClockSizeId == Integer.MIN_VALUE) {
+                statusBarClockSizeId = mobile.root.getResources().getIdentifier("status_bar_clock_size", "dimen", "com.android.systemui");
+            }
+            int sizeId = statusBarClockSizeId;
             mobile.label.setTextSize(TypedValue.COMPLEX_UNIT_PX, 0.9f * (sizeId != 0
                     ? mobile.root.getResources().getDimension(sizeId) : 13 * mobile.root.getResources().getDisplayMetrics().density));
             LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT);
@@ -244,7 +285,7 @@ final class SignalHooks {
         List<Mobile> members = new ArrayList<>();
         for (int i = 0; i < container.getChildCount(); i++) {
             View child = container.getChildAt(i);
-            if (!child.getClass().getName().equals(MOBILE)) continue;
+            if (!(mobileClass != null ? mobileClass.isInstance(child) : child.getClass().getName().equals(MOBILE))) continue;
             settings.accept(child.getContext());
             if (!merge.getAsBoolean() && !network.getAsBoolean() && iconStyle.getAsInt() == 0) {
                 Mobile old = mobiles.get(child);
@@ -266,8 +307,8 @@ final class SignalHooks {
             mobile.primary = null;
             mobile.mergedSecond = null;
             if (child.getVisibility() == View.VISIBLE
-                    && (Boolean) child.getClass().getMethod("isIconVisible").invoke(child)
-                    && !(Boolean) child.getClass().getMethod("isIconBlocked").invoke(child)) visible.add(mobile);
+                    && (Boolean) (isIconVisibleMethod != null ? isIconVisibleMethod : child.getClass().getMethod("isIconVisible")).invoke(child)
+                    && !(Boolean) (isIconBlockedMethod != null ? isIconBlockedMethod : child.getClass().getMethod("isIconBlocked")).invoke(child)) visible.add(mobile);
         }
         Mobile primary = null;
         if (merge.getAsBoolean() && visible.size() == 2
@@ -281,7 +322,7 @@ final class SignalHooks {
         int active = activeDataSubscription();
         Mobile data = null;
         for (Mobile mobile : visible) {
-            if ((Integer) mobile.root.getClass().getMethod("getSubId").invoke(mobile.root) == active) data = mobile;
+            if ((Integer) (getSubIdMethod != null ? getSubIdMethod : mobile.root.getClass().getMethod("getSubId")).invoke(mobile.root) == active) data = mobile;
         }
         for (Mobile mobile : members) {
             mobile.group.setAlpha(mobile.secondary ? 0f : 1f);
@@ -416,10 +457,12 @@ final class SignalHooks {
         if (tint != null) mobile.label.setTextColor(tint);
     }
 
-    private static int activeDataSubscription() {
+    private int activeDataSubscription() {
         try {
-            int active = (Integer) SubscriptionManager.class.getMethod("getActiveDataSubscriptionId").invoke(null);
-            if (SubscriptionManager.isValidSubscriptionId(active)) return active;
+            if (activeDataSubMethod != null) {
+                int active = (Integer) activeDataSubMethod.invoke(null);
+                if (SubscriptionManager.isValidSubscriptionId(active)) return active;
+            }
         } catch (ReflectiveOperationException ignored) { }
         return SubscriptionManager.getDefaultDataSubscriptionId();
     }

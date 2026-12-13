@@ -3,13 +3,18 @@ package dev.rikumi.flymemod
 import android.app.Activity
 import android.content.Context
 import android.content.SharedPreferences
+import android.graphics.drawable.ColorDrawable
+import android.view.ViewGroup
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.runtime.LaunchedEffect
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -48,19 +53,24 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.gestures.ScrollableState
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.MutableState
@@ -101,19 +111,24 @@ import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupProperties
 
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.view.HapticFeedbackConstants
 import top.yukonga.miuix.kmp.theme.miuixShape
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import kotlin.math.abs
 import kotlin.math.ln
@@ -138,6 +153,7 @@ private val FLUIX_SWITCH_THUMB_R = 8.dp
 private val FLUIX_SLIDER_TRACK_H = 20.dp
 private val FLUIX_SLIDER_GAP = 3.dp
 private val FLUIX_SLIDER_THUMB_R = 10.dp
+private val FLUIX_SLIDER_KEY_POINT_R = 2.75.dp
 
 // 首页顶部机型横幅: 作为第一张 group 卡片的内容, 底色与渐变中心色随明暗主题取不同值。
 private val FLUIX_HEADER_HEIGHT = 200.dp
@@ -1012,6 +1028,7 @@ data class ActionMenuItem(
     val onClick: () -> Unit,
     val confirmTitle: String? = null,
     val confirmText: String? = null,
+    val confirmDestructive: Boolean = false,
 )
 
 @Composable
@@ -1125,6 +1142,7 @@ fun FluixActionMenu(
         FluixConfirmDialog(
             title = pendingConfirm!!.confirmTitle ?: "",
             text = pendingConfirm!!.confirmText ?: "",
+            confirmDestructive = pendingConfirm!!.confirmDestructive,
             onConfirm = {
                 val action = pendingConfirm!!.onClick
                 pendingConfirm = null
@@ -1132,6 +1150,222 @@ fun FluixActionMenu(
             },
             onDismiss = { pendingConfirm = null },
         )
+    }
+}
+
+private val FLUIX_DIALOG_CORNER = 16.dp
+private val FLUIX_DIALOG_HMARGIN = 18.dp
+private val FLUIX_DIALOG_BMARGIN = 18.dp
+private val FLUIX_DIALOG_CONTENT_HPADDING = 24.dp
+private val FLUIX_DIALOG_BUTTON_CORNER = 8.dp
+private val FLUIX_DIALOG_BUTTON_HEIGHT = 48.dp
+private val FLUIX_DIALOG_BUTTON_GAP = 12.dp
+private val FLUIX_DIALOG_DESTRUCTIVE = Color(0xFFE5484D)
+
+enum class FluixDialogButtonStyle {
+    PRIMARY,
+    DESTRUCTIVE,
+    SECONDARY,
+    NEUTRAL,
+}
+
+data class FluixDialogAction(
+    val label: String,
+    val style: FluixDialogButtonStyle = FluixDialogButtonStyle.PRIMARY,
+    val enabled: Boolean = true,
+    val onClick: () -> Unit,
+)
+
+@Composable
+fun FluixDialogButton(
+    label: String,
+    style: FluixDialogButtonStyle,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+) {
+    val dark = isSystemInDarkTheme()
+    val primary = MiuixTheme.colorScheme.primary
+    val foreground = when (style) {
+        FluixDialogButtonStyle.PRIMARY -> primary
+        FluixDialogButtonStyle.DESTRUCTIVE -> FLUIX_DIALOG_DESTRUCTIVE
+        FluixDialogButtonStyle.SECONDARY -> primary
+        FluixDialogButtonStyle.NEUTRAL -> MiuixTheme.colorScheme.onSurface
+    }
+    val background = when (style) {
+        FluixDialogButtonStyle.PRIMARY -> primary.copy(alpha = 0.15f)
+        FluixDialogButtonStyle.DESTRUCTIVE -> FLUIX_DIALOG_DESTRUCTIVE.copy(alpha = 0.15f)
+        FluixDialogButtonStyle.SECONDARY, FluixDialogButtonStyle.NEUTRAL ->
+            if (dark) Color.White.copy(alpha = 0.06f) else Color.Black.copy(alpha = 0.05f)
+    }
+    val shape = miuixShape(FLUIX_DIALOG_BUTTON_CORNER)
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = modifier
+            .height(FLUIX_DIALOG_BUTTON_HEIGHT)
+            .clip(shape)
+            .background(if (enabled) background else background.copy(alpha = background.alpha * 0.5f), shape)
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(horizontal = 16.dp),
+    ) {
+        BasicText(
+            text = label,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            style = TextStyle(
+                color = if (enabled) foreground else foreground.copy(alpha = 0.4f),
+                fontSize = 16.sp,
+                fontWeight = FontWeight.Medium,
+                textAlign = TextAlign.Center,
+            ),
+        )
+    }
+}
+
+@Composable
+fun FluixBottomDialog(
+    title: String,
+    onDismissRequest: () -> Unit,
+    actions: List<FluixDialogAction>,
+    stackedButtons: Boolean = false,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    var visible by remember { mutableStateOf(false) }
+    var pendingCallback by remember { mutableStateOf<(() -> Unit)?>(null) }
+    val requestClose: (() -> Unit) -> Unit = { callback ->
+        if (pendingCallback == null) {
+            pendingCallback = callback
+            visible = false
+        }
+    }
+    LaunchedEffect(Unit) { visible = true }
+    LaunchedEffect(pendingCallback) {
+        val callback = pendingCallback ?: return@LaunchedEffect
+        delay(170)
+        callback()
+    }
+
+    val dark = isSystemInDarkTheme()
+    val panelColor = if (dark) FLUIX_GROUP_DARK else FLUIX_GROUP_LIGHT
+    val panelShape = miuixShape(FLUIX_DIALOG_CORNER)
+    val useVerticalButtons = stackedButtons || actions.size != 2 || actions.any { it.label.length > 6 }
+
+    Dialog(
+        onDismissRequest = { requestClose(onDismissRequest) },
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false,
+            dismissOnBackPress = true,
+            dismissOnClickOutside = false,
+        ),
+    ) {
+        val view = LocalView.current
+        SideEffect {
+            (view.parent as? DialogWindowProvider)?.window?.let { window ->
+                androidx.core.view.WindowCompat.setDecorFitsSystemWindows(window, false)
+                window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+                window.setBackgroundDrawable(ColorDrawable(android.graphics.Color.TRANSPARENT))
+                window.setDimAmount(0f)
+                window.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+            }
+        }
+        Box(modifier = Modifier.fillMaxSize()) {
+            AnimatedVisibility(
+                visible = visible,
+                enter = fadeIn(tween(200)),
+                exit = fadeOut(tween(160)),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color.Black.copy(alpha = 0.5f))
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                        ) { requestClose(onDismissRequest) },
+                )
+            }
+            AnimatedVisibility(
+                visible = visible,
+                enter = slideInVertically(
+                    animationSpec = tween(240, easing = FastOutSlowInEasing),
+                ) { it / 2 } + fadeIn(tween(200)),
+                exit = slideOutVertically(
+                    animationSpec = tween(160, easing = FastOutSlowInEasing),
+                ) { it / 2 } + fadeOut(tween(150)),
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .navigationBarsPadding()
+                    .padding(horizontal = FLUIX_DIALOG_HMARGIN)
+                    .padding(bottom = FLUIX_DIALOG_BMARGIN),
+            ) {
+                Column(
+                    modifier = Modifier
+                        .widthIn(max = 420.dp)
+                        .fillMaxWidth()
+                        .clip(panelShape)
+                        .background(panelColor, panelShape)
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                        ) {}
+                        .padding(
+                            start = FLUIX_DIALOG_CONTENT_HPADDING,
+                            end = FLUIX_DIALOG_CONTENT_HPADDING,
+                            top = 30.dp,
+                            bottom = 24.dp,
+                        ),
+                ) {
+                    if (title.isNotEmpty()) {
+                        BasicText(
+                            text = title,
+                            style = TextStyle(
+                                color = MiuixTheme.colorScheme.onSurface,
+                                fontSize = 20.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                textAlign = TextAlign.Center,
+                            ),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                    content()
+                    if (actions.isNotEmpty()) {
+                        Spacer(modifier = Modifier.height(28.dp))
+                        if (useVerticalButtons) {
+                            Column(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                actions.forEach { action ->
+                                    FluixDialogButton(
+                                        label = action.label,
+                                        style = action.style,
+                                        enabled = action.enabled && pendingCallback == null,
+                                        onClick = { requestClose(action.onClick) },
+                                        modifier = Modifier.fillMaxWidth(),
+                                    )
+                                }
+                            }
+                        } else {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(FLUIX_DIALOG_BUTTON_GAP),
+                            ) {
+                                actions.forEach { action ->
+                                    FluixDialogButton(
+                                        label = action.label,
+                                        style = action.style,
+                                        enabled = action.enabled && pendingCallback == null,
+                                        onClick = { requestClose(action.onClick) },
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -1143,8 +1377,21 @@ fun FluixConfirmDialog(
     onDismiss: () -> Unit,
     confirmLabel: String = "确定",
     dismissLabel: String = "取消",
+    confirmDestructive: Boolean = false,
+    dismissNeutral: Boolean = false,
+    onDismissButton: () -> Unit = onDismiss,
 ) {
-    FluixConfirmDialog(title, androidx.compose.ui.text.AnnotatedString(text), onConfirm, onDismiss, confirmLabel, dismissLabel)
+    FluixConfirmDialog(
+        title = title,
+        text = androidx.compose.ui.text.AnnotatedString(text),
+        onConfirm = onConfirm,
+        onDismiss = onDismiss,
+        confirmLabel = confirmLabel,
+        dismissLabel = dismissLabel,
+        confirmDestructive = confirmDestructive,
+        dismissNeutral = dismissNeutral,
+        onDismissButton = onDismissButton,
+    )
 }
 
 @Composable
@@ -1155,65 +1402,47 @@ fun FluixConfirmDialog(
     onDismiss: () -> Unit,
     confirmLabel: String = "确定",
     dismissLabel: String = "取消",
+    confirmDestructive: Boolean = false,
+    dismissNeutral: Boolean = false,
+    onDismissButton: () -> Unit = onDismiss,
 ) {
-    Dialog(onDismissRequest = onDismiss) {
-        Card(
-            cornerRadius = FLUIX_CARD_CORNER,
-            colors = CardDefaults.defaultColors().copy(
-                color = if (isSystemInDarkTheme()) FLUIX_GROUP_DARK else FLUIX_GROUP_LIGHT,
+    var multiline by remember(text) { mutableStateOf(false) }
+    val maxTextHeight = LocalConfiguration.current.screenHeightDp.dp * 0.48f
+    val confirmStyle = if (confirmDestructive) FluixDialogButtonStyle.DESTRUCTIVE else FluixDialogButtonStyle.PRIMARY
+    val dismissStyle = if (dismissNeutral) FluixDialogButtonStyle.NEUTRAL else FluixDialogButtonStyle.SECONDARY
+    val stacked = confirmLabel.length > 6 || dismissLabel.length > 6
+    val actions = if (stacked) {
+        listOf(
+            FluixDialogAction(label = confirmLabel, style = confirmStyle, onClick = onConfirm),
+            FluixDialogAction(label = dismissLabel, style = dismissStyle, onClick = onDismissButton),
+        )
+    } else {
+        listOf(
+            FluixDialogAction(label = dismissLabel, style = dismissStyle, onClick = onDismissButton),
+            FluixDialogAction(label = confirmLabel, style = confirmStyle, onClick = onConfirm),
+        )
+    }
+    FluixBottomDialog(
+        title = title,
+        onDismissRequest = onDismiss,
+        actions = actions,
+        stackedButtons = stacked,
+    ) {
+        Spacer(modifier = Modifier.height(20.dp))
+        BasicText(
+            text = text,
+            style = MiuixTheme.textStyles.body2.copy(
+                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                fontSize = 15.sp,
+                lineHeight = 1.5f.em,
+                textAlign = if (multiline) TextAlign.Start else TextAlign.Center,
             ),
+            onTextLayout = { multiline = it.lineCount > 1 },
             modifier = Modifier
-                .fillMaxWidth(0.84f)
-                .padding(horizontal = 8.dp),
-        ) {
-            Column(modifier = Modifier.padding(20.dp)) {
-                BasicText(
-                    text = title,
-                    style = MiuixTheme.textStyles.body1.copy(
-                        color = MiuixTheme.colorScheme.onSurface,
-                        fontWeight = FontWeight.Medium,
-                    ),
-                )
-                Spacer(modifier = Modifier.height(8.dp))
-                BasicText(
-                    text = text,
-                    style = MiuixTheme.textStyles.body2.copy(
-                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                    ),
-                )
-                Spacer(modifier = Modifier.height(16.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.End,
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .clickable { onDismiss() }
-                            .padding(horizontal = 14.dp, vertical = 8.dp),
-                    ) {
-                        BasicText(
-                            text = dismissLabel,
-                            style = MiuixTheme.textStyles.body2.copy(
-                                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                            ),
-                        )
-                    }
-                    Box(
-                        modifier = Modifier
-                            .clickable { onConfirm() }
-                            .padding(horizontal = 14.dp, vertical = 8.dp),
-                    ) {
-                        BasicText(
-                            text = confirmLabel,
-                            style = MiuixTheme.textStyles.body2.copy(
-                                color = MiuixTheme.colorScheme.primary,
-                                fontWeight = FontWeight.Medium,
-                            ),
-                        )
-                    }
-                }
-            }
-        }
+                .fillMaxWidth()
+                .heightIn(max = maxTextHeight)
+                .verticalScroll(rememberScrollState()),
+        )
     }
 }
 
@@ -1223,6 +1452,7 @@ fun FluixSlider(
     onValueChange: (Float) -> Unit,
     onValueChangeFinished: () -> Unit = {},
     modifier: Modifier = Modifier,
+    referenceValue: Float? = null,
     onInteractionChange: (Boolean) -> Unit = {},
 ) {
     val updateValue by rememberUpdatedState(onValueChange)
@@ -1230,6 +1460,12 @@ fun FluixSlider(
     val interactionChange by rememberUpdatedState(onInteractionChange)
     val primary = MiuixTheme.colorScheme.primary
     val trackOff = MiuixTheme.colorScheme.onSurfaceVariantSummary.copy(alpha = 0.2f)
+    val keyPointTrack = if (MiuixTheme.colorScheme.surface.luminance() > 0.5f) {
+        MiuixTheme.colorScheme.onSurfaceVariantSummary.copy(alpha = 0.35f)
+    } else {
+        Color.White.copy(alpha = 0.3f)
+    }
+    val keyPointActive = Color.White
     val v = value.coerceIn(0f, 1f)
     Box(
         modifier = modifier
@@ -1279,6 +1515,16 @@ fun FluixSlider(
                 size = Size(cx + 2 * barR, barH),
                 cornerRadius = CornerRadius(barR, barR),
             )
+            // 默认值标记圆点: 画在轨道之上、滑块圆点之下，滑块经过时自然覆盖
+            if (referenceValue != null) {
+                val refX = size.width * referenceValue.coerceIn(0f, 1f)
+                val dotColor = if (refX <= cx + barR) keyPointActive else keyPointTrack
+                drawCircle(
+                    color = dotColor,
+                    radius = FLUIX_SLIDER_KEY_POINT_R.toPx(),
+                    center = Offset(refX, cy),
+                )
+            }
             drawCircle(color = Color.White, radius = thumbR - gap, center = Offset(cx, cy))
         }
     }

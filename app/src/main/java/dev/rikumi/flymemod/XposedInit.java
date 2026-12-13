@@ -93,8 +93,9 @@ public final class XposedInit extends XposedModule {
     private RowRevealHooks activeRowRevealHooks;
     private SecondaryExpansionHooks activeSecondaryExpansionHooks;
     private SeparateShadeSwipeHooks activeSeparateShadeSwipeHooks;
+    private volatile FocusModeTileHooks focusModeTiles;
     private boolean whiteActiveEnabled;
-    private volatile boolean addPanelOptimize, addPanelNames;
+    private volatile boolean addPanelNames;
     private int controlCenterStyle;
     private int customActiveColor = ModuleSettings.CONTROL_CENTER_ACTIVE_COLOR_DEFAULT;
     private int whiteActiveOpacity = ModuleSettings.RADIANT_ACTIVE_OPACITY;
@@ -144,6 +145,7 @@ public final class XposedInit extends XposedModule {
     private boolean combinedNotificationWidthEnabled;
     private CombinedNotificationWidthHooks activeCombinedNotificationWidthHooks;
     private boolean homeIconMinimumSizeEnabled;
+    private int homeIconMinimumSizeScale = ModuleSettings.HOME_ICON_MINIMUM_SIZE_SCALE_DEFAULT;
     private CombinedSettingsButtonHooks activeCombinedSettingsButtonHooks;
     private boolean restoreCollapsedCardHeightEnabled;
     private boolean combinedCollapsedTileRowEnabled;
@@ -169,6 +171,7 @@ public final class XposedInit extends XposedModule {
     private FoldIdleMediaHooks activeFoldIdleMediaHooks;
     private PlaybackNetworkCardHooks activePlaybackNetworkCardHooks;
     private boolean circleSmallTilesEnabled;
+    private boolean outsideSmallTileLabelsEnabled;
     private final Map<Notification, Icon> originalNotificationIcons = java.util.Collections.synchronizedMap(new WeakHashMap<>());
     private boolean blurRadiusEnabled;
     private boolean backgroundScaleEnabled;
@@ -179,8 +182,11 @@ public final class XposedInit extends XposedModule {
     private boolean wallpaperStartupApplied;
     private boolean wallpaperStartupRetryPending;
     private volatile Set<String> hiddenLauncherPackages = Collections.emptySet();
+    private volatile Set<String> privacySpacePackages = Collections.emptySet();
+    private volatile boolean privacySpaceRunning;
     private Set<String> appliedLauncherHiddenPackages = Collections.emptySet();
     private volatile boolean stackedRecentsEnabled;
+    private volatile boolean recentsScrollTapInterruptEnabled;
     private volatile boolean recentsCornerEnabled;
     private volatile int recentsCornerDp = RecentsCornerGeometry.MIN_DP;
     private RecentsCornerHooks activeRecentsCornerHooks;
@@ -198,8 +204,12 @@ public final class XposedInit extends XposedModule {
     private volatile boolean fixIconPackPreview = true;
     private volatile boolean folderRadiusEnabled;
     private volatile int folderRadiusDp = ModuleSettings.FOLDER_RADIUS_DEFAULT;
+    private volatile boolean launcherIconLabelGapEnabled;
+    private volatile int launcherIconLabelGapDp = ModuleSettings.LAUNCHER_ICON_LABEL_GAP_DEFAULT;
+    private LauncherIconLabelGapHooks activeLauncherIconLabelGapHooks;
     private volatile Context launcherContext;
     private ContentObserver launcherSettingsObserver;
+    private ContentObserver privacySpaceObserver;
     private ContentObserver moduleSettingsObserver;
     private SettingsHooks activeSettingsHooks;
     private StoreLayoutHooks activeStoreLayoutHooks;
@@ -222,6 +232,7 @@ public final class XposedInit extends XposedModule {
     private SimpleQsTextHooks activeSimpleQsTextHooks;
     private SplitNetworkCardHooks activeSplitNetworkCardHooks;
     private CircleTileHooks activeCircleTileHooks;
+    private OutsideSmallTileLabelHooks activeOutsideSmallTileLabelHooks;
     private boolean colorOsContourEnabled;
     private ColorOsMaterialHooks activeColorOsMaterialHooks;
     private boolean notificationContourEnabled, mbackSystemTimeoutEnabled, mbackMissingAssistantHomeEnabled;
@@ -244,8 +255,30 @@ public final class XposedInit extends XposedModule {
     private final Map<View, Drawable> originalCenterBackgrounds = new WeakHashMap<>();
     private final Map<ImageView, Integer> sliderIconColors = new WeakHashMap<>();
     private final Set<ImageView> volumeSliderIcons = Collections.newSetFromMap(new WeakHashMap<>());
+    private volatile boolean hasVolumeSliderIcons;
     private final Map<View, int[]> notificationContentInsets = new WeakHashMap<>();
     private final Set<View> notificationPaddingHeightChanges = Collections.newSetFromMap(new WeakHashMap<>());
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private int cachedCenterBehindId = -1;
+    private int cachedRootContainerId = -1;
+    private int cachedMediaMaskBgId = -1;
+    private int cachedQsContainerId = -1;
+    private int cachedMiniPanelId = -1;
+    private int cachedPagerId = -1;
+    private int cachedStatusBarIconSize = -1;
+    private ColorStateList cachedMonochromeDarkColors, cachedMonochromeLightColors;
+    private Class<?> clsNotificationStack, clsNotificationRow, clsLandscapeHeadsUp, clsControlCenterPanel, clsQsStatusBar, clsQsContainer;
+    private Class<?> clsToggleSeekBar, clsBrightnessSlider, clsQsIconView, clsConnectivityCard, clsDeviceCenterCard, clsSmartReplyLp, clsNotificationShadeWindow;
+    private Field fldSliderIconView, fldSliderSeekBar, fldQsIconState, fldQsCircleIconBg, fldTileStateInt, fldTileStateSpec;
+    private Field fldSmartReplyButtonType, fldNotificationShowingPublic;
+    private Method mthSeekBarProgress, mthSeekBarMax, mthLottieAddCallback, mthTileGetIcon;
+    private java.lang.reflect.Constructor<?> ctorLottieCallback;
+    private Object sharedLottieKeyPath, sharedLottieColorFilterProp;
+    private Field fldTileSpec;
+    private Method mthNotificationShowingLayout, mthNotificationWrapper, mthNotificationIsLive, mthNotificationLivePublic, mthNotificationBasePublic;
+    private Method mthScrimGetDrawable, mthScrimSetDrawable;
+    private volatile Boolean cachedWallpaperDarkAdjust;
+    private ContentObserver wallpaperDarkObserver;
 
     private ThemeColorHooks themeColorHooks;
     private final ImageDrawHookChain imageDrawHooks = new ImageDrawHookChain();
@@ -377,13 +410,6 @@ public final class XposedInit extends XposedModule {
                     .install(loader, (name, method, hooker, parameters) -> install(loader, name, method, hooker, parameters), this::deoptimize);
         } catch (ReflectiveOperationException | RuntimeException | LinkageError error) {
             log(Log.ERROR, "FlymeMod", "Cannot initialize HeyMelody system broker", error);
-        }
-        try {
-            AutoBrightnessOffsetHooks.install(loader, getRemotePreferences(CameraSettingsBridge.REMOTE_FILE),
-                    (name, method, hooker, parameters) -> install(loader, name, method, hooker, parameters),
-                    this::deoptimize);
-        } catch (ReflectiveOperationException | RuntimeException | LinkageError error) {
-            log(Log.ERROR, "FlymeMod", "Cannot resolve automatic brightness offset", error);
         }
         try {
             ZygoteRestartBootHooks.install(loader,
@@ -560,6 +586,7 @@ public final class XposedInit extends XposedModule {
             return;
         }
         if ("com.meizu.flyme.launcher".equals(packageName)) {
+            initializeAsyncLauncherSettings();
             try {
                 new LauncherExtraRowHooks(getRemotePreferences(CameraSettingsBridge.REMOTE_FILE),
                         (message, error) -> log(error == null ? Log.INFO : Log.ERROR, "FlymeMod", message, error))
@@ -576,7 +603,16 @@ public final class XposedInit extends XposedModule {
                 log(Log.ERROR, "FlymeMod", "Cannot resolve stacked-recents data loading fix", error);
             }
             try {
-                new HomeIconMinimumSizeHooks(loader, this::loadSettings, () -> homeIconMinimumSizeEnabled).install(
+                new LauncherDeadlockFixHooks(
+                        (message, error) -> log(error == null ? Log.INFO : Log.ERROR, "FlymeMod", message, error))
+                        .install(loader, (name, method, hooker, parameters) ->
+                                install(loader, name, method, hooker, parameters), this::deoptimize);
+            } catch (ReflectiveOperationException | RuntimeException | LinkageError error) {
+                log(Log.ERROR, "FlymeMod", "Cannot resolve launcher cold-start deadlock fix", error);
+            }
+            try {
+                new HomeIconMinimumSizeHooks(loader, this::loadSettings,
+                        () -> homeIconMinimumSizeEnabled, () -> homeIconMinimumSizeScale).install(
                         (name, method, hooker, parameters) -> install(loader, name, method, hooker, parameters),
                         this::deoptimize);
             } catch (ReflectiveOperationException | RuntimeException | LinkageError error) {
@@ -613,6 +649,14 @@ public final class XposedInit extends XposedModule {
                         loader, this::deoptimize);
             } catch (ReflectiveOperationException | RuntimeException | LinkageError error) {
                 log(Log.ERROR, "FlymeMod", "Cannot resolve Flyme stacked recent-task classes", error);
+            }
+            try {
+                new RecentsScrollTapInterruptHooks(loader, this::loadSettings, () -> recentsScrollTapInterruptEnabled,
+                        (message, error) -> log(Log.ERROR, "FlymeMod", message, error)).install(
+                        (name, method, hooker, parameters) -> install(loader, name, method, hooker, parameters),
+                        this::deoptimize);
+            } catch (ReflectiveOperationException | RuntimeException | LinkageError error) {
+                log(Log.ERROR, "FlymeMod", "Cannot resolve Flyme recents scroll-tap interrupt classes", error);
             }
             try {
                 new RecentsHooks(
@@ -668,6 +712,16 @@ public final class XposedInit extends XposedModule {
                 log(Log.ERROR, "FlymeMod", "Cannot resolve launcher background contours", error);
             }
             try {
+                activeLauncherIconLabelGapHooks = new LauncherIconLabelGapHooks(loader, this::loadSettings,
+                        () -> launcherIconLabelGapEnabled, () -> launcherIconLabelGapDp,
+                        (message, error) -> log(Log.ERROR, "FlymeMod", message, error));
+                activeLauncherIconLabelGapHooks.install(
+                        (name, method, hooker, parameters) -> install(loader, name, method, hooker, parameters),
+                        this::deoptimize);
+            } catch (ReflectiveOperationException | RuntimeException | LinkageError error) {
+                log(Log.ERROR, "FlymeMod", "Cannot resolve launcher icon label gap", error);
+            }
+            try {
                 new FolderAppearanceHooks(loader, this::loadSettings,
                         () -> folderRestoreColorEnabled, () -> folderRadiusEnabled, () -> folderRadiusDp,
                         (message, error) -> log(Log.ERROR, "FlymeMod", message, error)).install(
@@ -688,6 +742,7 @@ public final class XposedInit extends XposedModule {
         }
         if (!"com.android.systemui".equals(packageName)) return;
         initializeAsyncSystemUiSettings();
+        initSystemUiCaches(loader);
         try {
             new MediaStartupHooks(this).install(loader);
         } catch (ReflectiveOperationException | RuntimeException | LinkageError error) {
@@ -699,7 +754,7 @@ public final class XposedInit extends XposedModule {
             log(Log.ERROR, "FlymeMod", "Cannot install Flyme QS direct-session media guard", error);
         }
         try {
-            new AddPanelHooks(this::loadSettings, () -> addPanelOptimize, () -> addPanelNames,
+            new AddPanelHooks(this::loadSettings, () -> addPanelNames && !outsideSmallTileLabelsEnabled,
                     (message,error) -> log(Log.ERROR,"FlymeMod",message,error))
                     .install(loader,(name,method,hooker,parameters) -> install(loader,name,method,hooker,parameters),this::deoptimize);
         } catch (ReflectiveOperationException error) { log(Log.ERROR,"FlymeMod","Cannot install add-panel hooks",error); }
@@ -709,6 +764,14 @@ public final class XposedInit extends XposedModule {
                     (name, method, hooker, parameters) -> install(loader, name, method, hooker, parameters), this::deoptimize);
         } catch (ReflectiveOperationException | RuntimeException | LinkageError error) {
             log(Log.ERROR, "FlymeMod", "Cannot resolve native module DND tile", error);
+        }
+        try {
+            FocusModeTileHooks focus = new FocusModeTileHooks(loader,
+                    (message, error) -> log(Log.ERROR, "FlymeMod", message, error));
+            focus.install((name, method, hooker, parameters) -> install(loader, name, method, hooker, parameters));
+            focusModeTiles = focus;
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError error) {
+            log(Log.ERROR, "FlymeMod", "Cannot resolve focus mode tile bridge", error);
         }
         try {
             NetworkTileHooks networkTiles = new NetworkTileHooks(loader,
@@ -772,30 +835,33 @@ public final class XposedInit extends XposedModule {
             FingerprintAnimationHooks.installSystemUi(loader,
                     (name, method, hooker, parameters) -> install(loader, name, method, hooker, parameters),
                     this::deoptimize,
-                    () -> getRemotePreferences(CameraSettingsBridge.REMOTE_FILE)
-                            .getBoolean(ModuleSettings.REMOVE_FINGERPRINT_ANIMATION, false));
+                    () -> cameraPreferences().getBoolean(ModuleSettings.REMOVE_FINGERPRINT_ANIMATION, false));
         } catch (ReflectiveOperationException | RuntimeException | LinkageError error) {
             log(Log.ERROR, "FlymeMod", "Cannot resolve fingerprint animation effects", error);
         }
 
-        install(loader, "com.android.systemui.statusbar.phone.ui.StatusBarIconControllerImpl",
-                "setIconVisibility", chain -> {
-                    Object controller = chain.getThisObject();
-                    List<Object> args = chain.getArgs();
-                    if (args == null || args.size() < 2 || !(args.get(0) instanceof String slot)
-                            || !(args.get(1) instanceof Boolean requested)) return chain.proceed();
-                    try {
-                        Context context = (Context) controller.getClass().getField("mContext").get(controller);
-                        loadSettings(context);
-                    } catch (ReflectiveOperationException ignored) { }
-                    requestedStatusIconVisibility.computeIfAbsent(controller, ignored -> new java.util.HashMap<>())
-                            .put(slot, requested);
-                    String key = STATUS_ICON_SETTINGS.get(slot);
-                    boolean visible = key != null && isStatusIconHidden(key) ? false : requested;
-                    List<Object> hookedArgs = new ArrayList<>(args);
-                    hookedArgs.set(1, visible);
-                    return chain.proceed(hookedArgs.toArray());
-                }, String.class, boolean.class);
+        try {
+            Field iconControllerContext = loader.loadClass("com.android.systemui.statusbar.phone.ui.StatusBarIconControllerImpl").getField("mContext");
+            install(loader, "com.android.systemui.statusbar.phone.ui.StatusBarIconControllerImpl",
+                    "setIconVisibility", chain -> {
+                        Object controller = chain.getThisObject();
+                        List<Object> args = chain.getArgs();
+                        if (args == null || args.size() < 2 || !(args.get(0) instanceof String slot)
+                                || !(args.get(1) instanceof Boolean requested)) return chain.proceed();
+                        try {
+                            Context context = (Context) iconControllerContext.get(controller);
+                            loadSettings(context);
+                        } catch (ReflectiveOperationException ignored) { }
+                        requestedStatusIconVisibility.computeIfAbsent(controller, ignored -> new java.util.HashMap<>())
+                                .put(slot, requested);
+                        String key = STATUS_ICON_SETTINGS.get(slot);
+                        boolean visible = key != null && isStatusIconHidden(key) ? false : requested;
+                        if (visible == requested) return chain.proceed();
+                        return chain.proceed(new Object[]{slot, visible});
+                    }, String.class, boolean.class);
+        } catch (ReflectiveOperationException error) {
+            log(Log.ERROR, "FlymeMod", "Cannot resolve StatusBarIconControllerImpl#mContext", error);
+        }
 
         try {
             activeTickerLyricHooks = new TickerLyricHooks(this::loadSettings, () -> tickerLyricAvoid, () -> tickerDisplayMode, () -> tickerLeftOfCutout,
@@ -895,6 +961,9 @@ public final class XposedInit extends XposedModule {
                     (name, method, hooker, parameters) -> install(loader, name, method, hooker, parameters),
                     this::deoptimize, this::loadSettings, () -> optimize2x1TextEnabled);
             BluetoothDeviceCountHooks.install(loader,
+                    (name, method, hooker, parameters) -> install(loader, name, method, hooker, parameters),
+                    this::deoptimize);
+            ConnectivitySubtitleHooks.install(loader,
                     (name, method, hooker, parameters) -> install(loader, name, method, hooker, parameters),
                     this::deoptimize);
         } catch (ReflectiveOperationException | RuntimeException | LinkageError error) {
@@ -1021,8 +1090,17 @@ public final class XposedInit extends XposedModule {
             activeTileCornerHooks = new TileCornerHooks(loader, this::loadSettings,
                     () -> tileCornersEnabled, () -> tileCornerPercent, () -> networkSplitStyle, () -> circleSmallTilesEnabled,
                     (message, error) -> log(Log.ERROR, "FlymeMod", message, error));
+            activeTileCornerHooks.installSmoothCustomCards(loader,
+                    (name, method, hooker, parameters) -> install(loader, name, method, hooker, parameters));
         } catch (ReflectiveOperationException | RuntimeException error) {
             log(Log.ERROR, "FlymeMod", "Cannot resolve tile corner shapes", error);
+        }
+        try {
+            new EditModeInsetsHooks(loader, (message, error) -> log(Log.ERROR, "FlymeMod", message, error))
+                    .install(loader, (name, method, hooker, parameters) -> install(loader, name, method, hooker, parameters),
+                            this::deoptimize);
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError error) {
+            log(Log.ERROR, "FlymeMod", "Cannot resolve control center edit mode bottom insets", error);
         }
         try {
             if (activeTileCornerHooks != null) {
@@ -1085,6 +1163,9 @@ public final class XposedInit extends XposedModule {
         try {
             activeStatusBarIconHooks = new StatusBarIconHooks(loader, this::loadSettings, () -> statusBarIconStyle);
             activeStatusBarIconHooks.setWifiDetails(() -> wifiActivityEnabled, () -> wifiVersionEnabled);
+            activeStatusBarIconHooks.setBatteryVisibleListener(view -> {
+                if (activeChargingInfoHooks != null) activeChargingInfoHooks.onBatteryDrawn(view);
+            });
             activeStatusBarIconHooks.install(loader,
                     (name, method, hooker, parameters) -> install(loader, name, method, hooker, parameters), this::deoptimize);
             new SignalHooks(loader,
@@ -1139,6 +1220,7 @@ public final class XposedInit extends XposedModule {
                     "com.flyme.systemui.qs.MzQSImpl", "com.flyme.systemui.controlcenter.qs.UnifiedTileLayout"})
                 for (Method method : loader.loadClass(className).getDeclaredMethods())
                     if (method.getName().equals("setExpansionHeight") || method.getName().equals("setQsExpansion")
+                            || method.getName().equals("closeQs") || method.getName().contains("flingQs")
                             || method.getName().equals("calculateCellSize") || method.getName().equals("measureChild") || method.getName().equals("onMeasure")
                             || method.getName().equals("onTouch") || method.getName().equals("onIntercept")
                             || method.getName().equals("handleTouch") || method.getName().equals("updateExpansion")
@@ -1183,8 +1265,7 @@ public final class XposedInit extends XposedModule {
             log(Log.ERROR, "FlymeMod", "Cannot resolve control center Wi-Fi labels", error);
         }
         installDarkBackground(loader);
-        installBlurRadius(loader);
-        installBackgroundScale(loader);
+        installBlurAndScale(loader);
         try {
             SeparateShadeSwipeHooks swipe = new SeparateShadeSwipeHooks(loader, this::loadSettings, () -> separateShadeSwipeEnabled,
                     (message, error) -> log(Log.ERROR, "FlymeMod", message, error));
@@ -1229,6 +1310,16 @@ public final class XposedInit extends XposedModule {
                     (name, method, hooker, parameters) -> install(loader, name, method, hooker, parameters));
         } catch (ReflectiveOperationException | RuntimeException | LinkageError error) {
             log(Log.ERROR, "FlymeMod", "Cannot resolve circular small tiles", error);
+        }
+        try {
+            activeOutsideSmallTileLabelHooks = new OutsideSmallTileLabelHooks(loader, this::loadSettings,
+                    () -> outsideSmallTileLabelsEnabled,
+                    (message, error) -> log(Log.ERROR, "FlymeMod", message, error));
+            activeOutsideSmallTileLabelHooks.install(
+                    (name, method, hooker, parameters) -> install(loader, name, method, hooker, parameters),
+                    this::deoptimize);
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError error) {
+            log(Log.ERROR, "FlymeMod", "Cannot resolve outside 1x1 tile labels", error);
         }
         try {
             activeSplitNetworkCardHooks = new SplitNetworkCardHooks(loader, this::loadSettings,
@@ -1286,12 +1377,29 @@ public final class XposedInit extends XposedModule {
         } catch (ReflectiveOperationException | RuntimeException | LinkageError error) {
             log(Log.ERROR, "FlymeMod", "Cannot resolve control-center resting alignment", error);
         }
+        Field panelQsContainer = null, stackInteractor = null, stackSidePaddings = null, qsCtrlQs = null, qsCtrlInteractor = null;
+        Method interactorClassics = null, flowValue = null, qsGetContainer = null;
+        try {
+            panelQsContainer = loader.loadClass(PHONE + "ControlCenterPanelView").getField("mQSContainer");
+            Class<?> stackCls = loader.loadClass("com.android.systemui.statusbar.notification.stack.NotificationStackScrollLayout");
+            stackInteractor = stackCls.getField("mShadeInteractor");
+            stackSidePaddings = stackCls.getField("mSidePaddings");
+            Class<?> qsCtrlCls = loader.loadClass("com.android.systemui.shade.QuickSettingsControllerImpl");
+            qsCtrlQs = qsCtrlCls.getField("mQs");
+            qsCtrlInteractor = qsCtrlCls.getField("mShadeInteractor");
+            interactorClassics = stackInteractor.getType().getMethod("isClassicsMode");
+            flowValue = loader.loadClass("kotlinx.coroutines.flow.StateFlow").getMethod("getValue");
+            qsGetContainer = loader.loadClass("com.android.systemui.plugins.qs.QS").getMethod("getContainer");
+        } catch (ReflectiveOperationException ignored) {}
+        Field fPanelQsContainer = panelQsContainer, fStackInteractor = stackInteractor, fStackSidePaddings = stackSidePaddings;
+        Field fQsCtrlQs = qsCtrlQs, fQsCtrlInteractor = qsCtrlInteractor;
+        Method mInteractorClassics = interactorClassics, mFlowValue = flowValue, mQsGetContainer = qsGetContainer;
         install(loader, PHONE + "ControlCenterPanelView", "onLayout", chain -> {
             Object result = chain.proceed();
             View root = (View) chain.getThisObject();
             loadSettings(root.getContext());
             if (scaleEnabled) {
-                View container = (View) root.getClass().getField("mQSContainer").get(root);
+                View container = (View) (fPanelQsContainer != null ? fPanelQsContainer.get(root) : root.getClass().getField("mQSContainer").get(root));
                 applyScale(container);
             }
             return result;
@@ -1309,6 +1417,7 @@ public final class XposedInit extends XposedModule {
 
             container.addOnLayoutChangeListener((view, left, top, right, bottom,
                     oldLeft, oldTop, oldRight, oldBottom) -> {
+                if (left == oldLeft && top == oldTop && right == oldRight && bottom == oldBottom) return;
                 loadSettings(view.getContext());
                 if (scaleEnabled) applyScale(view);
             });
@@ -1323,9 +1432,9 @@ public final class XposedInit extends XposedModule {
                     if (activeCombinedNotificationWidthHooks != null
                             && activeCombinedNotificationWidthHooks.applyWidth(stack,(Integer)chain.getArg(0))) return result;
                     if (!scaleEnabled) return result;
-                    Object interactor = stack.getClass().getField("mShadeInteractor").get(stack);
-                    Object mode = interactor.getClass().getMethod("isClassicsMode").invoke(interactor);
-                    boolean combined = Boolean.TRUE.equals(mode.getClass().getMethod("getValue").invoke(mode));
+                    Object interactor = fStackInteractor != null ? fStackInteractor.get(stack) : stack.getClass().getField("mShadeInteractor").get(stack);
+                    Object mode = mInteractorClassics != null ? mInteractorClassics.invoke(interactor) : interactor.getClass().getMethod("isClassicsMode").invoke(interactor);
+                    boolean combined = Boolean.TRUE.equals(mFlowValue != null ? mFlowValue.invoke(mode) : mode.getClass().getMethod("getValue").invoke(mode));
                     int width = (Integer) chain.getArg(0);
                     if (combined && width > 0) {
                         notificationWidthStacks.add(stack);
@@ -1335,8 +1444,9 @@ public final class XposedInit extends XposedModule {
                             if (target > 0) {
 
                                 target = Math.min(width, target);
-                                stack.getClass().getField("mSidePaddings").setInt(stack,
-                                        Math.max(0, Math.round((width - target) / 2f)));
+                                int pad = Math.max(0, Math.round((width - target) / 2f));
+                                if (fStackSidePaddings != null) fStackSidePaddings.setInt(stack, pad);
+                                else stack.getClass().getField("mSidePaddings").setInt(stack, pad);
                             }
                         }
                     }
@@ -1348,17 +1458,19 @@ public final class XposedInit extends XposedModule {
                     Object controller = chain.getThisObject();
 
                     if (activeCombinedNotificationWidthHooks != null) activeCombinedNotificationWidthHooks.reset(controller);
-                    Object qs = controller.getClass().getField("mQs").get(controller);
+                    if (settingsLoaded && !scaleEnabled && !combinedNotificationWidthEnabled) return original;
+                    Object qs = fQsCtrlQs != null ? fQsCtrlQs.get(controller) : controller.getClass().getField("mQs").get(controller);
                     if (qs == null) return original;
-                    View container = (View) qs.getClass().getMethod("getContainer").invoke(qs);
-                    if (container == null || !container.getClass().getName()
-                            .equals(PHONE + "MzQSContainerImpl")) return original;
+                    View container = (View) (mQsGetContainer != null ? mQsGetContainer.invoke(qs) : qs.getClass().getMethod("getContainer").invoke(qs));
+                    if (container == null || !(clsQsContainer != null ? clsQsContainer.isInstance(container)
+                            : container.getClass().getName().equals(PHONE + "MzQSContainerImpl"))) return original;
                     loadSettings(container.getContext());
+                    if (!scaleEnabled && !combinedNotificationWidthEnabled) return original;
                     if (container.getResources().getConfiguration().orientation
                             != Configuration.ORIENTATION_PORTRAIT) return original;
-                    Object interactor = controller.getClass().getField("mShadeInteractor").get(controller);
-                    Object mode = interactor.getClass().getMethod("isClassicsMode").invoke(interactor);
-                    if (!Boolean.TRUE.equals(mode.getClass().getMethod("getValue").invoke(mode))) return original;
+                    Object interactor = fQsCtrlInteractor != null ? fQsCtrlInteractor.get(controller) : controller.getClass().getField("mShadeInteractor").get(controller);
+                    Object mode = mInteractorClassics != null ? mInteractorClassics.invoke(interactor) : interactor.getClass().getMethod("isClassicsMode").invoke(interactor);
+                    if (!Boolean.TRUE.equals(mFlowValue != null ? mFlowValue.invoke(mode) : mode.getClass().getMethod("getValue").invoke(mode))) return original;
 
                     float operatingHeight = Math.max(0f,
                             original - container.getY() - container.getPaddingTop());
@@ -1367,6 +1479,11 @@ public final class XposedInit extends XposedModule {
                             : activeCombinedNotificationWidthHooks.padding(controller,container,adjusted);
                 }, boolean.class, int.class, float.class);
 
+        try {
+            ShadeMotionBudget.install((name, method, hooker, parameters) -> install(loader, name, method, hooker, parameters));
+        } catch (RuntimeException | LinkageError error) {
+            log(Log.ERROR, "FlymeMod", "Cannot install shade motion frame budget", error);
+        }
         try {
             activeTileBackdropHooks = new TileBackdropHooks(loader, () -> tileBackgroundColorEnabled,
                     () -> tileBackgroundSaturation / 100.0, () -> notificationBackgroundColorEnabled,
@@ -1500,81 +1617,129 @@ public final class XposedInit extends XposedModule {
 
     private void installNotificationAppearanceLayout(ClassLoader loader) {
         String row = "com.android.systemui.statusbar.notification.row.";
+        Class<?> contentClass = null;
+        Field fContaining = null, fMaxHeight = null, fHeadsHeight = null, fExpanded = null, fContracted = null,
+                fMinContracted = null, fIsHeadsUp = null, fRootContainer = null, fWrapperView = null,
+                fActionsContainer = null, fContentHeight = null, fMinHeightHint = null, fMediaHolder = null;
+        Method mNotifyHeight = null, mSetMeasured = null, mGetHeaderTrans = null, mGetViewMask = null;
+        try {
+            Class<?> rowCls = loader.loadClass(row + "ExpandableNotificationRow");
+            mNotifyHeight = rowCls.getMethod("notifyHeightChanged", boolean.class);
+            fldNotificationShowingPublic = rowCls.getField("mShowingPublic");
+            mthNotificationShowingLayout = rowCls.getMethod("getShowingLayout");
+            mthNotificationIsLive = rowCls.getMethod("isLiveNotification");
+            contentClass = loader.loadClass(row + "NotificationContentView");
+            fContaining = contentClass.getField("mContainingNotification");
+            fMaxHeight = contentClass.getField("mNotificationMaxHeight");
+            fHeadsHeight = contentClass.getField("mHeadsUpHeight");
+            fExpanded = contentClass.getField("mExpandedChild");
+            fContracted = contentClass.getField("mContractedChild");
+            fMinContracted = contentClass.getField("mMinContractedHeight");
+            fIsHeadsUp = contentClass.getField("mIsHeadsUp");
+            mthNotificationWrapper = contentClass.getMethod("getNotificationViewWrapper");
+            mSetMeasured = View.class.getDeclaredMethod("setMeasuredDimension", int.class, int.class);
+            mSetMeasured.setAccessible(true);
+            Class<?> groupCls = loader.loadClass("com.flyme.notification.view.NotificationGroupCollapseContainer");
+            fRootContainer = groupCls.getField("mRootContainer");
+            Class<?> tmplCls = loader.loadClass(row + "wrapper.NotificationTemplateViewWrapper");
+            fWrapperView = tmplCls.getField("mView");
+            fActionsContainer = tmplCls.getField("mActionsContainer");
+            fContentHeight = tmplCls.getField("mContentHeight");
+            fMinHeightHint = tmplCls.getField("mMinHeightHint");
+            mGetHeaderTrans = tmplCls.getMethod("getHeaderTranslation", boolean.class);
+            Class<?> panelCls = loader.loadClass("com.android.systemui.media.controls.ui.controller.MediaControlPanel");
+            fMediaHolder = panelCls.getField("mMediaViewHolder");
+            mGetViewMask = fMediaHolder.getType().getMethod("getViewMask");
+        } catch (ReflectiveOperationException ignored) {}
+        Class<?> cContent = contentClass;
+        Field cContaining = fContaining, cMaxHeight = fMaxHeight, cHeadsHeight = fHeadsHeight,
+                cExpanded = fExpanded, cContracted = fContracted, cMinContracted = fMinContracted,
+                cIsHeadsUp = fIsHeadsUp, cRootContainer = fRootContainer, cWrapperView = fWrapperView,
+                cActionsContainer = fActionsContainer, cContentHeight = fContentHeight,
+                cMinHeightHint = fMinHeightHint, cMediaHolder = fMediaHolder;
+        Method cNotifyHeight = mNotifyHeight, cSetMeasured = mSetMeasured,
+                cGetHeaderTrans = mGetHeaderTrans, cGetViewMask = mGetViewMask;
 
-        install(loader, row + "ExpandableNotificationRow", "getMinHeight", chain ->
-                notificationPublicHeight((View) chain.getThisObject(), (Integer) chain.proceed()));
+        install(loader, row + "ExpandableNotificationRow", "getMinHeight", chain -> {
+            int nativeHeight = (Integer) chain.proceed();
+            if (notificationContentInsets.isEmpty()) return nativeHeight;
+            return notificationPublicHeight((View) chain.getThisObject(), nativeHeight);
+        });
         install(loader, row + "ExpandableNotificationRow", "onLayout", chain -> {
             Object result = chain.proceed();
+            if (notificationPaddingHeightChanges.isEmpty()) return result;
             View notification = (View) chain.getThisObject();
 
-            if (notificationPaddingHeightChanges.remove(notification))
-                notification.getClass().getMethod("notifyHeightChanged", boolean.class).invoke(notification, false);
+            if (notificationPaddingHeightChanges.remove(notification)) {
+                if (cNotifyHeight != null) cNotifyHeight.invoke(notification, false);
+                else notification.getClass().getMethod("notifyHeightChanged", boolean.class).invoke(notification, false);
+            }
             return result;
         }, boolean.class, int.class, int.class, int.class, int.class);
 
         install(loader, row + "NotificationContentView", "onMeasure", chain -> {
             View content = (View) chain.getThisObject();
             loadSettings(content.getContext());
+            if (!notificationCustomCornersEnabled && notificationContentInsets.isEmpty()) return chain.proceed();
             int requestedPadding = notificationCustomCornersEnabled && activeNotificationAppearanceHooks != null
                     ? Math.round(activeNotificationAppearanceHooks.radius(content) * .25f) : 0;
             int previousExtra = notificationAddedVerticalPadding(content);
             applyNotificationContentPadding(content, requestedPadding);
-            if (previousExtra != notificationAddedVerticalPadding(content)) {
-                View notification = (View) content.getClass().getField("mContainingNotification").get(content);
+            int extra = notificationAddedVerticalPadding(content);
+            if (previousExtra != extra) {
+                View notification = (View) (cContaining != null ? cContaining.get(content) : content.getClass().getField("mContainingNotification").get(content));
                 if (notification != null) notificationPaddingHeightChanges.add(notification);
             }
+            if (extra <= 0) return chain.proceed();
 
-            java.lang.reflect.Field maxHeight = content.getClass().getField("mNotificationMaxHeight");
-            java.lang.reflect.Field headsHeight = content.getClass().getField("mHeadsUpHeight");
+            java.lang.reflect.Field maxHeight = cMaxHeight != null ? cMaxHeight : content.getClass().getField("mNotificationMaxHeight");
+            java.lang.reflect.Field headsHeight = cHeadsHeight != null ? cHeadsHeight : content.getClass().getField("mHeadsUpHeight");
             int originalMaxHeight = maxHeight.getInt(content);
             int originalHeadsHeight = headsHeight.getInt(content);
-            int extra = notificationAddedVerticalPadding(content);
-            if (extra > 0) {
-
-                maxHeight.setInt(content, originalMaxHeight + extra);
-                headsHeight.setInt(content, originalHeadsHeight + extra);
-            }
+            maxHeight.setInt(content, originalMaxHeight + extra);
+            headsHeight.setInt(content, originalHeadsHeight + extra);
             try {
                 Object result = chain.proceed();
-                if (extra > 0) {
-                    View expanded = (View) content.getClass().getField("mExpandedChild").get(content);
-                    View contracted = (View) content.getClass().getField("mContractedChild").get(content);
+                View expanded = (View) (cExpanded != null ? cExpanded.get(content) : content.getClass().getField("mExpandedChild").get(content));
+                View contracted = (View) (cContracted != null ? cContracted.get(content) : content.getClass().getField("mContractedChild").get(content));
 
-                    int nativePadding = content.getPaddingTop() + content.getPaddingBottom() - extra;
-                    int minimum = content.getClass().getField("mMinContractedHeight").getInt(content) - nativePadding;
-                    if (contracted != null) {
-                        android.view.ViewGroup.MarginLayoutParams margins =
-                                (android.view.ViewGroup.MarginLayoutParams) contracted.getLayoutParams();
-                        minimum -= margins.topMargin + margins.bottomMargin;
-                    }
-                    if (contracted != null && contracted.getLayoutParams().height < 0
-                            && contracted.getMeasuredHeight() < minimum)
-                        contracted.measure(View.MeasureSpec.makeMeasureSpec(contracted.getMeasuredWidth(), View.MeasureSpec.EXACTLY),
-                                View.MeasureSpec.makeMeasureSpec(Math.max(0, minimum),
-                                        contracted.getLayoutParams().height == android.view.ViewGroup.LayoutParams.MATCH_PARENT
+                int nativePadding = content.getPaddingTop() + content.getPaddingBottom() - extra;
+                int minimum = (cMinContracted != null ? cMinContracted.getInt(content) : content.getClass().getField("mMinContractedHeight").getInt(content)) - nativePadding;
+                if (contracted != null) {
+                    android.view.ViewGroup.MarginLayoutParams margins =
+                            (android.view.ViewGroup.MarginLayoutParams) contracted.getLayoutParams();
+                    minimum -= margins.topMargin + margins.bottomMargin;
+                }
+                if (contracted != null && contracted.getLayoutParams().height < 0
+                        && contracted.getMeasuredHeight() < minimum)
+                    contracted.measure(View.MeasureSpec.makeMeasureSpec(contracted.getMeasuredWidth(), View.MeasureSpec.EXACTLY),
+                            View.MeasureSpec.makeMeasureSpec(Math.max(0, minimum),
+                                    contracted.getLayoutParams().height == android.view.ViewGroup.LayoutParams.MATCH_PARENT
+                                            ? View.MeasureSpec.EXACTLY : View.MeasureSpec.AT_MOST));
+
+                if (expanded != null && expanded.getLayoutParams().height < 0 && contracted != null) {
+                    android.view.ViewGroup.MarginLayoutParams margins =
+                            (android.view.ViewGroup.MarginLayoutParams) expanded.getLayoutParams();
+                    int height = contracted.getMeasuredHeight() - nativePadding - margins.topMargin - margins.bottomMargin;
+                    if (expanded.getMeasuredHeight() < height)
+                        expanded.measure(View.MeasureSpec.makeMeasureSpec(expanded.getMeasuredWidth(), View.MeasureSpec.EXACTLY),
+                                View.MeasureSpec.makeMeasureSpec(Math.max(0, height),
+                                        expanded.getLayoutParams().height == android.view.ViewGroup.LayoutParams.MATCH_PARENT
                                                 ? View.MeasureSpec.EXACTLY : View.MeasureSpec.AT_MOST));
+                }
 
-                    if (expanded != null && expanded.getLayoutParams().height < 0 && contracted != null) {
-                        android.view.ViewGroup.MarginLayoutParams margins =
-                                (android.view.ViewGroup.MarginLayoutParams) expanded.getLayoutParams();
-                        int height = contracted.getMeasuredHeight() - nativePadding - margins.topMargin - margins.bottomMargin;
-                        if (expanded.getMeasuredHeight() < height)
-                            expanded.measure(View.MeasureSpec.makeMeasureSpec(expanded.getMeasuredWidth(), View.MeasureSpec.EXACTLY),
-                                    View.MeasureSpec.makeMeasureSpec(Math.max(0, height),
-                                            expanded.getLayoutParams().height == android.view.ViewGroup.LayoutParams.MATCH_PARENT
-                                                    ? View.MeasureSpec.EXACTLY : View.MeasureSpec.AT_MOST));
-                    }
-
-                    int childHeight = 0;
-                    for (View child : new View[]{contracted, expanded}) {
-                        if (child != null) childHeight = Math.max(childHeight, child.getMeasuredHeight()
-                                + 2 * ((android.view.ViewGroup.MarginLayoutParams) child.getLayoutParams()).topMargin);
-                    }
-                    int heightSpec = (Integer) chain.getArg(1);
-                    if (View.MeasureSpec.getMode(heightSpec) != View.MeasureSpec.UNSPECIFIED)
-                        childHeight = Math.min(childHeight, View.MeasureSpec.getSize(heightSpec));
-                    int measuredHeight = childHeight + content.getPaddingTop() + content.getPaddingBottom();
-                    if (measuredHeight > content.getMeasuredHeight()) {
+                int childHeight = 0;
+                if (contracted != null) childHeight = Math.max(childHeight, contracted.getMeasuredHeight()
+                        + 2 * ((android.view.ViewGroup.MarginLayoutParams) contracted.getLayoutParams()).topMargin);
+                if (expanded != null) childHeight = Math.max(childHeight, expanded.getMeasuredHeight()
+                        + 2 * ((android.view.ViewGroup.MarginLayoutParams) expanded.getLayoutParams()).topMargin);
+                int heightSpec = (Integer) chain.getArg(1);
+                if (View.MeasureSpec.getMode(heightSpec) != View.MeasureSpec.UNSPECIFIED)
+                    childHeight = Math.min(childHeight, View.MeasureSpec.getSize(heightSpec));
+                int measuredHeight = childHeight + content.getPaddingTop() + content.getPaddingBottom();
+                if (measuredHeight > content.getMeasuredHeight()) {
+                    if (cSetMeasured != null) cSetMeasured.invoke(content, content.getMeasuredWidth(), measuredHeight);
+                    else {
                         java.lang.reflect.Method setSize = View.class.getDeclaredMethod("setMeasuredDimension", int.class, int.class);
                         setSize.setAccessible(true);
                         setSize.invoke(content, content.getMeasuredWidth(), measuredHeight);
@@ -1582,17 +1747,16 @@ public final class XposedInit extends XposedModule {
                 }
                 return result;
             } finally {
-                if (extra > 0) {
-                    maxHeight.setInt(content, originalMaxHeight);
-                    headsHeight.setInt(content, originalHeadsHeight);
-                }
+                maxHeight.setInt(content, originalMaxHeight);
+                headsHeight.setInt(content, originalHeadsHeight);
             }
         }, int.class, int.class);
 
         install(loader, "com.flyme.notification.view.NotificationGroupCollapseContainer", "onMeasure", chain -> {
             View group = (View) chain.getThisObject();
             loadSettings(group.getContext());
-            View content = (View) group.getClass().getField("mRootContainer").get(group);
+            if (!notificationCustomCornersEnabled && notificationContentInsets.isEmpty()) return chain.proceed();
+            View content = (View) (cRootContainer != null ? cRootContainer.get(group) : group.getClass().getField("mRootContainer").get(group));
             if (content != null) {
                 int requestedPadding = notificationCustomCornersEnabled && activeNotificationAppearanceHooks != null
                         ? Math.round(activeNotificationAppearanceHooks.radius(group) * .25f) : 0;
@@ -1602,19 +1766,19 @@ public final class XposedInit extends XposedModule {
         }, int.class, int.class);
         install(loader, row + "wrapper.NotificationTemplateViewWrapper", "updateActionOffset", chain -> {
             Object result = chain.proceed();
+            if (!notificationCustomCornersEnabled) return result;
             Object wrapper = chain.getThisObject();
-            View template = (View) wrapper.getClass().getField("mView").get(wrapper);
+            View template = (View) (cWrapperView != null ? cWrapperView.get(wrapper) : wrapper.getClass().getField("mView").get(wrapper));
             loadSettings(template.getContext());
             if (!notificationCustomCornersEnabled || !(template.getParent() instanceof View content)
-                    || !content.getClass().getName().equals(row + "NotificationContentView")) return result;
-            if (content.getClass().getField("mIsHeadsUp").getBoolean(content)
-                    || content.getClass().getField("mExpandedChild").get(content) != template) return result;
-            View actions = (View) wrapper.getClass().getField("mActionsContainer").get(wrapper);
+                    || !(cContent != null ? cContent.isInstance(content) : content.getClass().getName().equals(row + "NotificationContentView"))) return result;
+            if ((cIsHeadsUp != null ? cIsHeadsUp.getBoolean(content) : content.getClass().getField("mIsHeadsUp").getBoolean(content))
+                    || (cExpanded != null ? cExpanded.get(content) : content.getClass().getField("mExpandedChild").get(content)) != template) return result;
+            View actions = (View) (cActionsContainer != null ? cActionsContainer.get(wrapper) : wrapper.getClass().getField("mActionsContainer").get(wrapper));
             if (actions != null) {
-
-                int height = wrapper.getClass().getField("mContentHeight").getInt(wrapper);
-                int hint = wrapper.getClass().getField("mMinHeightHint").getInt(wrapper);
-                int header = (Integer) wrapper.getClass().getMethod("getHeaderTranslation", boolean.class).invoke(wrapper, false);
+                int height = cContentHeight != null ? cContentHeight.getInt(wrapper) : wrapper.getClass().getField("mContentHeight").getInt(wrapper);
+                int hint = cMinHeightHint != null ? cMinHeightHint.getInt(wrapper) : wrapper.getClass().getField("mMinHeightHint").getInt(wrapper);
+                int header = (Integer) (cGetHeaderTrans != null ? cGetHeaderTrans.invoke(wrapper, false) : wrapper.getClass().getMethod("getHeaderTranslation", boolean.class).invoke(wrapper, false));
                 float offset = Math.max(0, Math.max(height, hint) - template.getHeight() - header
                         - notificationAddedVerticalPadding(content));
                 actions.setTranslationY(offset);
@@ -1624,7 +1788,7 @@ public final class XposedInit extends XposedModule {
         install(loader, row + "wrapper.NotificationHeaderViewWrapper", "resolveHeaderViews", chain -> {
             Object result = chain.proceed();
             Object wrapper = chain.getThisObject();
-            View content = (View) wrapper.getClass().getField("mView").get(wrapper);
+            View content = (View) (cWrapperView != null ? cWrapperView.get(wrapper) : wrapper.getClass().getField("mView").get(wrapper));
             loadSettings(content.getContext());
             if (activeNotificationAppearanceHooks != null) activeNotificationAppearanceHooks.configureHeader(wrapper,content);
             return result;
@@ -1632,7 +1796,11 @@ public final class XposedInit extends XposedModule {
         install(loader, "androidx.constraintlayout.utils.widget.ImageFilterView", "setRound", chain -> {
             View image = (View) chain.getThisObject();
             loadSettings(image.getContext());
-            int id = image.getResources().getIdentifier("media_mask_bg", "id", "com.android.systemui");
+            int id = cachedMediaMaskBgId;
+            if (id < 0) {
+                id = image.getResources().getIdentifier("media_mask_bg", "id", "com.android.systemui");
+                cachedMediaMaskBgId = id;
+            }
             if (id != 0 && image.getId() == id) {
                 if (activeNotificationAppearanceHooks != null)
                     return chain.proceed(new Object[]{activeNotificationAppearanceHooks.imageRadius(image,(Float)chain.getArg(0))});
@@ -1643,9 +1811,9 @@ public final class XposedInit extends XposedModule {
                 "setMaskDrawable", chain -> {
             Object result = chain.proceed();
             Object panel = chain.getThisObject();
-            Object holder = panel.getClass().getField("mMediaViewHolder").get(panel);
+            Object holder = cMediaHolder != null ? cMediaHolder.get(panel) : panel.getClass().getField("mMediaViewHolder").get(panel);
             if (holder != null) {
-                View mask = (View) holder.getClass().getMethod("getViewMask").invoke(holder);
+                View mask = (View) (cGetViewMask != null ? cGetViewMask.invoke(holder) : holder.getClass().getMethod("getViewMask").invoke(holder));
                 loadSettings(mask.getContext());
                 if (activeNotificationAppearanceHooks != null) activeNotificationAppearanceHooks.configureMediaMask(mask);
             }
@@ -1736,13 +1904,16 @@ public final class XposedInit extends XposedModule {
     }
 
     private boolean isToggleSlider(View view) {
-        return view.getClass().getName().equals("com.android.systemui.settings.brightness.ToggleSeekBar");
+        return clsToggleSeekBar != null ? clsToggleSeekBar.isInstance(view)
+                : view.getClass().getName().equals("com.android.systemui.settings.brightness.ToggleSeekBar");
     }
 
     private View sliderOwner(View view) {
+        Class<?> ownerCls = clsBrightnessSlider;
         for (View current = view; current != null;
                 current = current.getParent() instanceof View parent ? parent : null) {
-            if (current.getClass().getName().equals("com.android.systemui.settings.brightness.BrightnessSliderView")) return current;
+            if (ownerCls != null ? ownerCls.isInstance(current)
+                    : current.getClass().getName().equals("com.android.systemui.settings.brightness.BrightnessSliderView")) return current;
         }
         return null;
     }
@@ -1757,10 +1928,10 @@ public final class XposedInit extends XposedModule {
     private void updateSliderIcon(View slider, boolean force) throws ReflectiveOperationException {
         View owner = sliderOwner(slider);
         if (owner == null) return;
-        ImageView icon = (ImageView) owner.getClass().getField("mIconView").get(owner);
+        ImageView icon = (ImageView) (fldSliderIconView != null ? fldSliderIconView.get(owner) : owner.getClass().getField("mIconView").get(owner));
         if (icon == null) return;
-        int value = (Integer) slider.getClass().getMethod("getProgress").invoke(slider);
-        int max = (Integer) slider.getClass().getMethod("getMax").invoke(slider);
+        int value = (Integer) (mthSeekBarProgress != null ? mthSeekBarProgress.invoke(slider) : slider.getClass().getMethod("getProgress").invoke(slider));
+        int max = (Integer) (mthSeekBarMax != null ? mthSeekBarMax.invoke(slider) : slider.getClass().getMethod("getMax").invoke(slider));
         // Low-volume contrast follows the actual theme, independently of shade dimming.
         int color = volumeSliderIcons.contains(icon)
                 ? volumeSliderIconColor(whiteActiveEnabled,
@@ -1776,17 +1947,24 @@ public final class XposedInit extends XposedModule {
         sliderIconColors.put(icon, color);
     }
 
-    private void applyIconColor(ImageView icon, int color) throws ReflectiveOperationException {
-        // LottieDrawable ignores ImageView's ordinary color filter, so tint its paths.
+    private void ensureLottieReflection(ImageView icon) throws ReflectiveOperationException {
+        if (mthLottieAddCallback != null && ctorLottieCallback != null && sharedLottieKeyPath != null && sharedLottieColorFilterProp != null) return;
         ClassLoader loader = icon.getClass().getClassLoader();
         Class<?> keyPath = Class.forName("com.airbnb.lottie.model.KeyPath", false, loader);
         Class<?> callback = Class.forName("com.airbnb.lottie.value.LottieValueCallback", false, loader);
-        Object path = keyPath.getConstructor(String[].class).newInstance((Object) new String[]{"**"});
-        Object property = Class.forName("com.airbnb.lottie.LottieProperty", false, loader)
+        sharedLottieKeyPath = keyPath.getConstructor(String[].class).newInstance((Object) new String[]{"**"});
+        sharedLottieColorFilterProp = Class.forName("com.airbnb.lottie.LottieProperty", false, loader)
                 .getField("COLOR_FILTER").get(null);
-        Object filter = callback.getConstructor(Object.class)
-                .newInstance(new PorterDuffColorFilter(color, PorterDuff.Mode.SRC_IN));
-        icon.getClass().getMethod("addValueCallback", keyPath, Object.class, callback).invoke(icon, path, property, filter);
+        ctorLottieCallback = callback.getConstructor(Object.class);
+        mthLottieAddCallback = Class.forName("com.airbnb.lottie.LottieAnimationView", false, loader)
+                .getMethod("addValueCallback", keyPath, Object.class, callback);
+    }
+
+    private void applyIconColor(ImageView icon, int color) throws ReflectiveOperationException {
+        // LottieDrawable ignores ImageView's ordinary color filter, so tint its paths.
+        ensureLottieReflection(icon);
+        Object filter = ctorLottieCallback.newInstance(new PorterDuffColorFilter(color, PorterDuff.Mode.SRC_IN));
+        mthLottieAddCallback.invoke(icon, sharedLottieKeyPath, sharedLottieColorFilterProp, filter);
         if (icon.getDrawable() != null && !icon.getDrawable().getClass().getName().equals("com.airbnb.lottie.LottieDrawable")) {
             icon.setImageTintList(ColorStateList.valueOf(color));
         }
@@ -1794,14 +1972,8 @@ public final class XposedInit extends XposedModule {
     }
 
     private void clearLottieTint(ImageView icon) throws ReflectiveOperationException {
-        ClassLoader loader = icon.getClass().getClassLoader();
-        Class<?> keyPath = Class.forName("com.airbnb.lottie.model.KeyPath", false, loader);
-        Class<?> callback = Class.forName("com.airbnb.lottie.value.LottieValueCallback", false, loader);
-        Object path = keyPath.getConstructor(String[].class).newInstance((Object) new String[]{"**"});
-        Object property = Class.forName("com.airbnb.lottie.LottieProperty", false, loader)
-                .getField("COLOR_FILTER").get(null);
-        icon.getClass().getMethod("addValueCallback", keyPath, Object.class, callback)
-                .invoke(icon, path, property, null);
+        ensureLottieReflection(icon);
+        mthLottieAddCallback.invoke(icon, sharedLottieKeyPath, sharedLottieColorFilterProp, null);
     }
 
     private void refreshActiveIconTheme() {
@@ -1823,18 +1995,23 @@ public final class XposedInit extends XposedModule {
     }
 
     private void installWhiteActive(ClassLoader loader) {
+        Field volumeIconField = null;
+        try { volumeIconField = loader.loadClass("com.flyme.systemui.volume.QSVolumeControllerImpl").getField("mIcon"); }
+        catch (ReflectiveOperationException ignored) {}
+        Field fVolumeIcon = volumeIconField;
         install(loader,"com.flyme.systemui.volume.QSVolumeControllerImpl","changeIconResource",chain -> {
             Object result=chain.proceed();
-            ImageView icon=(ImageView)chain.getThisObject().getClass().getField("mIcon").get(chain.getThisObject());
-            if(icon!=null) { volumeSliderIcons.add(icon); sliderIconColors.remove(icon); }
+            ImageView icon=(ImageView)(fVolumeIcon != null ? fVolumeIcon.get(chain.getThisObject()) : chain.getThisObject().getClass().getField("mIcon").get(chain.getThisObject()));
+            if(icon!=null) { volumeSliderIcons.add(icon); hasVolumeSliderIcons = true; sliderIconColors.remove(icon); }
             return result;
         },int.class);
         install(loader, "android.widget.ImageView", "onDraw", chain -> {
+            if (!hasVolumeSliderIcons) return chain.proceed();
             ImageView icon = (ImageView) chain.getThisObject();
             if (volumeSliderIcons.contains(icon)) {
                 View owner = sliderOwner(icon);
                 if (owner != null) {
-                    View slider = (View) owner.getClass().getField("mSlider").get(owner);
+                    View slider = (View) (fldSliderSeekBar != null ? fldSliderSeekBar.get(owner) : owner.getClass().getField("mSlider").get(owner));
                     if (slider != null) {
                         loadSettings(icon.getContext());
                         updateSliderIcon(slider, false);
@@ -1883,7 +2060,7 @@ public final class XposedInit extends XposedModule {
             if (whiteActiveEnabled && tileState.getClass().getField("state").getInt(tileState) == 2) {
                 String spec = (String) tileState.getClass().getField("spec").get(tileState);
                 whiteActiveTintedIcons.add(icon);
-                applyIconColor(icon, activeTileIconColor(icon, spec));
+                applyIconColor(icon, activeTileIconColor(icon, tileState, spec));
             }
             return result;
         }, ImageView.class, tileStateClass, boolean.class);
@@ -1902,7 +2079,7 @@ public final class XposedInit extends XposedModule {
             if (!whiteActiveEnabled || (Integer) chain.getArg(0) != 2) return chain.proceed();
             Object state = icon.getClass().getField("mIconState").get(icon);
             String spec = state == null ? null : (String) state.getClass().getField("spec").get(state);
-            return activeTileIconColor(icon, spec);
+            return activeTileIconColor(icon, state, spec);
         }, int.class);
         install(loader, "com.meizu.common.widget.AbsSeekBar", "onProgressRefresh", chain -> {
             Object result = chain.proceed();
@@ -1944,6 +2121,7 @@ public final class XposedInit extends XposedModule {
                 if ("volume.json".equals(chain.getArg(0))) {
                     ImageView icon = (ImageView) chain.getThisObject();
                     volumeSliderIcons.add(icon);
+                    hasVolumeSliderIcons = true;
                     sliderIconColors.remove(icon);
                     loadSettings(icon.getContext());
                     if (whiteActiveEnabled) {
@@ -1966,9 +2144,10 @@ public final class XposedInit extends XposedModule {
                 if (!active && whiteActiveTintedIcons.remove(glyph)) clearLottieTint(glyph);
                 Object result = chain.proceed();
                 if (active) {
-                    String spec = (String) chain.getArg(0).getClass().getField("spec").get(chain.getArg(0));
+                    Object tileState = chain.getArg(0);
+                    String spec = (String) tileState.getClass().getField("spec").get(tileState);
                     whiteActiveTintedIcons.add(glyph);
-                    applyIconColor(glyph, activeTileIconColor(owner, spec));
+                    applyIconColor(glyph, activeTileIconColor(owner, tileState, spec));
                 }
                 return result;
             }, tileStateClass, animationView, int.class);
@@ -1978,13 +2157,45 @@ public final class XposedInit extends XposedModule {
     }
 
     private boolean isColorOsCircleIcon(View view) throws ReflectiveOperationException {
-        if (!view.getClass().getName().equals("com.android.systemui.qs.tileimpl.QSIconViewImpl")) return false;
+        if (!(clsQsIconView != null ? clsQsIconView.isInstance(view)
+                : view.getClass().getName().equals("com.android.systemui.qs.tileimpl.QSIconViewImpl"))) return false;
         loadSettings(view.getContext());
-        return whiteActiveEnabled && view.getClass().getField("mAddCircleIconBg").getBoolean(view);
+        return whiteActiveEnabled && (fldQsCircleIconBg != null ? fldQsCircleIconBg.getBoolean(view)
+                : view.getClass().getField("mAddCircleIconBg").getBoolean(view));
     }
 
-    private int activeTileIconColor(View icon, String spec) {
+    private int activeTileIconColor(View icon, Object tileState, String spec) {
+        if (controlCenterStyle != 2 && isFocusOrDndSpec(spec)) {
+            return resolveFocusRadiantColor(icon, tileState);
+        }
         return activeTileIconColor(spec);
+    }
+
+    private static boolean isFocusOrDndSpec(String spec) {
+        if (spec == null) return false;
+        return "dnd".equalsIgnoreCase(spec)
+                || DndTileService.SPEC.equals(spec)
+                || DndTileService.FULL_SPEC.equals(spec)
+                || FocusDndTileService.SPEC.equals(spec)
+                || FocusDndTileService.FULL_SPEC.equals(spec);
+    }
+
+    private int resolveFocusRadiantColor(View icon, Object tileState) {
+        FocusModeSupport.FocusKind kind = null;
+        FocusModeTileHooks hooks = focusModeTiles;
+        if (hooks != null && icon != null) {
+            kind = hooks.currentFocusKind(icon.getContext());
+        }
+        if (kind == null && tileState != null) {
+            try {
+                Object rawLabel = tileState.getClass().getField("label").get(tileState);
+                String label = rawLabel == null ? null : rawLabel.toString();
+                if (label != null && !label.isBlank()) {
+                    kind = FocusModeSupport.classify(null, label, null, false);
+                }
+            } catch (ReflectiveOperationException | RuntimeException ignored) {}
+        }
+        return FocusModeSupport.radiantColor(kind != null ? kind : FocusModeSupport.FocusKind.DND);
     }
 
     private int activeTileIconColor(String spec) {
@@ -2002,7 +2213,7 @@ public final class XposedInit extends XposedModule {
         if (normalized.equals("screenrecord") || normalized.equals("screen_record")) {
             return ACTIVE_RED_COLOR;
         }
-        if (normalized.equals("dnd")) return ACTIVE_PURPLE_COLOR;
+        if (normalized.equals("dnd")) return ACTIVE_BLUE_COLOR;
         if (normalized.equals("volume") || normalized.equals("sound")) return ACTIVE_VOLUME_COLOR;
         return ACTIVE_BLUE_COLOR;
     }
@@ -2012,51 +2223,16 @@ public final class XposedInit extends XposedModule {
         return darkenEnabled;
     }
 
-    private void installBlurRadius(ClassLoader loader) {
-
-        try {
-            Class<?> viewRoot = Class.forName("android.view.ViewRootImpl", false, loader);
-            install(loader, "com.android.systemui.statusbar.BlurUtils", "applyBlurMZ", chain -> {
-                Object root = chain.getArg(0);
-                if (root == null) return chain.proceed();
-                View view = (View) root.getClass().getMethod("getView").invoke(root);
-                if (view == null || !view.getClass().getName().equals("com.android.systemui.shade.NotificationShadeWindowView")) return chain.proceed();
-                loadSettings(view.getContext());
-                if (!blurRadiusEnabled) return chain.proceed();
-                int original = (Integer) chain.getArg(1);
-                float max = chain.getThisObject().getClass().getField("maxBlurRadius").getFloat(chain.getThisObject());
-                if (max <= 0 || original <= 0) return chain.proceed();
-                float progress = Math.max(0f, Math.min(1f, original / max));
-                Object[] args = chain.getArgs().toArray();
-                args[1] = Math.round(progress * blurRadius * ModuleSettings.BLUR_SCALE);
-                if ((Float) args[3] <= 0f) args[3] = progress;
-                return chain.proceed(args);
-            }, viewRoot, int.class, boolean.class, float.class);
-        } catch (ClassNotFoundException e) {
-            log(Log.ERROR, "FlymeMod", "Cannot resolve ViewRootImpl for blur radius", e);
-        }
-        // The root wallpaper render effect is a second, independent blur path.
-        install(loader, "com.flyme.systemui.utils.MzBlurUtils", "setFlymeBlurEffect", chain -> {
-            View view = (View) chain.getArg(0);
-            loadSettings(view.getContext());
-            int id = view.getResources().getIdentifier("mz_root_container", "id", "com.android.systemui");
-            if (!blurRadiusEnabled || id == 0 || view.getId() != id || !Boolean.TRUE.equals(chain.getArg(1))) return chain.proceed();
-            Object[] args = chain.getArgs().toArray();
-            // ControlCenterBlurInteractor.createBlurState uses 300 as its maximum.
-            args[2] = Math.max(0f, Math.min(1f, (Float) args[2] / 300f))
-                    * blurRadius * ModuleSettings.BLUR_SCALE;
-            if (blurRadius == 0) args[1] = false;
-            return chain.proceed(args);
-        }, View.class, boolean.class, float.class);
-    }
-
-    private void installBackgroundScale(ClassLoader loader) {
-
+    private void installBlurAndScale(ClassLoader loader) {
         ThreadLocal<Float> shrinkRatio = new ThreadLocal<>();
         try {
             Class<?> viewRoot = Class.forName("android.view.ViewRootImpl", false, loader);
+            Method getView = viewRoot.getMethod("getView");
+            Class<?> blurUtils = Class.forName("com.android.systemui.statusbar.BlurUtils", false, loader);
+            Field maxBlurField = blurUtils.getField("maxBlurRadius");
             install(loader, "android.view.SyncRtSurfaceTransactionApplier$SurfaceParams$Builder",
                     "withBackgroundBlur", chain -> {
+                        if (!backgroundScaleEnabled) return chain.proceed();
                         Float ratio = shrinkRatio.get();
                         if (ratio == null || ratio == 1f) return chain.proceed();
                         Object[] args = chain.getArgs().toArray();
@@ -2066,26 +2242,59 @@ public final class XposedInit extends XposedModule {
             install(loader, "com.android.systemui.statusbar.BlurUtils", "applyBlurMZ", chain -> {
                 Object root = chain.getArg(0);
                 if (root == null) return chain.proceed();
-                View view = (View) root.getClass().getMethod("getView").invoke(root);
-                if (view == null || !view.getClass().getName().equals("com.android.systemui.shade.NotificationShadeWindowView"))
+                View view = (View) getView.invoke(root);
+                if (view == null || !(clsNotificationShadeWindow != null ? clsNotificationShadeWindow.isInstance(view)
+                        : view.getClass().getName().equals("com.android.systemui.shade.NotificationShadeWindowView")))
                     return chain.proceed();
                 loadSettings(view.getContext());
-                if (!backgroundScaleEnabled) return chain.proceed();
+                boolean customBlur = blurRadiusEnabled;
+                boolean customScale = backgroundScaleEnabled;
+                if (!customBlur && !customScale) return chain.proceed();
+                Object[] replacementArgs = null;
+                if (customBlur) {
+                    int original = (Integer) chain.getArg(1);
+                    float max = maxBlurField.getFloat(chain.getThisObject());
+                    if (max > 0 && original > 0) {
+                        float progress = Math.max(0f, Math.min(1f, original / max));
+                        replacementArgs = chain.getArgs().toArray();
+                        replacementArgs[1] = Math.round(progress * blurRadius * ModuleSettings.BLUR_SCALE);
+                        if ((Float) replacementArgs[3] <= 0f) replacementArgs[3] = progress;
+                    }
+                }
+                if (!customScale) {
+                    return replacementArgs == null ? chain.proceed() : chain.proceed(replacementArgs);
+                }
                 Float previous = shrinkRatio.get();
                 shrinkRatio.set(backgroundScale / 100f);
                 try {
-
-                    return chain.proceed();
+                    return replacementArgs == null ? chain.proceed() : chain.proceed(replacementArgs);
                 } finally {
                     if (previous == null) shrinkRatio.remove();
                     else shrinkRatio.set(previous);
                 }
             }, viewRoot, int.class, boolean.class, float.class);
-            deoptimize(Class.forName("com.android.systemui.statusbar.BlurUtils", false, loader)
-                    .getDeclaredMethod("applyBlurMZ", viewRoot, int.class, boolean.class, float.class));
+            deoptimize(blurUtils.getDeclaredMethod("applyBlurMZ", viewRoot, int.class, boolean.class, float.class));
         } catch (ReflectiveOperationException error) {
-            log(Log.ERROR, "FlymeMod", "Cannot resolve background scale methods", error);
+            log(Log.ERROR, "FlymeMod", "Cannot resolve blur/scale methods", error);
         }
+        // The root wallpaper render effect is a second, independent blur path.
+        install(loader, "com.flyme.systemui.utils.MzBlurUtils", "setFlymeBlurEffect", chain -> {
+            View view = (View) chain.getArg(0);
+            loadSettings(view.getContext());
+            if (!blurRadiusEnabled || !Boolean.TRUE.equals(chain.getArg(1))) return chain.proceed();
+            int id = cachedRootContainerId;
+            if (id < 0) {
+                id = view.getResources().getIdentifier("mz_root_container", "id", "com.android.systemui");
+                cachedRootContainerId = id;
+            }
+            if (id == 0 || view.getId() != id) return chain.proceed();
+            Object[] args = chain.getArgs().toArray();
+            // ControlCenterBlurInteractor.createBlurState uses 300 as its maximum.
+            args[2] = Math.max(0f, Math.min(1f, (Float) args[2] / 300f))
+                    * blurRadius * ModuleSettings.BLUR_SCALE;
+            if (blurRadius == 0) args[1] = false;
+            return chain.proceed(args);
+        }, View.class, boolean.class, float.class);
     }
 
     private void installDarkBackground(ClassLoader loader) {
@@ -2121,37 +2330,58 @@ public final class XposedInit extends XposedModule {
             log(Log.ERROR,"FlymeMod","Cannot resolve dark shade notification foreground",error);
         }
         Map<Object, ShadeDimFrame> dimFrames = new WeakHashMap<>();
+        Field npvcView = null, npvcKeyguard = null, npvcDimColor = null, npvcSurface = null;
+        Method npvcUpdateDim = null, npvcBarState = null, keyguardIsShowing = null;
+        Field centerCtx = null, centerBehind = null, qsStatusView = null;
+        try {
+            Class<?> npvc = Class.forName("com.android.systemui.shade.NotificationPanelViewController", false, loader);
+            npvcView = npvc.getField("mView");
+            npvcUpdateDim = npvc.getMethod("updateDimColor");
+            npvcKeyguard = npvc.getField("mKeyguardStateController");
+            npvcBarState = npvc.getMethod("getBarState");
+            npvcDimColor = npvc.getField("mDimColor");
+            npvcSurface = npvc.getField("mBackgroundSurface");
+            keyguardIsShowing = Class.forName("com.android.systemui.statusbar.policy.KeyguardStateController", false, loader).getMethod("isShowing");
+            Class<?> centerCls = Class.forName(PHONE + "CenterController", false, loader);
+            centerCtx = centerCls.getField("mContext");
+            centerBehind = centerCls.getField("mBehindView");
+            qsStatusView = Class.forName("com.flyme.systemui.controlcenter.qs.QSStatusBarController", false, loader).getField("mView");
+        } catch (ReflectiveOperationException ignored) {}
+        Field fNpvcView = npvcView, fNpvcKeyguard = npvcKeyguard, fNpvcDimColor = npvcDimColor, fNpvcSurface = npvcSurface;
+        Method mNpvcUpdateDim = npvcUpdateDim, mNpvcBarState = npvcBarState, mKeyguardIsShowing = keyguardIsShowing;
+        Field fCenterCtx = centerCtx, fCenterBehind = centerBehind, fQsStatusView = qsStatusView;
 
         install(loader, "com.android.systemui.shade.NotificationPanelViewController", "allowSetShadeBlur", chain ->
                 blurDimOwner.get() == chain.getThisObject() ? true : chain.proceed());
         install(loader, "com.android.systemui.shade.NotificationPanelViewController", "showBackgroundBlurDimLayer", chain -> {
             Object controller = chain.getThisObject();
-            View view = (View) controller.getClass().getField("mView").get(controller);
+            View view = (View) (fNpvcView != null ? fNpvcView.get(controller) : controller.getClass().getField("mView").get(controller));
+            boolean wantDark = shouldDarken(view.getContext());
+            if (!wantDark && !surfaceDarkBackground) return chain.proceed();
             // Re-read the theme's native color before applying the optional black backdrop.
-            controller.getClass().getMethod("updateDimColor").invoke(controller);
-            Object keyguard = controller.getClass().getField("mKeyguardStateController").get(controller);
-            boolean locked = (Boolean) Class.forName("com.android.systemui.statusbar.policy.KeyguardStateController", false, loader)
-                    .getMethod("isShowing").invoke(keyguard)
-                    || ((Integer) controller.getClass().getMethod("getBarState").invoke(controller)) != 0;
-            boolean active = shouldDarken(view.getContext())
-                    && !locked;
+            if (mNpvcUpdateDim != null) mNpvcUpdateDim.invoke(controller);
+            else controller.getClass().getMethod("updateDimColor").invoke(controller);
+            Object keyguard = fNpvcKeyguard != null ? fNpvcKeyguard.get(controller) : controller.getClass().getField("mKeyguardStateController").get(controller);
+            boolean locked = (Boolean) (mKeyguardIsShowing != null ? mKeyguardIsShowing.invoke(keyguard)
+                    : Class.forName("com.android.systemui.statusbar.policy.KeyguardStateController", false, loader).getMethod("isShowing").invoke(keyguard))
+                    || ((Integer) (mNpvcBarState != null ? mNpvcBarState.invoke(controller) : controller.getClass().getMethod("getBarState").invoke(controller))) != 0;
+            boolean active = wantDark && !locked;
             if (active) {
-                controller.getClass().getField("mDimColor").setInt(controller, DARK_BACKGROUND);
+                if (fNpvcDimColor != null) fNpvcDimColor.setInt(controller, DARK_BACKGROUND);
+                else controller.getClass().getField("mDimColor").setInt(controller, DARK_BACKGROUND);
             }
             Object previous = blurDimOwner.get();
             if (active) blurDimOwner.set(controller); else blurDimOwner.remove();
             try {
-
-                Field surfaceField = controller.getClass().getField("mBackgroundSurface");
+                Field surfaceField = fNpvcSurface != null ? fNpvcSurface : controller.getClass().getField("mBackgroundSurface");
                 Object surface = surfaceField.get(controller);
                 float fraction = locked ? 0f : (Float) chain.getArg(0);
                 if (active) fraction = ShadeDimFrame.effectiveFraction(fraction);
-                int color = controller.getClass().getField("mDimColor").getInt(controller);
+                int color = fNpvcDimColor != null ? fNpvcDimColor.getInt(controller) : controller.getClass().getField("mDimColor").getInt(controller);
                 ShadeDimFrame frame = dimFrames.computeIfAbsent(controller, ignored -> new ShadeDimFrame());
                 Object result = null;
                 if (!active || !frame.matches(surface, fraction, color)) {
                     if (fraction <= 0f && (active || locked || surfaceDarkBackground)) {
-
                         ShadeDimFrame.removeImmediately(controller, surfaceField);
                     } else {
                         result = chain.proceed(new Object[]{fraction});
@@ -2176,10 +2406,14 @@ public final class XposedInit extends XposedModule {
             log(Log.ERROR, "FlymeMod", "Cannot deoptimize control center blur dim layer", error);
         }
         install(loader, "com.android.systemui.scrim.ScrimView", "onDraw", chain -> {
+            if (!surfaceDarkBackground || !darkenEnabled) return chain.proceed();
             View scrim = (View) chain.getThisObject();
-            int id = scrim.getResources().getIdentifier("center_behind", "id", "com.android.systemui");
-
-            if (surfaceDarkBackground && id != 0 && scrim.getId() == id
+            int id = cachedCenterBehindId;
+            if (id < 0) {
+                id = scrim.getResources().getIdentifier("center_behind", "id", "com.android.systemui");
+                cachedCenterBehindId = id;
+            }
+            if (id != 0 && scrim.getId() == id
                     && shouldDarken(scrim.getContext())
                     && (activeSeparateShadeSwipeHooks == null || !activeSeparateShadeSwipeHooks.drawsCenterBackdrop(scrim))) return null;
             return chain.proceed();
@@ -2188,8 +2422,8 @@ public final class XposedInit extends XposedModule {
         install(loader, PHONE + "CenterController", "setBehindViewColor", chain -> {
             Object result = chain.proceed();
             Object controller = chain.getThisObject();
-            Context context = (Context) controller.getClass().getField("mContext").get(controller);
-            View scrim = (View) controller.getClass().getField("mBehindView").get(controller);
+            Context context = (Context) (fCenterCtx != null ? fCenterCtx.get(controller) : controller.getClass().getField("mContext").get(controller));
+            View scrim = (View) (fCenterBehind != null ? fCenterBehind.get(controller) : controller.getClass().getField("mBehindView").get(controller));
             // The original method has just installed the current theme's drawable.
             if (scrim != null) originalCenterBackgrounds.remove(scrim);
             if (shouldDarken(context)) {
@@ -2200,9 +2434,9 @@ public final class XposedInit extends XposedModule {
         // Ui-mode animation also writes a tint on every frame; keep the black scrim.
         install(loader, PHONE + "CenterController", "setBehindViewColor", chain -> {
             Object controller = chain.getThisObject();
-            Context context = (Context) controller.getClass().getField("mContext").get(controller);
+            Context context = (Context) (fCenterCtx != null ? fCenterCtx.get(controller) : controller.getClass().getField("mContext").get(controller));
             boolean active = shouldDarken(context);
-            View scrim = (View) controller.getClass().getField("mBehindView").get(controller);
+            View scrim = (View) (fCenterBehind != null ? fCenterBehind.get(controller) : controller.getClass().getField("mBehindView").get(controller));
             updateCenterBackground(scrim, active);
             return active ? null : chain.proceed();
         }, Integer.class);
@@ -2224,7 +2458,7 @@ public final class XposedInit extends XposedModule {
         }, int.class);
         install(loader, "com.flyme.systemui.controlcenter.qs.QSStatusBarController", "updateViewColor", chain -> {
             Object controller = chain.getThisObject();
-            View view = (View) controller.getClass().getField("mView").get(controller);
+            View view = (View) (fQsStatusView != null ? fQsStatusView.get(controller) : controller.getClass().getField("mView").get(controller));
             nativeHeaderColors.put(controller,(Integer)chain.getArg(0));
             return shouldDarken(view.getContext())
                     ? chain.proceed(new Object[]{Color.WHITE}) : chain.proceed();
@@ -2303,48 +2537,55 @@ public final class XposedInit extends XposedModule {
 
     private boolean hasCircularCardActivation(View view) {
         if (isConnectivityCard(view)) return true;
-        if (view.getClass().getName().equals(
-                "com.flyme.systemui.qs.tileimpl.DeviceCenterQSTileViewImpl")) return true;
+        if (clsDeviceCenterCard != null ? clsDeviceCenterCard.isInstance(view)
+                : view.getClass().getName().equals("com.flyme.systemui.qs.tileimpl.DeviceCenterQSTileViewImpl")) return true;
         try {
-            String spec = (String) view.getClass().getField("tileSpec").get(view);
+            String spec = (String) (fldTileSpec != null ? fldTileSpec.get(view) : view.getClass().getField("tileSpec").get(view));
             // The first state update sets tileSpec only after choosing colors.
-            Object icon = view.getClass().getMethod("getIcon").invoke(view);
-            Object state = icon.getClass().getField("mIconState").get(icon);
-            if (state != null) spec = (String) state.getClass().getField("spec").get(state);
-            return "dnd".equals(spec) || "controls".equals(spec);
+            Object icon = mthTileGetIcon != null ? mthTileGetIcon.invoke(view) : view.getClass().getMethod("getIcon").invoke(view);
+            Object state = fldQsIconState != null ? fldQsIconState.get(icon) : icon.getClass().getField("mIconState").get(icon);
+            if (state != null) spec = (String) (fldTileStateSpec != null ? fldTileStateSpec.get(state) : state.getClass().getField("spec").get(state));
+            return "dnd".equals(spec) || "controls".equals(spec)
+                    || DndTileService.SPEC.equals(spec) || DndTileService.FULL_SPEC.equals(spec);
         } catch (ReflectiveOperationException | RuntimeException ignored) { return false; }
     }
 
     private boolean isConnectivityCard(View view) {
-        return view.getClass().getName().equals("com.flyme.systemui.qs.tileimpl.ConnectivityQSTileViewImpl");
+        return clsConnectivityCard != null ? clsConnectivityCard.isInstance(view)
+                : view.getClass().getName().equals("com.flyme.systemui.qs.tileimpl.ConnectivityQSTileViewImpl");
     }
 
     private void updateCenterBackground(View scrim, boolean active) throws ReflectiveOperationException {
         if (scrim == null) return;
         if (active && !originalCenterBackgrounds.containsKey(scrim)) {
-            Drawable original = (Drawable) scrim.getClass().getMethod("getDrawableMZ").invoke(scrim);
+            Drawable original = (Drawable) (mthScrimGetDrawable != null ? mthScrimGetDrawable.invoke(scrim)
+                    : scrim.getClass().getMethod("getDrawableMZ").invoke(scrim));
             originalCenterBackgrounds.put(scrim, original);
-            scrim.getClass().getMethod("setDrawableMz", Drawable.class)
-                    .invoke(scrim, new ColorDrawable(DARK_BACKGROUND));
+            if (mthScrimSetDrawable != null) mthScrimSetDrawable.invoke(scrim, new ColorDrawable(DARK_BACKGROUND));
+            else scrim.getClass().getMethod("setDrawableMz", Drawable.class).invoke(scrim, new ColorDrawable(DARK_BACKGROUND));
         } else if (!active && originalCenterBackgrounds.containsKey(scrim)) {
             // Restore before letting the original day-mode tint animation proceed.
             Drawable original = originalCenterBackgrounds.remove(scrim);
-            if (original != null) scrim.getClass().getMethod("setDrawableMz", Drawable.class)
-                    .invoke(scrim, original);
+            if (original != null) {
+                if (mthScrimSetDrawable != null) mthScrimSetDrawable.invoke(scrim, original);
+                else scrim.getClass().getMethod("setDrawableMz", Drawable.class).invoke(scrim, original);
+            }
         }
     }
 
     private boolean isControlCenterView(View view) {
+        Class<?> stack = clsNotificationStack, row = clsNotificationRow, land = clsLandscapeHeadsUp;
+        Class<?> panel = clsControlCenterPanel, statusBar = clsQsStatusBar, container = clsQsContainer;
+        boolean hasDialogs = !controlCenterDialogRoots.isEmpty();
         for (View current = view; current != null;
                 current = current.getParent() instanceof View parent ? parent : null) {
-            String name = current.getClass().getName();
-            if (name.equals("com.android.systemui.statusbar.notification.stack.NotificationStackScrollLayout")
-                    || name.equals("com.android.systemui.statusbar.notification.row.ExpandableNotificationRow")
-                    || name.equals("com.flyme.notification.view.LandscapeHeadsUpNotificationView")) return false;
-            if (name.equals(PHONE + "ControlCenterPanelView")) return true;
-            if (name.equals("com.flyme.systemui.controlcenter.qs.QSStatusBar")
-                    || controlCenterDialogRoots.contains(current)) return true;
-            if (current.getClass().getName().equals(PHONE + "MzQSContainerImpl")) return true;
+            if (stack != null && stack.isInstance(current)) return false;
+            if (row != null && row.isInstance(current)) return false;
+            if (land != null && land.isInstance(current)) return false;
+            if (panel != null && panel.isInstance(current)) return true;
+            if (statusBar != null && statusBar.isInstance(current)) return true;
+            if (container != null && container.isInstance(current)) return true;
+            if (hasDialogs && controlCenterDialogRoots.contains(current)) return true;
         }
         return false;
     }
@@ -2368,16 +2609,28 @@ public final class XposedInit extends XposedModule {
     }
 
     private View findQsContainer(View view) {
-        if (view.getClass().getName().equals(PHONE + "MzQSContainerImpl")) return view;
-        int id = view.getResources().getIdentifier("mz_quick_settings_container", "id", "com.android.systemui");
+        if (clsQsContainer != null ? clsQsContainer.isInstance(view) : view.getClass().getName().equals(PHONE + "MzQSContainerImpl")) return view;
+        int id = cachedQsContainerId;
+        if (id < 0) {
+            id = view.getResources().getIdentifier("mz_quick_settings_container", "id", "com.android.systemui");
+            cachedQsContainerId = id;
+        }
         return id == 0 ? null : view.getRootView().findViewById(id);
     }
 
     private OperationArea operationArea(View container) {
         OperationArea area = operationAreas.get(container);
         if (area != null && area.mini.get() != null && area.pager.get() != null) return area;
-        int miniId = container.getResources().getIdentifier("mz_quick_settings_panel_mini", "id", "com.android.systemui");
-        int pagerId = container.getResources().getIdentifier("paged_unified_tile_layout", "id", "com.android.systemui");
+        int miniId = cachedMiniPanelId;
+        if (miniId < 0) {
+            miniId = container.getResources().getIdentifier("mz_quick_settings_panel_mini", "id", "com.android.systemui");
+            cachedMiniPanelId = miniId;
+        }
+        int pagerId = cachedPagerId;
+        if (pagerId < 0) {
+            pagerId = container.getResources().getIdentifier("paged_unified_tile_layout", "id", "com.android.systemui");
+            cachedPagerId = pagerId;
+        }
         View mini = miniId == 0 ? null : container.findViewById(miniId);
         View pager = pagerId == 0 ? null : container.findViewById(pagerId);
         area = new OperationArea(mini, pager);
@@ -2439,57 +2692,87 @@ public final class XposedInit extends XposedModule {
         return contentWidth > 0 ? Math.round(contentWidth * operationScale(container)) : 0;
     }
 
+    private void refreshPrivacySpaceCache(Context context) {
+        if (context == null) return;
+        privacySpacePackages = PrivacySpaceStore.readPrimaryPackageSet(context);
+        privacySpaceRunning = PrivacySpaceStore.isPrivacyModeRunning(context);
+    }
+
+    private Set<String> effectiveHiddenLauncherPackages() {
+        Set<String> legacy = hiddenLauncherPackages;
+        if (privacySpaceRunning) return legacy;
+        Set<String> privacy = privacySpacePackages;
+        if (legacy.isEmpty()) return privacy;
+        if (privacy.isEmpty()) return legacy;
+        Set<String> merged = new java.util.HashSet<>(privacy.size() + legacy.size());
+        merged.addAll(privacy);
+        merged.addAll(legacy);
+        return merged;
+    }
+
     private void installLauncherIconHiding(ClassLoader loader) {
         install(loader, "com.meizu.flyme.launcher.LauncherApplication", "onCreate", chain -> {
             launcherContext = ((Context) chain.getThisObject()).getApplicationContext();
 
             loadSettings(launcherContext);
+            refreshPrivacySpaceCache(launcherContext);
             if (launcherSettingsObserver == null) {
-                appliedLauncherHiddenPackages = hiddenLauncherPackages;
-                launcherSettingsObserver = new ContentObserver(new Handler(Looper.getMainLooper())) {
+                appliedLauncherHiddenPackages = effectiveHiddenLauncherPackages();
+                launcherSettingsObserver = new ContentObserver(mainHandler) {
                     @Override public void onChange(boolean selfChange) {
-                        Set<String> previous;
+                        if (asyncSystemUiSettings) {
+                            systemUiSettings.invalidate();
+                            return;
+                        }
                         synchronized (XposedInit.this) {
-                            previous = appliedLauncherHiddenPackages;
                             settingsLoaded = false;
                             loadSettings(launcherContext);
-                            appliedLauncherHiddenPackages = hiddenLauncherPackages;
                         }
-                        if (previous.equals(hiddenLauncherPackages)) return;
-                        try {
-                            Object appState = Class.forName("com.android.launcher3.LauncherAppState", false, loader)
-                                    .getMethod("getInstance", Context.class).invoke(null, launcherContext);
-                            Object model = appState.getClass().getMethod("getModel").invoke(appState);
-                            model.getClass().getMethod("forceReload").invoke(model);
-                        } catch (ReflectiveOperationException e) {
-                            log(Log.ERROR, "FlymeMod", "Cannot refresh launcher hidden icons", e);
-                        }
+                        notifyLauncherHiddenAppsIfChanged();
                     }
                 };
                 launcherContext.getContentResolver().registerContentObserver(
                         ModuleSettings.URI, false, launcherSettingsObserver);
             }
+            if (privacySpaceObserver == null) {
+                privacySpaceObserver = new ContentObserver(mainHandler) {
+                    @Override public void onChange(boolean selfChange) {
+                        refreshPrivacySpaceCache(launcherContext);
+                        notifyLauncherHiddenAppsIfChanged();
+                    }
+                };
+                launcherContext.getContentResolver().registerContentObserver(
+                        PrivacySpaceStore.URI_PRIVATE_PKG_LIST, false, privacySpaceObserver);
+                launcherContext.getContentResolver().registerContentObserver(
+                        PrivacySpaceStore.URI_PRIVATE_MODE, false, privacySpaceObserver);
+                launcherContext.getContentResolver().registerContentObserver(
+                        PrivacySpaceStore.URI_PRIVATE_MODE_RUNNING, false, privacySpaceObserver);
+            }
             return chain.proceed();
         });
         install(loader, "android.content.pm.LauncherApps", "getActivityList", chain -> {
+            if (Boolean.TRUE.equals(LauncherHiddenAppsFolder.BYPASS_HIDDEN_FILTER.get())) return chain.proceed();
             if (launcherContext != null) loadSettings(launcherContext);
             Object result = chain.proceed();
-            if (hiddenLauncherPackages.isEmpty() || !(result instanceof List<?> activities)) return result;
+            Set<String> effective = effectiveHiddenLauncherPackages();
+            if (effective.isEmpty() || !(result instanceof List<?> activities)) return result;
             List<Object> visible = new ArrayList<>(activities.size());
             for (Object activity : activities) {
                 if (!(activity instanceof LauncherActivityInfo info)
-                        || !hiddenLauncherPackages.contains(info.getComponentName().getPackageName())) visible.add(activity);
+                        || !effective.contains(info.getComponentName().getPackageName())) visible.add(activity);
             }
             return visible;
         }, String.class, UserHandle.class);
         install(loader, "com.android.launcher3.AppFilter", "shouldShowApp", chain -> {
             if (launcherContext != null) loadSettings(launcherContext);
             ComponentName component = (ComponentName) chain.getArg(0);
-            return component != null && hiddenLauncherPackages.contains(component.getPackageName()) ? false : chain.proceed();
+            Set<String> effective = effectiveHiddenLauncherPackages();
+            return component != null && effective.contains(component.getPackageName()) ? false : chain.proceed();
         }, ComponentName.class);
         install(loader, "com.android.launcher3.model.WorkspaceItemProcessor", "processItem", chain -> {
             if (launcherContext != null) loadSettings(launcherContext);
-            if (!hiddenLauncherPackages.isEmpty()) {
+            Set<String> effective = effectiveHiddenLauncherPackages();
+            if (!effective.isEmpty()) {
                 var cursorField = chain.getThisObject().getClass().getDeclaredField("c");
                 cursorField.setAccessible(true);
                 Object cursor = cursorField.get(chain.getThisObject());
@@ -2497,7 +2780,7 @@ public final class XposedInit extends XposedModule {
                     Intent intent = (Intent) cursor.getClass().getMethod("parseIntent").invoke(cursor);
 
                     if (intent != null && intent.getComponent() != null
-                            && hiddenLauncherPackages.contains(intent.getComponent().getPackageName())) return null;
+                            && effective.contains(intent.getComponent().getPackageName())) return null;
                 }
             }
             return chain.proceed();
@@ -2505,6 +2788,14 @@ public final class XposedInit extends XposedModule {
     }
 
     private void installWallpaperStartupFix(ClassLoader loader) {
+        Field monitorContext = null, monitorAdjust = null, monitorHandler = null;
+        try {
+            Class<?> cls = loader.loadClass("com.flyme.keyguard.settings.SettingsUpdateMonitor");
+            monitorContext = cls.getField("mContext");
+            monitorAdjust = cls.getField("mAdjustWallpaperEnable");
+            monitorHandler = cls.getField("mHandler");
+        } catch (ReflectiveOperationException ignored) {}
+        Field fContext = monitorContext, fAdjust = monitorAdjust, fHandler = monitorHandler;
         install(loader, "com.flyme.keyguard.settings.SettingsUpdateMonitor", "init", chain -> {
             Object result = chain.proceed();
             wallpaperStartupMonitor = chain.getThisObject();
@@ -2516,16 +2807,15 @@ public final class XposedInit extends XposedModule {
                 "isAdjustWallpaperDarkEnabled", chain -> {
             Object monitor = chain.getThisObject();
             wallpaperStartupMonitor = monitor;
-            Context context = (Context) monitor.getClass().getField("mContext").get(monitor);
+            Context context = (Context) (fContext != null ? fContext.get(monitor) : monitor.getClass().getField("mContext").get(monitor));
             loadSettings(context);
-            requestWallpaperStartupSettings();
+            if (!wallpaperStartupApplied) requestWallpaperStartupSettings();
             if (!wallpaperStartupFixEnabled) return chain.proceed();
 
-            boolean actual = Settings.Global.getInt(context.getContentResolver(),
-                    "flyme_dark_mode_adjust_wallpaper", 1) == 1;
+            boolean actual = readWallpaperDarkAdjust(context);
             if (!wallpaperStartupReadLogged) {
                 wallpaperStartupReadLogged = true;
-                boolean cached = monitor.getClass().getField("mAdjustWallpaperEnable").getBoolean(monitor);
+                boolean cached = fAdjust != null ? fAdjust.getBoolean(monitor) : monitor.getClass().getField("mAdjustWallpaperEnable").getBoolean(monitor);
                 log(Log.INFO, "FlymeMod", "Wallpaper startup preference: cached=" + cached
                         + ", persisted=" + actual);
             }
@@ -2533,10 +2823,30 @@ public final class XposedInit extends XposedModule {
         });
     }
 
+    private boolean readWallpaperDarkAdjust(Context context) {
+        Boolean cached = cachedWallpaperDarkAdjust;
+        if (cached != null) return cached;
+        Context app = context.getApplicationContext();
+        Context target = app == null ? context : app;
+        if (wallpaperDarkObserver == null) {
+            wallpaperDarkObserver = new ContentObserver(mainHandler) {
+                @Override public void onChange(boolean selfChange) {
+                    cachedWallpaperDarkAdjust = null;
+                }
+            };
+            target.getContentResolver().registerContentObserver(
+                    Settings.Global.getUriFor("flyme_dark_mode_adjust_wallpaper"), false, wallpaperDarkObserver);
+        }
+        boolean actual = Settings.Global.getInt(target.getContentResolver(),
+                "flyme_dark_mode_adjust_wallpaper", 1) == 1;
+        cachedWallpaperDarkAdjust = actual;
+        return actual;
+    }
+
     private void requestWallpaperStartupSettings() {
-        if (wallpaperStartupRetryPending) return;
+        if (wallpaperStartupApplied || wallpaperStartupRetryPending) return;
         wallpaperStartupRetryPending = true;
-        new Handler(Looper.getMainLooper()).post(new Runnable() {
+        mainHandler.post(new Runnable() {
             @Override public void run() {
                 try {
                     Context context = (Context) wallpaperStartupMonitor.getClass()
@@ -2544,7 +2854,7 @@ public final class XposedInit extends XposedModule {
                     loadSettings(context);
                     if (!settingsLoaded) {
                         // The module provider can be unavailable during a warm Zygote restart.
-                        new Handler(Looper.getMainLooper()).postDelayed(this, 1000);
+                        mainHandler.postDelayed(this, 1000);
                         return;
                     }
                     refreshWallpaperStartupFix();
@@ -2597,17 +2907,33 @@ public final class XposedInit extends XposedModule {
     }
 
     private int notificationPublicHeight(View notification, int nativeHeight) throws ReflectiveOperationException {
-        if (!notification.getClass().getField("mShowingPublic").getBoolean(notification)) return nativeHeight;
-        View content = (View) notification.getClass().getMethod("getShowingLayout").invoke(notification);
+        boolean showingPublic = fldNotificationShowingPublic != null
+                ? fldNotificationShowingPublic.getBoolean(notification)
+                : notification.getClass().getField("mShowingPublic").getBoolean(notification);
+        if (!showingPublic) return nativeHeight;
+        View content = (View) (mthNotificationShowingLayout != null
+                ? mthNotificationShowingLayout.invoke(notification)
+                : notification.getClass().getMethod("getShowingLayout").invoke(notification));
         if (content == null) return nativeHeight;
         int extra = notificationAddedVerticalPadding(content);
         if (extra == 0) return nativeHeight;
-        Object wrapper = content.getClass().getMethod("getNotificationViewWrapper").invoke(content);
+        Object wrapper = mthNotificationWrapper != null
+                ? mthNotificationWrapper.invoke(content)
+                : content.getClass().getMethod("getNotificationViewWrapper").invoke(content);
         if (wrapper == null) return nativeHeight;
 
-        boolean live = (Boolean) notification.getClass().getMethod("isLiveNotification").invoke(notification);
-        View publicView = live ? (View) wrapper.getClass().getMethod("getLivePublicView").invoke(wrapper) : null;
-        if (publicView == null) publicView = (View) wrapper.getClass().getMethod("getBasePublicView").invoke(wrapper);
+        boolean live = (Boolean) (mthNotificationIsLive != null
+                ? mthNotificationIsLive.invoke(notification)
+                : notification.getClass().getMethod("isLiveNotification").invoke(notification));
+        View publicView = null;
+        if (live) {
+            if (mthNotificationLivePublic == null) mthNotificationLivePublic = wrapper.getClass().getMethod("getLivePublicView");
+            publicView = (View) mthNotificationLivePublic.invoke(wrapper);
+        }
+        if (publicView == null) {
+            if (mthNotificationBasePublic == null) mthNotificationBasePublic = wrapper.getClass().getMethod("getBasePublicView");
+            publicView = (View) mthNotificationBasePublic.invoke(wrapper);
+        }
         return publicView == null ? nativeHeight : nativeHeight + extra;
     }
 
@@ -2649,19 +2975,30 @@ public final class XposedInit extends XposedModule {
 
     private boolean isSmartAction(View view) throws ReflectiveOperationException {
         Object params = view.getLayoutParams();
-        if (params == null || !params.getClass().getName().equals("com.android.systemui.statusbar.policy.SmartReplyView$LayoutParams")) return false;
-        java.lang.reflect.Field field = params.getClass().getDeclaredField("mButtonType");
-        field.setAccessible(true);
+        if (params == null) return false;
+        if (clsSmartReplyLp != null ? !clsSmartReplyLp.isInstance(params)
+                : !params.getClass().getName().equals("com.android.systemui.statusbar.policy.SmartReplyView$LayoutParams")) return false;
+        Field field = fldSmartReplyButtonType;
+        if (field == null) {
+            field = params.getClass().getDeclaredField("mButtonType");
+            field.setAccessible(true);
+            fldSmartReplyButtonType = field;
+        }
         return "ACTION".equals(String.valueOf(field.get(params)));
     }
 
     private void recolorNotificationActions(View view, boolean inActions) throws ReflectiveOperationException {
         loadSettings(view.getContext());
         if (!monochromeNotificationActionsEnabled) return;
+        recolorNotificationActionsInner(view, inActions);
+    }
+
+    private void recolorNotificationActionsInner(View view, boolean inActions) throws ReflectiveOperationException {
         boolean actions = inActions || view.getClass().getName().equals("com.android.internal.widget.NotificationActionListLayout");
         if (view instanceof TextView text && (actions || isSmartAction(view))) setNotificationActionColor(text);
         if (view instanceof ViewGroup group) {
-            for (int i = 0; i < group.getChildCount(); i++) recolorNotificationActions(group.getChildAt(i), actions);
+            int count = group.getChildCount();
+            for (int i = 0; i < count; i++) recolorNotificationActionsInner(group.getChildAt(i), actions);
         }
     }
 
@@ -2669,12 +3006,17 @@ public final class XposedInit extends XposedModule {
         loadSettings(button.getContext());
         if (!monochromeNotificationActionsEnabled) return;
         boolean dark = (button.getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
-        int color = dark ? Color.WHITE : Color.BLACK;
-        int id = button.getResources().getIdentifier("notification_action_disabled_alpha", "dimen", "android");
-        float disabledAlpha = id != 0 ? button.getResources().getFloat(id) : 0.5f;
-        int disabled = (Math.round(255 * disabledAlpha) << 24) | (color & 0x00FFFFFF);
-        button.setTextColor(new ColorStateList(new int[][]{new int[]{-android.R.attr.state_enabled}, new int[0]},
-                new int[]{disabled, color}));
+        ColorStateList cached = dark ? cachedMonochromeDarkColors : cachedMonochromeLightColors;
+        if (cached == null) {
+            int color = dark ? Color.WHITE : Color.BLACK;
+            int id = button.getResources().getIdentifier("notification_action_disabled_alpha", "dimen", "android");
+            float disabledAlpha = id != 0 ? button.getResources().getFloat(id) : 0.5f;
+            int disabled = (Math.round(255 * disabledAlpha) << 24) | (color & 0x00FFFFFF);
+            cached = new ColorStateList(new int[][]{new int[]{-android.R.attr.state_enabled}, new int[0]},
+                    new int[]{disabled, color});
+            if (dark) cachedMonochromeDarkColors = cached; else cachedMonochromeLightColors = cached;
+        }
+        button.setTextColor(cached);
     }
 
     private void installOriginalNotificationIcons(ClassLoader loader) {
@@ -2769,35 +3111,40 @@ public final class XposedInit extends XposedModule {
         }
         try {
             Class<?> statusBarIcon = Class.forName("com.android.internal.statusbar.StatusBarIcon", false, loader);
+            Method cloneIcon = statusBarIcon.getMethod("clone");
+            Field iconField = statusBarIcon.getField("icon");
+            Field preloadedField = statusBarIcon.getField("preloadedIcon");
+            Class<?> iconViewCls = Class.forName("com.android.systemui.statusbar.StatusBarIconView", false, loader);
+            Field notifField = iconViewCls.getField("mNotification");
+            Field scaleField = iconViewCls.getField("mIconScale");
             install(loader, "com.android.systemui.statusbar.StatusBarIconView", "set", chain -> {
                 View view = (View) chain.getThisObject();
                 loadSettings(view.getContext());
-                if (!originalNotificationIconsEnabled) return chain.proceed();
-                StatusBarNotification sbn = (StatusBarNotification) view.getClass().getField("mNotification").get(view);
+                if (!originalNotificationIconsEnabled || originalNotificationIcons.isEmpty()) return chain.proceed();
+                StatusBarNotification sbn = (StatusBarNotification) notifField.get(view);
                 Icon original = sbn == null ? null : originalNotificationIcons.get(sbn.getNotification());
                 if (original == null) return chain.proceed();
                 // Do not mutate shared descriptors used by the notification pipeline.
-                Object descriptor = statusBarIcon.getMethod("clone").invoke(chain.getArg(0));
-                statusBarIcon.getField("icon").set(descriptor, original);
-                statusBarIcon.getField("preloadedIcon").set(descriptor, null);
+                Object descriptor = cloneIcon.invoke(chain.getArg(0));
+                iconField.set(descriptor, original);
+                preloadedField.set(descriptor, null);
                 return chain.proceed(new Object[]{descriptor});
             }, statusBarIcon);
             install(loader, "com.android.systemui.statusbar.StatusBarIconView", "onDraw", chain -> {
+                if (!originalNotificationIconsEnabled || originalNotificationIcons.isEmpty()) return chain.proceed();
                 View view = (View) chain.getThisObject();
-                if (!originalNotificationIconsEnabled) return chain.proceed();
-                StatusBarNotification sbn = (StatusBarNotification) view.getClass().getField("mNotification").get(view);
+                StatusBarNotification sbn = (StatusBarNotification) notifField.get(view);
                 if (sbn == null || !originalNotificationIcons.containsKey(sbn.getNotification())) return chain.proceed();
 
-                java.lang.reflect.Field scale = view.getClass().getField("mIconScale");
-                float originalScale = scale.getFloat(view);
-                scale.setFloat(view, originalScale * 0.65f);
+                float originalScale = scaleField.getFloat(view);
+                scaleField.setFloat(view, originalScale * 0.65f);
                 try {
                     return chain.proceed();
                 } finally {
-                    scale.setFloat(view, originalScale);
+                    scaleField.setFloat(view, originalScale);
                 }
             }, Canvas.class);
-        } catch (ClassNotFoundException e) {
+        } catch (ReflectiveOperationException e) {
             log(Log.ERROR, "FlymeMod", "Cannot resolve notification icon descriptor", e);
         }
     }
@@ -2855,25 +3202,111 @@ public final class XposedInit extends XposedModule {
         }
     }
 
+    private void initSystemUiCaches(ClassLoader loader) {
+        clsNotificationStack = tryLoadClass(loader, "com.android.systemui.statusbar.notification.stack.NotificationStackScrollLayout");
+        clsNotificationRow = tryLoadClass(loader, "com.android.systemui.statusbar.notification.row.ExpandableNotificationRow");
+        clsLandscapeHeadsUp = tryLoadClass(loader, "com.flyme.notification.view.LandscapeHeadsUpNotificationView");
+        clsControlCenterPanel = tryLoadClass(loader, PHONE + "ControlCenterPanelView");
+        clsQsStatusBar = tryLoadClass(loader, "com.flyme.systemui.controlcenter.qs.QSStatusBar");
+        clsQsContainer = tryLoadClass(loader, PHONE + "MzQSContainerImpl");
+        clsToggleSeekBar = tryLoadClass(loader, "com.android.systemui.settings.brightness.ToggleSeekBar");
+        clsBrightnessSlider = tryLoadClass(loader, "com.android.systemui.settings.brightness.BrightnessSliderView");
+        clsQsIconView = tryLoadClass(loader, "com.android.systemui.qs.tileimpl.QSIconViewImpl");
+        clsConnectivityCard = tryLoadClass(loader, "com.flyme.systemui.qs.tileimpl.ConnectivityQSTileViewImpl");
+        clsDeviceCenterCard = tryLoadClass(loader, "com.flyme.systemui.qs.tileimpl.DeviceCenterQSTileViewImpl");
+        clsSmartReplyLp = tryLoadClass(loader, "com.android.systemui.statusbar.policy.SmartReplyView$LayoutParams");
+        clsNotificationShadeWindow = tryLoadClass(loader, "com.android.systemui.shade.NotificationShadeWindowView");
+        try {
+            if (clsBrightnessSlider != null) {
+                fldSliderIconView = clsBrightnessSlider.getField("mIconView");
+                fldSliderSeekBar = clsBrightnessSlider.getField("mSlider");
+            }
+            if (clsToggleSeekBar != null) {
+                mthSeekBarProgress = clsToggleSeekBar.getMethod("getProgress");
+                mthSeekBarMax = clsToggleSeekBar.getMethod("getMax");
+            }
+            if (clsQsIconView != null) {
+                fldQsIconState = clsQsIconView.getField("mIconState");
+                fldQsCircleIconBg = clsQsIconView.getField("mAddCircleIconBg");
+            }
+            Class<?> tileState = tryLoadClass(loader, "com.android.systemui.plugins.qs.QSTile$State");
+            if (tileState != null) {
+                fldTileStateInt = tileState.getField("state");
+                fldTileStateSpec = tileState.getField("spec");
+            }
+            Class<?> tileView = tryLoadClass(loader, "com.android.systemui.qs.tileimpl.QSTileViewImpl");
+            if (tileView != null) {
+                fldTileSpec = tileView.getField("tileSpec");
+                mthTileGetIcon = tileView.getMethod("getIcon");
+            }
+            Class<?> scrimCls = tryLoadClass(loader, "com.android.systemui.scrim.ScrimView");
+            if (scrimCls != null) {
+                mthScrimGetDrawable = scrimCls.getMethod("getDrawableMZ");
+                mthScrimSetDrawable = scrimCls.getMethod("setDrawableMz", Drawable.class);
+            }
+        } catch (ReflectiveOperationException ignored) {}
+    }
+
+    private static Class<?> tryLoadClass(ClassLoader loader, String name) {
+        try { return Class.forName(name, false, loader); }
+        catch (ClassNotFoundException | LinkageError ignored) { return null; }
+    }
+
     private boolean asyncSystemUiSettings;
     private volatile Context settingsContext;
     private AsyncSettingsSnapshot<android.database.MatrixCursor> systemUiSettings;
 
     private void initializeAsyncSystemUiSettings() {
-        Handler settingsMain = new Handler(Looper.getMainLooper());
         systemUiSettings = new AsyncSettingsSnapshot<>(java.util.concurrent.Executors.newSingleThreadExecutor(task -> {
                 Thread thread = new Thread(task, "FlymeMod-settings");
                 thread.setDaemon(true);
                 return thread;
-            }), task -> settingsMain.post(task), this::readSettingsSnapshot,
+            }), mainHandler::post, this::readSettingsSnapshot,
                     snapshot -> refreshSettings(settingsContext, snapshot),
                     error -> log(Log.ERROR, "FlymeMod", "Cannot load control center settings asynchronously", error),
-                    android.os.SystemClock::uptimeMillis);
+                    android.os.SystemClock::uptimeMillis, mainHandler::postDelayed);
         asyncSystemUiSettings = true;
+    }
+
+    private void initializeAsyncLauncherSettings() {
+        systemUiSettings = new AsyncSettingsSnapshot<>(java.util.concurrent.Executors.newSingleThreadExecutor(task -> {
+                Thread thread = new Thread(task, "FlymeMod-launcher-settings");
+                thread.setDaemon(true);
+                return thread;
+            }), mainHandler::post, this::readSettingsSnapshot,
+                    snapshot -> {
+                        refreshSettings(settingsContext, snapshot);
+                        notifyLauncherHiddenAppsIfChanged();
+                    },
+                    error -> log(Log.ERROR, "FlymeMod", "Cannot load launcher settings asynchronously", error),
+                    android.os.SystemClock::uptimeMillis, mainHandler::postDelayed);
+        asyncSystemUiSettings = true;
+    }
+
+    private void notifyLauncherHiddenAppsIfChanged() {
+        Context ctx = launcherContext;
+        ClassLoader loader = hookClassLoader;
+        if (ctx == null || loader == null) return;
+        Set<String> current = effectiveHiddenLauncherPackages();
+        Set<String> previous;
+        synchronized (this) {
+            previous = appliedLauncherHiddenPackages;
+            appliedLauncherHiddenPackages = current;
+        }
+        if (previous.equals(current)) return;
+        try {
+            Object appState = Class.forName("com.android.launcher3.LauncherAppState", false, loader)
+                    .getMethod("getInstance", Context.class).invoke(null, ctx);
+            Object model = appState.getClass().getMethod("getModel").invoke(appState);
+            model.getClass().getMethod("forceReload").invoke(model);
+        } catch (ReflectiveOperationException e) {
+            log(Log.ERROR, "FlymeMod", "Cannot refresh launcher hidden icons", e);
+        }
     }
 
     private android.database.MatrixCursor readSettingsSnapshot() {
         Context context = settingsContext;
+        if (context == null) return null;
         try (Cursor source = context.getContentResolver().query(ModuleSettings.URI, null, null, null, null)) {
             if (source == null || !source.moveToFirst()) return null;
             // Fully detach from the remote cursor before publishing it to the UI thread.
@@ -2886,9 +3319,13 @@ public final class XposedInit extends XposedModule {
     }
 
     private void loadSettings(Context context) {
+        if (settingsLoaded) return;
         if (asyncSystemUiSettings) {
-            Context app = context.getApplicationContext();
-            settingsContext = app == null ? context : app;
+            if (settingsContext == null && context != null) {
+                Context app = context.getApplicationContext();
+                settingsContext = app == null ? context : app;
+            }
+            if (settingsContext != null) ensureModuleSettingsObserver(settingsContext);
             systemUiSettings.request();
             return;
         }
@@ -2924,6 +3361,7 @@ public final class XposedInit extends XposedModule {
         if (activeStatusBarLyricIconHooks != null) activeStatusBarLyricIconHooks.refresh();
         if (activeTickerLyricHooks != null) activeTickerLyricHooks.refresh();
         if (activeRecentsCornerHooks != null) activeRecentsCornerHooks.refresh();
+        if (activeLauncherIconLabelGapHooks != null) activeLauncherIconLabelGapHooks.refresh();
         if (activeCarrierVisibilityHooks != null) activeCarrierVisibilityHooks.refresh();
         if (activeSimpleQsTextHooks != null) activeSimpleQsTextHooks.refresh();
         if (activeCombinedSettingsButtonHooks != null) activeCombinedSettingsButtonHooks.refresh();
@@ -2941,6 +3379,7 @@ public final class XposedInit extends XposedModule {
         // Restore custom square corners before forcing circles; restore circles before applying custom corners.
         if (activeTileCornerHooks != null && circleSmallTilesEnabled) activeTileCornerHooks.refresh();
         if (activeCircleTileHooks != null) activeCircleTileHooks.refresh();
+        if (activeOutsideSmallTileLabelHooks != null) activeOutsideSmallTileLabelHooks.refresh();
         if (activeTileCornerHooks != null && !circleSmallTilesEnabled) activeTileCornerHooks.refresh();
         if (activeNotificationAppearanceHooks != null) activeNotificationAppearanceHooks.refresh();
         if (activeNotificationRemovalLayerHooks != null) activeNotificationRemovalLayerHooks.refresh();
@@ -2970,33 +3409,36 @@ public final class XposedInit extends XposedModule {
         }
     }
 
+    private synchronized void ensureModuleSettingsObserver(Context context) {
+        if (moduleSettingsObserver != null || context == null) return;
+        Context appContext = context.getApplicationContext() != null ? context.getApplicationContext() : context;
+        moduleSettingsObserver = new ContentObserver(new Handler(Looper.getMainLooper())) {
+            @Override public void onChange(boolean selfChange) {
+                if (asyncSystemUiSettings) systemUiSettings.invalidate();
+                else refreshSettings(appContext, null);
+            }
+        };
+        appContext.getContentResolver().registerContentObserver(
+                ModuleSettings.URI, false, moduleSettingsObserver);
+        appContext.registerComponentCallbacks(new android.content.ComponentCallbacks() {
+            private int nightMode = appContext.getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK;
+            @Override public void onConfigurationChanged(Configuration configuration) {
+                int next = configuration.uiMode & Configuration.UI_MODE_NIGHT_MASK;
+                if (next == nightMode) return;
+                nightMode = next;
+                new Handler(Looper.getMainLooper()).post(() -> {
+                    moduleSettingsObserver.onChange(false);
+                    refreshLightBackgroundOpacity();
+                    if (activeControlCenterForegroundHooks != null) activeControlCenterForegroundHooks.refresh();
+                });
+            }
+            @Override public void onLowMemory() {}
+        });
+    }
+
     private synchronized void loadSettingsNow(Context context, Cursor snapshot) {
         backgroundThemeContext = context.getApplicationContext() != null ? context.getApplicationContext() : context;
-        if (moduleSettingsObserver == null) {
-            Context appContext = context.getApplicationContext();
-            moduleSettingsObserver = new ContentObserver(new Handler(Looper.getMainLooper())) {
-                @Override public void onChange(boolean selfChange) {
-                    if (asyncSystemUiSettings) systemUiSettings.invalidate();
-                    else refreshSettings(appContext, null);
-                }
-            };
-            appContext.getContentResolver().registerContentObserver(
-                    ModuleSettings.URI, false, moduleSettingsObserver);
-            appContext.registerComponentCallbacks(new android.content.ComponentCallbacks() {
-                private int nightMode = appContext.getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK;
-                @Override public void onConfigurationChanged(Configuration configuration) {
-                    int next = configuration.uiMode & Configuration.UI_MODE_NIGHT_MASK;
-                    if (next == nightMode) return;
-                    nightMode = next;
-                    new Handler(Looper.getMainLooper()).post(() -> {
-                        moduleSettingsObserver.onChange(false);
-                        refreshLightBackgroundOpacity();
-                        if (activeControlCenterForegroundHooks != null) activeControlCenterForegroundHooks.refresh();
-                    });
-                }
-                @Override public void onLowMemory() {}
-            });
-        }
+        ensureModuleSettingsObserver(context);
         if (settingsLoaded) return;
         try (Cursor cursor = snapshot != null ? snapshot
                 : context.getContentResolver().query(ModuleSettings.URI, null, null, null, null)) {
@@ -3091,6 +3533,8 @@ public final class XposedInit extends XposedModule {
                         : RecentsCornerGeometry.clamp(cursor.getInt(recentsCornerDpColumn));
                 int stackedRecentsColumn = cursor.getColumnIndex(ModuleSettings.STACKED_RECENTS);
                 stackedRecentsEnabled = stackedRecentsColumn >= 0 && cursor.getInt(stackedRecentsColumn) != 0;
+                int recentsScrollTapInterruptColumn = cursor.getColumnIndex(ModuleSettings.RECENTS_SCROLL_TAP_INTERRUPT);
+                recentsScrollTapInterruptEnabled = recentsScrollTapInterruptColumn >= 0 && cursor.getInt(recentsScrollTapInterruptColumn) != 0;
 
                 int recentsHideColumn = cursor.getColumnIndex(ModuleSettings.RECENTS_HIDE_NOT_RUNNING);
                 recentsHideNotRunningEnabled = recentsHideColumn >= 0 && cursor.getInt(recentsHideColumn) != 0;
@@ -3209,8 +3653,6 @@ public final class XposedInit extends XposedModule {
                 statusBarClockSpacingEnabled = statusSpacingEnabledColumn >= 0 && cursor.getInt(statusSpacingEnabledColumn) != 0;
                 int collapseFixColumn = cursor.getColumnIndex(ModuleSettings.COMBINED_COLLAPSE_FIX);
                 combinedCollapseFixEnabled = collapseFixColumn >= 0 && cursor.getInt(collapseFixColumn) != 0;
-                int optimizeColumn = cursor.getColumnIndex(ModuleSettings.ADD_PANEL_OPTIMIZE);
-                addPanelOptimize = optimizeColumn >= 0 && cursor.getInt(optimizeColumn) != 0;
                 int namesColumn = cursor.getColumnIndex(ModuleSettings.ADD_PANEL_NAMES);
                 addPanelNames = namesColumn >= 0 && cursor.getInt(namesColumn) != 0;
                 int emptyKeepOpenColumn = cursor.getColumnIndex(ModuleSettings.COMBINED_EMPTY_SHADE_KEEP_OPEN);
@@ -3219,6 +3661,10 @@ public final class XposedInit extends XposedModule {
                 combinedFilterSettingsEnabled = filterSettingsColumn >= 0 && cursor.getInt(filterSettingsColumn) != 0;
                 int homeIconMinimumColumn = cursor.getColumnIndex(ModuleSettings.HOME_ICON_MINIMUM_SIZE);
                 homeIconMinimumSizeEnabled = homeIconMinimumColumn >= 0 && cursor.getInt(homeIconMinimumColumn) != 0;
+                int homeIconMinimumScaleColumn = cursor.getColumnIndex(ModuleSettings.HOME_ICON_MINIMUM_SIZE_SCALE);
+                homeIconMinimumSizeScale = homeIconMinimumScaleColumn >= 0
+                        ? ModuleSettings.homeIconMinimumSizeScale(cursor.getInt(homeIconMinimumScaleColumn))
+                        : ModuleSettings.HOME_ICON_MINIMUM_SIZE_SCALE_DEFAULT;
                 int translationOriginColumn = cursor.getColumnIndex(ModuleSettings.QS_TRANSLATION_ORIGIN);
                 qsTranslationOriginEnabled = translationOriginColumn >= 0 && cursor.getInt(translationOriginColumn) != 0;
                 int secondaryColumn = cursor.getColumnIndex(ModuleSettings.SECONDARY_EXPANSION_FIX);
@@ -3252,6 +3698,8 @@ public final class XposedInit extends XposedModule {
                 splitNetworkCardEnabled = networkSplitStyle != 0;
                 int circleTilesColumn = cursor.getColumnIndex(ModuleSettings.CIRCLE_SMALL_TILES);
                 circleSmallTilesEnabled = circleTilesColumn >= 0 && cursor.getInt(circleTilesColumn) != 0;
+                int outsideSmallLabelsColumn = cursor.getColumnIndex(ModuleSettings.OUTSIDE_SMALL_TILE_LABELS);
+                outsideSmallTileLabelsEnabled = outsideSmallLabelsColumn >= 0 && cursor.getInt(outsideSmallLabelsColumn) != 0;
                 int networkTypeColumn = cursor.getColumnIndex(ModuleSettings.SEPARATE_NETWORK_TYPE);
                 separateNetworkTypeEnabled = networkTypeColumn >= 0 && cursor.getInt(networkTypeColumn) != 0;
                 int blurEnabledColumn = cursor.getColumnIndex(ModuleSettings.BLUR_ENABLED);
@@ -3307,6 +3755,12 @@ public final class XposedInit extends XposedModule {
                 int folderRadiusColumn = cursor.getColumnIndex(ModuleSettings.FOLDER_RADIUS);
                 folderRadiusDp = folderRadiusColumn < 0 ? ModuleSettings.FOLDER_RADIUS_DEFAULT
                         : Math.max(0, Math.min(ModuleSettings.FOLDER_RADIUS_MAX, cursor.getInt(folderRadiusColumn)));
+                int launcherIconLabelGapEnabledColumn = cursor.getColumnIndex(ModuleSettings.LAUNCHER_ICON_LABEL_GAP_ENABLED);
+                launcherIconLabelGapEnabled = launcherIconLabelGapEnabledColumn >= 0
+                        && cursor.getInt(launcherIconLabelGapEnabledColumn) != 0;
+                int launcherIconLabelGapDpColumn = cursor.getColumnIndex(ModuleSettings.LAUNCHER_ICON_LABEL_GAP_DP);
+                launcherIconLabelGapDp = launcherIconLabelGapDpColumn < 0 ? ModuleSettings.LAUNCHER_ICON_LABEL_GAP_DEFAULT
+                        : ModuleSettings.launcherIconLabelGapDp(cursor.getInt(launcherIconLabelGapDpColumn));
                 settingsLoaded = true;
                 log(Log.INFO, "FlymeMod", "Control center settings loaded: scale=" + scaleEnabled
                         + ", light=" + lightEnabled + ", darken=" + darkenEnabled

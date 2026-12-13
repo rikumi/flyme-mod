@@ -5,6 +5,11 @@
 namespace fontbridge {
 inline std::string normalize(const std::string& path) {
     if (path.empty() || path.front() != '/') return {};
+    if (path.size() > 1 && path.back() != '/'
+            && path.find("//") == std::string::npos
+            && path.find("/.") == std::string::npos) {
+        return path;
+    }
     std::vector<std::string> parts;
     size_t offset = 1;
     while (offset <= path.size()) {

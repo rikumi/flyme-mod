@@ -54,6 +54,8 @@ final class NotificationAppearanceHooks {
     private final Map<View, NotificationCornerPath> clipPaths = new WeakHashMap<>();
     private final Method backgroundBounds;
     private final Field backgroundRadii, backgroundRadius;
+    private Field headerRoundableState, headerViewField;
+    private Method setMaxRadiusMethod, setRoundMethod;
 
     NotificationAppearanceHooks(ClassLoader loader, Consumer<Context> settings, BooleanSupplier light, BooleanSupplier dark,
             IntSupplier lightOpacity, IntSupplier darkOpacity, BooleanSupplier dismissBackground, BooleanSupplier corners, IntSupplier percent, TileCornerHooks tileCorners,
@@ -82,8 +84,9 @@ final class NotificationAppearanceHooks {
         backgroundRadius=backgroundClass.getField("mClipCornerRadius");
     }
     private boolean enabled(View view) { return (night(view) ? dark : light).getAsBoolean(); }
-    private int color(View view) {
-        return Color.argb(Math.round(NotificationBackgroundOpacity.effective(lightOpacity.getAsInt(), darkOpacity.getAsInt(), night(view))*255f/100f),255,255,255);
+    private int color(View view, boolean blur) {
+        int value = NotificationBackgroundOpacity.effective(lightOpacity.getAsInt(), darkOpacity.getAsInt(), night(view));
+        return NotificationBackgroundOpacity.color(value, blur);
     }
     float radius(View view) {
         float side=tileCorners.cellSide(view);
@@ -113,7 +116,7 @@ final class NotificationAppearanceHooks {
         if (!enabled(view)) return nativeColor;
         // Keep dark floating notifications readable; light-mode surfaces all use the slider.
         if (night(view) && floating(view)) return blur ? DARK_BLUR_COLOR : DARK_SOLID_COLOR;
-        return color(view);
+        return color(view, blur);
     }
     void install(SignalHooks.Installer installer) {
         installer.hook("com.android.systemui.statusbar.notification.row.ExpandableOutlineView", "getRoundedRectPath", chain -> {
@@ -134,6 +137,7 @@ final class NotificationAppearanceHooks {
             return result;
         },Drawable.class);
         installer.hook(backgroundClass.getName(), "onDraw", chain -> {
+            if (!corners.getAsBoolean() && backgroundCorners.isEmpty()) return chain.proceed();
             View view=(View)chain.getThisObject();
             settings.accept(view.getContext());
             BackgroundCorners state=updateBackgroundCorners(view);
@@ -144,7 +148,9 @@ final class NotificationAppearanceHooks {
             finally { canvas.restoreToCount(saved); }
         },Canvas.class);
         installer.hook("android.widget.ImageView", "onDraw", chain -> {
+            if (!dismissBackground.getAsBoolean() && dismissOriginals.isEmpty()) return chain.proceed();
             ImageView icon=(ImageView)chain.getThisObject();
+            if (icon.getId() == View.NO_ID) return chain.proceed();
             boolean dismiss = isDismissIcon(icon);
             if (dismiss) settings.accept(icon.getContext());
             if(dismiss && !night(icon) && dismissBackground.getAsBoolean()) {
@@ -152,7 +158,7 @@ final class NotificationAppearanceHooks {
                     dismissOriginals.put(icon,icon.getColorFilter());
                     icon.setColorFilter(dismissFilter);
                 }
-            } else if(dismissOriginals.containsKey(icon)) {
+            } else if(!dismissOriginals.isEmpty() && dismissOriginals.containsKey(icon)) {
                 ColorFilter original=dismissOriginals.remove(icon);
                 if(icon.getColorFilter()==dismissFilter)icon.setColorFilter(original);
             }
@@ -279,14 +285,16 @@ final class NotificationAppearanceHooks {
         return state;
     }
     void configureHeader(Object wrapper, View content) throws ReflectiveOperationException {
-        Object state=wrapper.getClass().getField("mRoundableState").get(wrapper);
+        if (headerRoundableState == null) headerRoundableState = wrapper.getClass().getField("mRoundableState");
+        Object state=headerRoundableState.get(wrapper);
         if(state==null)return;
+        if (setMaxRadiusMethod == null) setMaxRadiusMethod = state.getClass().getMethod("setMaxRadius", float.class);
         if(corners.getAsBoolean()) {
             headerRadii.putIfAbsent(wrapper,maxRadius.getFloat(state));
-            state.getClass().getMethod("setMaxRadius",float.class).invoke(state,radius(content));
+            setMaxRadiusMethod.invoke(state,radius(content));
         } else {
             Float original=headerRadii.remove(wrapper);
-            if(original!=null)state.getClass().getMethod("setMaxRadius",float.class).invoke(state,original);
+            if(original!=null)setMaxRadiusMethod.invoke(state,original);
         }
     }
     float imageRadius(View view,float nativeRadius) {
@@ -356,7 +364,12 @@ final class NotificationAppearanceHooks {
             if(observer!=null && observer.isAlive()) observer.removeOnPreDrawListener(this);
             observer=null; failed=false;
         }
-        @Override public boolean onPreDraw() { update(); return true; }
+        @Override public boolean onPreDraw() {
+            View view = owner.get();
+            if (view == null || !view.isShown()) return true;
+            update();
+            return true;
+        }
         void prepare() throws ReflectiveOperationException {
             View view=owner.get(); if(view==null)return;
             if(corners.getAsBoolean()) {
@@ -405,7 +418,7 @@ final class NotificationAppearanceHooks {
                     Drawable drawable=view.getBackground();
                     if(drawable!=null && !drawable.getClass().getName().endsWith("BackgroundBlurDrawable")
                             && !drawable.getClass().getName().endsWith("WallpaperBlurDrawable")) {
-                        int tint=backgroundColor(view,color(view),false);
+                        int tint=backgroundColor(view,color(view,false),false);
                         if(landscape) {
                             tintedLandscape=drawable.mutate();
                             originalLandscapeFilter=tintedLandscape.getColorFilter();
@@ -417,10 +430,10 @@ final class NotificationAppearanceHooks {
                     if(background!=null && nativeBackground.get(background) instanceof Drawable drawable
                             && !drawable.getClass().getName().endsWith("BackgroundBlurDrawable")
                             && !drawable.getClass().getName().endsWith("WallpaperBlurDrawable"))
-                        tintNoBlur.invoke(background,backgroundColor(view,color(view),false));
+                        tintNoBlur.invoke(background,backgroundColor(view,color(view,false),false));
                 }
             }
-            lastColor=color(view); lastLight=enabled(view); lastCorners=corners.getAsBoolean();
+            lastColor=color(view,true); lastLight=enabled(view); lastCorners=corners.getAsBoolean();
             lastFloating=isFloating; lastNight=night(view);
             lastRadius=lastCorners?radius(view):-1f;
         }
@@ -433,7 +446,7 @@ final class NotificationAppearanceHooks {
                 failed=true; log.accept("Cannot resolve floating notification state",error); return;
             }
             boolean changed=night(view)!=lastNight || currentFloating!=lastFloating || currentCorners!=lastCorners || currentLight!=lastLight
-                    || (currentLight && color(view)!=lastColor) || (currentCorners && radius(view)!=lastRadius);
+                    || (currentLight && color(view,true)!=lastColor) || (currentCorners && radius(view)!=lastRadius);
             if(!changed)return;
             running=true;
             try {

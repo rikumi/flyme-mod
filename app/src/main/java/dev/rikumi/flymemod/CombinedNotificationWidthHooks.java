@@ -30,6 +30,7 @@ final class CombinedNotificationWidthHooks {
     private final BiConsumer<String,Throwable> log;
     private final Field expanded,shade,side,panel,stackController,stackView,barState,shared;
     private final Method classics,value,onKeyguard,filter,topPosition,setTopPosition;
+    private final Class<?> rowClass, mediaContainerClass;
     private final Map<Object,WeakReference<State>> states=new WeakHashMap<>();
     private final Map<View,WeakReference<State>> panels=new WeakHashMap<>();
 
@@ -37,6 +38,8 @@ final class CombinedNotificationWidthHooks {
                                    BiConsumer<String,Throwable> log) throws ReflectiveOperationException {
         this.settings=settings;this.enabled=enabled;this.log=log;
         Class<?> stack=loader.loadClass(STACK);
+        rowClass = loader.loadClass("com.android.systemui.statusbar.notification.row.ExpandableNotificationRow");
+        mediaContainerClass = loader.loadClass("com.android.systemui.statusbar.notification.stack.MediaContainerView");
         expanded=stack.getField("mIsExpanded");shade=stack.getField("mShadeInteractor");side=stack.getField("mSidePaddings");
         classics=shade.getType().getMethod("isClassicsMode");value=loader.loadClass("kotlinx.coroutines.flow.StateFlow").getMethod("getValue");
         onKeyguard=stack.getMethod("onKeyguard");filter=stack.getMethod("isFilterStackLayout");
@@ -51,6 +54,7 @@ final class CombinedNotificationWidthHooks {
 
     void install(SignalHooks.Installer installer) {
         installer.hook("android.view.ViewGroup","dispatchDraw",chain->{
+            if(panels.isEmpty()) return chain.proceed();
             WeakReference<State> reference=panels.get(chain.getThisObject());
             State state=reference==null?null:reference.get();
             // Draw below native children and overlays, including expanded tile controls.
@@ -80,12 +84,12 @@ final class CombinedNotificationWidthHooks {
         return enabled.getAsBoolean()&&expanded.getBoolean(stack)&&!(Boolean)onKeyguard.invoke(stack)
                 &&!(Boolean)filter.invoke(stack)&&Boolean.TRUE.equals(value.invoke(classics.invoke(shade.get(stack))));
     }
-    private static boolean content(View stack) {
+    private boolean content(View stack) {
         if(!(stack instanceof ViewGroup group)) return false;
-        for(int i=0;i<group.getChildCount();i++) {
+        int count = group.getChildCount();
+        for(int i=0;i<count;i++) {
             View child=group.getChildAt(i);
-            String name=child.getClass().getName();
-            if(child.getVisibility()!=View.GONE&&(name.endsWith(".ExpandableNotificationRow")||name.endsWith(".MediaContainerView"))) return true;
+            if(child.getVisibility()!=View.GONE&&(rowClass.isInstance(child)||mediaContainerClass.isInstance(child))) return true;
         }
         return false;
     }
@@ -150,7 +154,15 @@ final class CombinedNotificationWidthHooks {
             if(observer!=null&&observer.isAlive())observer.removeOnPreDrawListener(this);
             observer=null;added=false;
         }
-        @Override public boolean onPreDraw() {update();return true;}
+        @Override public boolean onPreDraw() {
+            View panel = host.get();
+            if (panel == null || !panel.isShown() || (!enabled.getAsBoolean() && !added)) {
+                if (added && panel != null) { added = false; panel.invalidate(); }
+                return true;
+            }
+            update();
+            return true;
+        }
         void update() {
             View panel=host.get(),notifications=stack.get(),qs=controls.get();
             if(panel==null||notifications==null) return;

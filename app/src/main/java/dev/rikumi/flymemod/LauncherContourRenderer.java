@@ -5,20 +5,34 @@ import android.content.res.Configuration;
 import android.graphics.*;
 import android.view.View;
 import java.nio.charset.StandardCharsets;
+import java.util.Collections;
+import java.util.Map;
+import java.util.WeakHashMap;
 
 final class LauncherContourRenderer {
-    private final RuntimeShader round, nativeCurve;
+    private static volatile String cachedRoundSource, cachedIconPathSource;
+    private static final Map<Bitmap, CoverageEntry> coverageCache = Collections.synchronizedMap(new WeakHashMap<>());
+    private RuntimeShader round, nativeCurve;
     private final UniformState roundUniforms = new UniformState(), nativeUniforms = new UniformState();
     private Bitmap inputMask;
     private int inputGeneration;
     private BitmapShader maskInput;
     private final Matrix inputScale = new Matrix();
+    private final Matrix shadeScale = new Matrix();
     private float inputWidth, inputHeight;
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint iconShadePaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
+    private final Paint pathCoveragePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint pathStrokePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private Bitmap shadedMask;
     private int shadedGeneration;
     private float shadedWidth, shadedHeight;
+    private RenderNode iconNode;
+    private Bitmap iconNodeMask;
+    private int iconNodeGeneration;
+    private float iconNodeWidth, iconNodeHeight, iconNodeDensity;
+    private boolean iconNodeNight;
+    private final RectF localBounds = new RectF();
     private final float[] near = {0, .4f, .2f, .2f, 0, 0};
     private final float[] far = {0, .2f, .2f, .2f, 0, 0};
     private Bitmap pathMask;
@@ -29,9 +43,26 @@ final class LauncherContourRenderer {
 
     LauncherContourRenderer(View view) throws Exception { this(view.getContext()); }
     LauncherContourRenderer(Context context) throws Exception {
-        Context module = context.createPackageContext("dev.rikumi.flymemod", 0);
-        round = new RuntimeShader(source(module, "contour_round"));
-        nativeCurve = new RuntimeShader(source(module, "contour_icon_path"));
+        ensureSources(context);
+        pathCoveragePaint.setColor(Color.RED);
+        pathStrokePaint.setStyle(Paint.Style.STROKE);
+    }
+    private static void ensureSources(Context context) throws Exception {
+        if (cachedRoundSource != null && cachedIconPathSource != null) return;
+        synchronized (LauncherContourRenderer.class) {
+            if (cachedRoundSource != null && cachedIconPathSource != null) return;
+            Context module = context.createPackageContext("dev.rikumi.flymemod", 0);
+            cachedRoundSource = source(module, "contour_round");
+            cachedIconPathSource = source(module, "contour_icon_path");
+        }
+    }
+    private RuntimeShader roundShader() {
+        if (round == null) round = new RuntimeShader(cachedRoundSource);
+        return round;
+    }
+    private RuntimeShader nativeCurveShader() {
+        if (nativeCurve == null) nativeCurve = new RuntimeShader(cachedIconPathSource);
+        return nativeCurve;
     }
     private static String source(Context context, String name) throws Exception {
         try (java.io.InputStream input = context.getAssets().open("coloros_material/" + name + ".agsl")) {
@@ -46,12 +77,52 @@ final class LauncherContourRenderer {
     }
     void drawIcon(Context context, Canvas canvas, RectF bounds, float alpha, Bitmap mask) {
         if (bounds.isEmpty() || alpha <= 0 || mask == null) return;
+        float clampedAlpha = Math.max(0f, Math.min(1f, alpha));
+        float width = bounds.width(), height = bounds.height();
+        if (canvas.isHardwareAccelerated()) {
+            float density = context.getResources().getDisplayMetrics().density;
+            boolean night = (context.getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK)
+                    == Configuration.UI_MODE_NIGHT_YES;
+            int generation = mask.getGenerationId();
+            if (iconNode == null || !iconNode.hasDisplayList() || iconNodeMask != mask || iconNodeGeneration != generation
+                    || iconNodeWidth != width || iconNodeHeight != height
+                    || iconNodeDensity != density || iconNodeNight != night) {
+                if (iconNode == null) {
+                    iconNode = new RenderNode("LauncherIconContour");
+                    iconNode.setUseCompositingLayer(true, null);
+                }
+                int nodeW = Math.max(1, Math.round(width));
+                int nodeH = Math.max(1, Math.round(height));
+                iconNode.setPosition(0, 0, nodeW, nodeH);
+                RecordingCanvas recording = iconNode.beginRecording(nodeW, nodeH);
+                try {
+                    localBounds.set(0f, 0f, width, height);
+                    drawIconDirect(context, recording, localBounds, 1f, mask);
+                } finally {
+                    iconNode.endRecording();
+                }
+                iconNodeMask = mask;
+                iconNodeGeneration = generation;
+                iconNodeWidth = width;
+                iconNodeHeight = height;
+                iconNodeDensity = density;
+                iconNodeNight = night;
+            }
+            iconNode.setAlpha(clampedAlpha);
+            int saved = canvas.save();
+            canvas.translate(bounds.left, bounds.top);
+            try { canvas.drawRenderNode(iconNode); }
+            finally { canvas.restoreToCount(saved); }
+            return;
+        }
+        drawIconDirect(context, canvas, bounds, clampedAlpha, mask);
+    }
+    private void drawIconDirect(Context context, Canvas canvas, RectF bounds, float alpha, Bitmap mask) {
         if (shadedMask != mask || shadedGeneration != mask.getGenerationId()
                 || shadedWidth != bounds.width() || shadedHeight != bounds.height()) {
             BitmapShader silhouette = new BitmapShader(mask, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP);
-            Matrix scale = new Matrix();
-            scale.setScale(bounds.width()/mask.getWidth(), bounds.height()/mask.getHeight());
-            silhouette.setLocalMatrix(scale);
+            shadeScale.setScale(bounds.width()/mask.getWidth(), bounds.height()/mask.getHeight());
+            silhouette.setLocalMatrix(shadeScale);
             Shader gradient = new LinearGradient(0, 0, 0, bounds.height(),
                     Color.TRANSPARENT, 0x1f000000, Shader.TileMode.CLAMP);
             // Mask the gradient to the icon, including transparent holes, before drawing its light.
@@ -59,7 +130,7 @@ final class LauncherContourRenderer {
             shadedMask = mask; shadedGeneration = mask.getGenerationId();
             shadedWidth = bounds.width(); shadedHeight = bounds.height();
         }
-        iconShadePaint.setAlpha(Math.round(255f * Math.max(0f, Math.min(1f, alpha))));
+        iconShadePaint.setAlpha(Math.round(255f * alpha));
         int saved = canvas.save();
         canvas.translate(bounds.left, bounds.top);
         try { canvas.drawRect(0, 0, bounds.width(), bounds.height(), iconShadePaint); }
@@ -77,7 +148,7 @@ final class LauncherContourRenderer {
     }
     private void draw(Context context, Canvas canvas, RectF bounds, float radius, float alpha, Bitmap mask, boolean iconStroke) {
         if (bounds.isEmpty() || alpha <= 0) return;
-        RuntimeShader shader = mask == null ? round : nativeCurve;
+        RuntimeShader shader = mask == null ? roundShader() : nativeCurveShader();
         if (mask != null) {
             boolean changed=inputMask!=mask || inputGeneration!=mask.getGenerationId();
             if(changed) {
@@ -120,24 +191,32 @@ final class LauncherContourRenderer {
         finally { canvas.restoreToCount(save); }
     }
     private float maskCoverageHeight(Bitmap mask, float width, float height) {
-        if (coverageMask != mask || coverageGeneration!=mask.getGenerationId()) {
-            int w=mask.getWidth(), h=mask.getHeight(); int[] pixels=new int[w*h];
-            mask.getPixels(pixels,0,w,0,0,w,h);
-            int left=w, right=-1, top=h, bottom=-1;
-            for(int y=0;y<h;y++) for(int x=0;x<w;x++) if((pixels[y*w+x]>>>24)>=128) {
-                left=Math.min(left,x); right=Math.max(right,x); top=Math.min(top,y); bottom=Math.max(bottom,y);
+        int gen = mask.getGenerationId();
+        if (coverageMask != mask || coverageGeneration != gen) {
+            CoverageEntry cached = coverageCache.get(mask);
+            if (cached != null && cached.generation == gen) {
+                coverageHeight = cached.ratio;
+            } else {
+                int w=mask.getWidth(), h=mask.getHeight(); int[] pixels=new int[w*h];
+                mask.getPixels(pixels,0,w,0,0,w,h);
+                int left=w, right=-1, top=h, bottom=-1;
+                for(int y=0;y<h;y++) for(int x=0;x<w;x++) if((pixels[y*w+x]>>>24)>=128) {
+                    left=Math.min(left,x); right=Math.max(right,x); top=Math.min(top,y); bottom=Math.max(bottom,y);
+                }
+                int leftTop=top, rightTop=top;
+                if(right>=left) {
+                    while(leftTop<=bottom && (pixels[leftTop*w+left]>>>24)<128) leftTop++;
+                    while(rightTop<=bottom && (pixels[rightTop*w+right]>>>24)<128) rightTop++;
+                }
+                coverageHeight=Math.max(0,Math.min(h/2f,Math.max(leftTop,rightTop)-top))/(float)h;
+                coverageCache.put(mask, new CoverageEntry(gen, coverageHeight));
             }
-            int leftTop=top, rightTop=top;
-            if(right>=left) {
-                while(leftTop<=bottom && (pixels[leftTop*w+left]>>>24)<128) leftTop++;
-                while(rightTop<=bottom && (pixels[rightTop*w+right]>>>24)<128) rightTop++;
-            }
-            coverageHeight=Math.max(0,Math.min(h/2f,Math.max(leftTop,rightTop)-top))/(float)h;
             coverageMask=mask;
-            coverageGeneration=mask.getGenerationId();
+            coverageGeneration=gen;
         }
         return Math.min(width/2f,coverageHeight*height);
     }
+    private record CoverageEntry(int generation, float ratio) {}
     private static final class UniformState {
         boolean ready, night, iconStroke;
         float width,height,radius,coverage,density;
@@ -146,15 +225,19 @@ final class LauncherContourRenderer {
         float stroke = 2f * view.getResources().getDisplayMetrics().density;
 
         if (pathCache.matches(path,width,height,stroke)) return pathMask;
-        Bitmap bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
+        Bitmap bitmap = pathMask;
+        if (bitmap == null || bitmap.isRecycled() || bitmap.getWidth() != width || bitmap.getHeight() != height) {
+            bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
+        } else {
+            bitmap.eraseColor(Color.TRANSPARENT);
+        }
         Canvas mask = new Canvas(bitmap); mask.clipPath(path);
-        Paint coverage = new Paint(Paint.ANTI_ALIAS_FLAG);
-        coverage.setColor(Color.RED); mask.drawPath(path, coverage);
-        Paint maskPaint = new Paint(Paint.ANTI_ALIAS_FLAG); maskPaint.setStyle(Paint.Style.STROKE);
+        mask.drawPath(path, pathCoveragePaint);
+        float step = Math.max(1f, stroke / 6f);
         // Same inward-distance mask encoding as ColorOsMaterialHooks. AGSL determines the light.
-        for (float distance = stroke; distance > 0f; distance -= .5f) {
-            maskPaint.setColor(Color.argb(255, Math.round(255f*Math.min(1f, distance/stroke)), 0, 0));
-            maskPaint.setStrokeWidth(distance*2f); mask.drawPath(path, maskPaint);
+        for (float distance = stroke; distance > 0f; distance -= step) {
+            pathStrokePaint.setColor(Color.argb(255, Math.round(255f*Math.min(1f, distance/stroke)), 0, 0));
+            pathStrokePaint.setStrokeWidth(distance*2f); mask.drawPath(path, pathStrokePaint);
         }
         pathMask = bitmap; pathCache.remember(path,width,height,stroke);
         return bitmap;

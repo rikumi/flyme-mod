@@ -58,7 +58,8 @@ final class BackGestureWidthHooks {
         }, MotionEvent.class);
         Class<?> type=context.getDeclaringClass();
         installer.hook(OWNER,"onMotionEvent",chain -> {
-            prepare(chain.getThisObject());
+            MotionEvent event=(MotionEvent)chain.getArg(0);
+            if(event.getActionMasked()==MotionEvent.ACTION_DOWN) prepare(chain.getThisObject());
             return chain.proceed();
         },MotionEvent.class);
         Class<?> listener=type.getClassLoader().loadClass(OWNER+"$SystemUIGestureListener");
@@ -68,7 +69,8 @@ final class BackGestureWidthHooks {
         outer.setAccessible(true);
         Field ownerField=outer;
         installer.hook(listener.getName(),"onGesturePreTriggerBefore",chain -> {
-            prepare(ownerField.get(chain.getThisObject()));
+            MotionEvent event=(MotionEvent)chain.getArg(1);
+            if(event==null || event.getActionMasked()==MotionEvent.ACTION_DOWN) prepare(ownerField.get(chain.getThisObject()));
             return chain.proceed();
         },int.class,MotionEvent.class);
         deoptimize.accept(type.getDeclaredMethod("onMotionEvent",MotionEvent.class));
@@ -85,15 +87,16 @@ final class BackGestureWidthHooks {
 
     private void apply(Object owner) throws IllegalAccessException {
         nativeMlWidths.putIfAbsent(owner, mlWidth.getInt(owner));
+        int curLeft=left.getInt(owner), curRight=right.getInt(owner);
         if(enabled.getAsBoolean()) {
             int pixels=widthPixels((Context)context.get(owner),widthDp.getAsInt());
-            boolean changed=left.getInt(owner)!=pixels || right.getInt(owner)!=pixels;
-            left.setInt(owner,pixels); right.setInt(owner,pixels);
-            if(changed)log.accept("Back gesture width: dp="+widthDp.getAsInt()+" pixels="+pixels,null);
+            if(curLeft!=pixels) { left.setInt(owner,pixels); curLeft=pixels; }
+            if(curRight!=pixels) { right.setInt(owner,pixels); curRight=pixels; }
         }
         // Cover the entire geometric edge band only when smart filtering is removed.
-        mlWidth.setInt(owner, removeSmart.getAsBoolean() ? Math.max(left.getInt(owner),right.getInt(owner))
-                : Math.min(nativeMlWidths.get(owner),Math.min(left.getInt(owner),right.getInt(owner))));
+        int targetMl = removeSmart.getAsBoolean() ? Math.max(curLeft,curRight)
+                : Math.min(nativeMlWidths.get(owner),Math.min(curLeft,curRight));
+        if(mlWidth.getInt(owner)!=targetMl) mlWidth.setInt(owner, targetMl);
     }
 
     void refresh() {

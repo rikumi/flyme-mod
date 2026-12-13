@@ -1,4 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="dnd_tile">勿擾</string>
+    <string name="focus_dnd_tile">免打擾</string>
 </resources>

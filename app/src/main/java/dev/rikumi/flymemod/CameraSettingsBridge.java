@@ -24,8 +24,6 @@ public final class CameraSettingsBridge extends Application {
                 || ModuleSettings.FIX_MEDIA_STARTUP.equals(key)
                 || ModuleSettings.ANDROID_VERSION_KERNEL.equals(key)
                 || ModuleSettings.STATUS_BATTERY_CAPACITY.equals(key)
-                || ModuleSettings.AUTO_BRIGHTNESS_OFFSET_ENABLED.equals(key)
-                || ModuleSettings.AUTO_BRIGHTNESS_OFFSET.equals(key)
                 || ModuleSettings.EARPHONE_NOISE_CONTROL.equals(key)
                 || ModuleSettings.HEYMELODY_NOISE_CONTROL.equals(key)
                 || ModuleSettings.STATUS_BAR_LYRIC_AVOID.equals(key)
@@ -100,14 +98,12 @@ public final class CameraSettingsBridge extends Application {
         for (XposedService service : services) {
             try {
                 service.getRemotePreferences(REMOTE_FILE).edit()
-                        .putBoolean(HomeControlsTileSettings.KEY, local.getBoolean(HomeControlsTileSettings.KEY, false))
+                        .putBoolean(HomeControlsTileSettings.KEY, true)
                         .putBoolean(ModuleSettings.FIX_MEDIA_STARTUP, local.getBoolean(ModuleSettings.FIX_MEDIA_STARTUP, false))
                         .putBoolean(ModuleSettings.LAUNCHER_EXTRA_ROW,
                                 local.getBoolean(ModuleSettings.LAUNCHER_EXTRA_ROW, false))
-                        .putBoolean(ModuleSettings.AUTO_BRIGHTNESS_OFFSET_ENABLED,
-                                local.getBoolean(ModuleSettings.AUTO_BRIGHTNESS_OFFSET_ENABLED, false))
-                        .putInt(ModuleSettings.AUTO_BRIGHTNESS_OFFSET,
-                                local.getInt(ModuleSettings.AUTO_BRIGHTNESS_OFFSET, ModuleSettings.AUTO_BRIGHTNESS_OFFSET_DEFAULT))
+                        .remove("auto_brightness_offset_enabled")
+                        .remove("auto_brightness_offset")
                         .putBoolean(ModuleSettings.HEYMELODY_NOISE_CONTROL,
                                 local.getBoolean(ModuleSettings.HEYMELODY_NOISE_CONTROL, false))
                         .putBoolean(ModuleSettings.EARPHONE_NOISE_CONTROL,
