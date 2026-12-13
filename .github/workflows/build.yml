@@ -144,7 +144,7 @@ jobs:
               output.write(f'ANDROID_SIGNING_PROPERTIES={properties}\n')
 
       - name: Build Debug and Release APKs
-        run: ./gradlew :app:assembleDebug :app:assembleRelease
+        run: ./gradlew :app:assembleDebug :app:assembleRelease --stacktrace
 
       - name: Verify APK signing identity
         run: python3 scripts/verify-apk-signature.py app/build/outputs/apk/debug/*.apk app/build/outputs/apk/release/*.apk

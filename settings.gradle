@@ -1,9 +1,9 @@
 pluginManagement {
     repositories {
         google()
-        mavenCentral()
         gradlePluginPortal()
-        maven { url 'https://api.xposed.info' }
+        mavenCentral()
+        maven { url 'https://maven-central.storage-download.googleapis.com/maven2/' }
     }
 }
 
@@ -12,6 +12,7 @@ dependencyResolutionManagement {
     repositories {
         google()
         mavenCentral()
+        maven { url 'https://maven-central.storage-download.googleapis.com/maven2/' }
         maven { url 'https://api.xposed.info' }
     }
 }
