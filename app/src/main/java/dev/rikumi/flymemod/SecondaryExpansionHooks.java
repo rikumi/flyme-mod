@@ -343,9 +343,19 @@ final class SecondaryExpansionHooks {
 
     private boolean isConnectivityContent(View child) {
         if (connectivityViewClass == null) return true;
-        if (!(child instanceof ViewGroup cell) || cell.getChildCount() <= 0) return false;
-        View content = cell.getChildAt(0);
-        return connectivityViewClass.isInstance(content) && content.getVisibility() == View.VISIBLE;
+        if (!(child instanceof ViewGroup cell)) return false;
+        View content = primaryTileView(cell);
+        return content != null && connectivityViewClass.isInstance(content) && content.getVisibility() == View.VISIBLE;
+    }
+
+    private static View primaryTileView(ViewGroup cell) {
+        int count = cell.getChildCount();
+        if (count <= 0) return null;
+        for (int i = 0; i < count; i++) {
+            View v = cell.getChildAt(i);
+            if (v.getVisibility() == View.VISIBLE) return v;
+        }
+        return cell.getChildAt(0);
     }
 
     private boolean isSettlingForQs(Object qs) {
@@ -494,11 +504,14 @@ final class SecondaryExpansionHooks {
                 float tileAlpha = state.active ? (fixed ? 1f : fullFade) : 1f;
                 // Native scaling affects the content tile, not the decorated grid cell.
                 if (child instanceof ViewGroup cell && cell.getChildCount() > 0) {
-                    View tile = cell.getChildAt(0);
-
-                    child.setAlpha(1f);
-                    tile.setAlpha(tileAlpha);
-                    applyRowPivot(tile, child, group, transitioning && !fixed && fullFade < 1f, state);
+                    View tile = primaryTileView(cell);
+                    if (tile != null) {
+                        child.setAlpha(1f);
+                        tile.setAlpha(tileAlpha);
+                        applyRowPivot(tile, child, group, transitioning && !fixed && fullFade < 1f, state);
+                    } else {
+                        child.setAlpha(tileAlpha);
+                    }
                 } else child.setAlpha(tileAlpha);
                 setTileScale(child, state.active && fixed ? 1f : .85f + .15f * fullFade);
             }
@@ -726,7 +739,8 @@ final class SecondaryExpansionHooks {
 
     private static void setTileScale(View child, float scale) {
         if (child instanceof ViewGroup group && group.getChildCount() > 0) {
-            View tile = group.getChildAt(0); tile.setScaleX(scale); tile.setScaleY(scale);
+            View tile = primaryTileView(group);
+            if (tile != null) { tile.setScaleX(scale); tile.setScaleY(scale); }
         }
     }
     private static View find(View root, String name) {

@@ -272,13 +272,15 @@ final class PlaybackNetworkCardHooks {
                 finally { creating=false; }
             }
             setTileMode.invoke(media,tileMode.get(binding.network));
-            if (media.getParent()!=binding.parent) {
-                if (media.getParent() instanceof ViewGroup old) old.removeView(media);
-                visibility(media,View.GONE);
-                binding.parent.addView(media,new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,ViewGroup.LayoutParams.MATCH_PARENT));
-            }
             boolean next=shouldPlay();
-            if (!next) { restore(false); startPolling(); return; }
+            if (!next) {
+                if (media.getParent()!=binding.parent) {
+                    if (media.getParent() instanceof ViewGroup old) old.removeView(media);
+                    visibility(media,View.GONE);
+                    binding.parent.addView(media,new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,ViewGroup.LayoutParams.MATCH_PARENT));
+                }
+                restore(false); startPolling(); return;
+            }
             // Reject transient reorder coordinates before changing any parents or visibility.
             for (int i=0;i<binding.grid.getChildCount();i++) {
                 View child=binding.grid.getChildAt(i);if(child==binding.row)continue;
@@ -286,7 +288,17 @@ final class PlaybackNetworkCardHooks {
                 if (!paramsType.isInstance(lp) || !locked.getBoolean(lp) || useTmp.getBoolean(lp)) { restore(false); return; }
             }
             active=true;
-            binding.showRow(); visibility(media,View.VISIBLE);
+            binding.showRow();
+            int targetIndex=Math.min(binding.index,binding.parent.getChildCount());
+            if (media.getParent()!=binding.parent) {
+                if (media.getParent() instanceof ViewGroup old) old.removeView(media);
+                binding.parent.addView(media,targetIndex,new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,ViewGroup.LayoutParams.MATCH_PARENT));
+            } else if (binding.parent.indexOfChild(media)!=targetIndex) {
+                binding.parent.removeView(media);
+                binding.parent.addView(media,Math.min(binding.index,binding.parent.getChildCount()),
+                        new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,ViewGroup.LayoutParams.MATCH_PARENT));
+            }
+            visibility(media,View.VISIBLE);
             split.setHorizontal(binding.network,true);
             for (int p=0;p<(Integer)pageCount.invoke(pages);p++) {
                 ViewGroup grid=(ViewGroup)pageAt.invoke(pages,p);if(grid!=null)hideMedia(grid);
@@ -338,15 +350,23 @@ final class PlaybackNetworkCardHooks {
         }
         void restore(boolean detach) {
             active=false;projection.clear();restoreHidden();
-            if (binding!=null) {
-                try { binding.restore();split.setHorizontal(binding.network,false); }
-                catch (ReflectiveOperationException | RuntimeException error) {log.accept("Cannot restore playback network card",error);}
-            }
             if (media!=null) {
                 visibility(media,View.GONE);
+                resetVisualTransform(media);
                 if (detach && media.getParent() instanceof ViewGroup parent)parent.removeView(media);
             }
+            if (binding!=null) {
+                try { binding.restore();resetVisualTransform(binding.network);split.setHorizontal(binding.network,false); }
+                catch (ReflectiveOperationException | RuntimeException error) {log.accept("Cannot restore playback network card",error);}
+            }
             if (detach) binding=null;
+        }
+        private void resetVisualTransform(View view) {
+            if (view==null) return;
+            view.setAlpha(1f);
+            view.setScaleX(1f);
+            view.setScaleY(1f);
+            view.resetPivot();
         }
         @Override public void onViewAttachedToWindow(View view) {view.requestLayout();startPolling();}
         @Override public void onViewDetachedFromWindow(View view) {restore(true);}
