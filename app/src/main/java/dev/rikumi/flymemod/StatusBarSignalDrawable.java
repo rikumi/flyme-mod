@@ -29,6 +29,12 @@ final class StatusBarSignalDrawable extends Drawable implements Drawable.Callbac
     void wifiDetails(WifiIconDetails details, float density) {
         wifiDetails = details; this.density = density; invalidateSelf();
     }
+    void updateSignal(StatusBarIconStyle.Signal next) {
+        if (next != null && !next.equals(signal)) {
+            signal = next;
+            invalidateSelf();
+        }
+    }
 
     StatusBarSignalDrawable(StatusBarIconAssets assets, StatusBarIconStyle.Signal signal, int style, Drawable original) {
         this.assets = assets; this.signal = signal; this.style = style; source = original; liveCellular = isCellular(original);

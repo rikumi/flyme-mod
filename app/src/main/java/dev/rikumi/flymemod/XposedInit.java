@@ -233,6 +233,7 @@ public final class XposedInit extends XposedModule {
     private SplitNetworkCardHooks activeSplitNetworkCardHooks;
     private CircleTileHooks activeCircleTileHooks;
     private OutsideSmallTileLabelHooks activeOutsideSmallTileLabelHooks;
+    private NetworkTileHooks activeNetworkTileHooks;
     private boolean colorOsContourEnabled;
     private ColorOsMaterialHooks activeColorOsMaterialHooks;
     private boolean notificationContourEnabled, mbackSystemTimeoutEnabled, mbackMissingAssistantHomeEnabled;
@@ -588,6 +589,14 @@ public final class XposedInit extends XposedModule {
         if ("com.meizu.flyme.launcher".equals(packageName)) {
             initializeAsyncLauncherSettings();
             try {
+                LauncherPullDownOffsetHooks.installLauncher(loader,
+                        (name, method, hooker, parameters) -> install(loader, name, method, hooker, parameters),
+                        this::deoptimize,
+                        (message, error) -> log(Log.ERROR, "FlymeMod", message, error));
+            } catch (ReflectiveOperationException | RuntimeException error) {
+                log(Log.ERROR, "FlymeMod", "Cannot install launcher pull-down offset hooks", error);
+            }
+            try {
                 new LauncherExtraRowHooks(getRemotePreferences(CameraSettingsBridge.REMOTE_FILE),
                         (message, error) -> log(error == null ? Log.INFO : Log.ERROR, "FlymeMod", message, error))
                         .install(loader, this::installDrawingHook);
@@ -684,7 +693,7 @@ public final class XposedInit extends XposedModule {
             try {
                 new FolderHooks(loader,
                         (name, method, hooker, parameters) -> install(loader, name, method, hooker, parameters),
-                        () -> folderPagingEnabled, () -> folderCenterEnabled).install();
+                        () -> folderPagingEnabled, () -> folderCenterEnabled, this::deoptimize).install();
             } catch (ReflectiveOperationException e) {
                 log(Log.ERROR, "FlymeMod", "Cannot resolve Flyme folder classes", e);
             }
@@ -776,6 +785,8 @@ public final class XposedInit extends XposedModule {
         try {
             NetworkTileHooks networkTiles = new NetworkTileHooks(loader,
                     (message, error) -> log(Log.ERROR, "FlymeMod", message, error));
+            networkTiles.setOutsideLabels(() -> outsideSmallTileLabelsEnabled);
+            activeNetworkTileHooks = networkTiles;
             Class<?> controller = loader.loadClass("com.flyme.systemui.statusbar.policy.MobileDataControllerImpl");
             for (java.lang.reflect.Constructor<?> constructor : controller.getDeclaredConstructors()) {
                 hook(constructor).intercept(chain -> {
@@ -1185,16 +1196,33 @@ public final class XposedInit extends XposedModule {
         } catch (ReflectiveOperationException e) {
             log(Log.ERROR, "FlymeMod", "Cannot resolve combined empty-shade hooks", e);
         }
+        ReboundTimingHooks rebound = null;
         try {
             activeRowRevealHooks = new RowRevealHooks(loader, this::loadSettings, () -> combinedPullAnimationEnabled,
                     (message, error) -> log(Log.ERROR, "FlymeMod", message, error));
             activeRowRevealHooks.install(
                     (name, method, hooker, parameters) -> install(loader, name, method, hooker, parameters), this::deoptimize);
-            ReboundTimingHooks rebound = new ReboundTimingHooks(() -> combinedPullAnimationEnabled);
+            rebound = new ReboundTimingHooks(() -> combinedPullAnimationEnabled || qsTranslationOriginEnabled);
             rebound.install(
                     (name, method, hooker, parameters) -> install(loader, name, method, hooker, parameters));
-            rebound.installRowStretch(loader,
-                    (name, method, hooker, parameters) -> install(loader, name, method, hooker, parameters));
+            try {
+                new ShadeCloseTouchReleaseHooks(loader,
+                        (message, error) -> log(Log.ERROR, "FlymeMod", message, error))
+                        .install(loader,
+                                (name, method, hooker, parameters) -> install(loader, name, method, hooker, parameters),
+                                this::deoptimize);
+            } catch (ReflectiveOperationException | RuntimeException error) {
+                log(Log.ERROR, "FlymeMod", "Cannot resolve shade close touch release hooks", error);
+            }
+            try {
+                new ShadeExpansionRateHooks(loader, this::loadSettings,
+                        () -> combinedPullAnimationEnabled || qsTranslationOriginEnabled,
+                        (message, error) -> log(Log.ERROR, "FlymeMod", message, error))
+                        .install((name, method, hooker, parameters) -> install(loader, name, method, hooker, parameters),
+                                this::deoptimize);
+            } catch (ReflectiveOperationException | RuntimeException error) {
+                log(Log.ERROR, "FlymeMod", "Cannot resolve shade expansion rate hooks", error);
+            }
             BlurRevealTimingHooks blurTiming = new BlurRevealTimingHooks(loader, () -> combinedPullAnimationEnabled,
                     (message, error) -> log(Log.ERROR, "FlymeMod", message, error));
             activeRowRevealHooks.addVisibilityListener(blurTiming::onVisibilityChanged);
@@ -1237,8 +1265,24 @@ public final class XposedInit extends XposedModule {
             if (activeRowRevealHooks != null) activeRowRevealHooks.addVisibilityListener(separate::onVisibilityChanged);
             separate.install(
                     (name, method, hooker, parameters) -> install(loader, name, method, hooker, parameters));
+            if (rebound != null) {
+                // Install CenterController translation rate-limiting inside SeparateShadeOriginHooks
+                // so suppressed native writes never pollute the smoother.
+                rebound.installRowStretch(loader,
+                        (name, method, hooker, parameters) -> install(loader, name, method, hooker, parameters));
+            }
         } catch (ReflectiveOperationException e) {
             log(Log.ERROR, "FlymeMod", "Cannot resolve separate QS translation origin classes", e);
+        }
+        try {
+            // Install inside RowRevealHooks / CombinedShadeAnimationHooks / SeparateShadeOriginHooks
+            // so their ThreadLocal MotionEvent remains active during compensated ACTION_DOWN updates.
+            LauncherPullDownOffsetHooks.installSystemUi(loader,
+                    (name, method, hooker, parameters) -> install(loader, name, method, hooker, parameters),
+                    this::deoptimize,
+                    (message, error) -> log(Log.ERROR, "FlymeMod", message, error));
+        } catch (ReflectiveOperationException | RuntimeException error) {
+            log(Log.ERROR, "FlymeMod", "Cannot install systemui launcher pull-down offset hooks", error);
         }
         try {
             CollapsedCardHeightHooks heights = new CollapsedCardHeightHooks(loader, this::loadSettings,
@@ -1315,6 +1359,23 @@ public final class XposedInit extends XposedModule {
             activeOutsideSmallTileLabelHooks = new OutsideSmallTileLabelHooks(loader, this::loadSettings,
                     () -> outsideSmallTileLabelsEnabled,
                     (message, error) -> log(Log.ERROR, "FlymeMod", message, error));
+            if (activeNetworkTileHooks != null) {
+                activeOutsideSmallTileLabelHooks.setDataSimLabelSupplier(activeNetworkTileHooks::currentDataSimLabel);
+            }
+            if (activeRowRevealHooks != null) {
+                activeRowRevealHooks.setOnRenderListener(() -> {
+                    if (activeOutsideSmallTileLabelHooks != null) {
+                        activeOutsideSmallTileLabelHooks.invalidateVisibleOverlays();
+                    }
+                });
+            }
+            if (activeSecondaryExpansionHooks != null) {
+                activeSecondaryExpansionHooks.setOnRenderListener(() -> {
+                    if (activeOutsideSmallTileLabelHooks != null) {
+                        activeOutsideSmallTileLabelHooks.invalidateVisibleOverlays();
+                    }
+                });
+            }
             activeOutsideSmallTileLabelHooks.install(
                     (name, method, hooker, parameters) -> install(loader, name, method, hooker, parameters),
                     this::deoptimize);

@@ -5,16 +5,19 @@ import android.view.View;
 import java.lang.ref.WeakReference;
 
 /**
- * Frame-paced slew-rate limiter for gesture-driven UI animations.
- * Keeps slow drags 1:1 with the finger while capping fast flicks so visual transitions remain legible.
+ * Frame-paced slew-rate limiter with C1-continuous exponential ease-out deceleration.
+ * Caps peak velocity at {@code maxRatePerSec} during fast flicks and smoothly eases out
+ * as the animated value approaches the target instead of stopping abruptly at constant speed.
  */
 final class RateLimitedSmoother {
-    private static final float MIN_DT_SEC = 0.002f;
     private static final float MAX_DT_SEC = 0.05f;
     private static final float INITIAL_STEP_DT_SEC = 0.008f;
     private static final long IDLE_RESET_MS = 64L;
+    static final float DEFAULT_EASE_TIME_SEC = 0.060f;
+    private static final float MIN_RATE_RATIO = 0.25f;
 
     private final float epsilon;
+    private final float easeTimeSec;
     private boolean initialized;
     private boolean scheduled;
     private float current;
@@ -39,7 +42,12 @@ final class RateLimitedSmoother {
     };
 
     RateLimitedSmoother(float epsilon) {
+        this(epsilon, DEFAULT_EASE_TIME_SEC);
+    }
+
+    RateLimitedSmoother(float epsilon, float easeTimeSec) {
         this.epsilon = epsilon;
+        this.easeTimeSec = Math.max(0.02f, easeTimeSec);
     }
 
     float update(View host, float nextTarget, float maxRatePerSec, Runnable onFrame) {
@@ -78,15 +86,27 @@ final class RateLimitedSmoother {
             dt = Math.min(MAX_DT_SEC, (now - lastUpdateMs) / 1000f);
             lastUpdateMs = now;
         }
-        float maxDelta = maxRatePerSec * dt;
         float diff = target - current;
-        if (Math.abs(diff) <= epsilon || (maxDelta > 0f && Math.abs(diff) <= maxDelta)) {
+        float absDiff = Math.abs(diff);
+        if (absDiff <= epsilon) {
             current = target;
             cancel(host);
-        } else {
-            if (maxDelta > 0f) current += Math.copySign(maxDelta, diff);
-            schedule(host);
+            return;
         }
+        if (dt > 0f) {
+            // Exponential ease-out bounded between a crisp minimum finishing rate and the peak rate.
+            float easedStep = absDiff * (1f - (float) Math.exp(-dt / easeTimeSec));
+            float minStep = maxRatePerSec * MIN_RATE_RATIO * dt;
+            float maxStep = maxRatePerSec * dt;
+            float delta = Math.min(absDiff, Math.min(maxStep, Math.max(easedStep, minStep)));
+            if (absDiff - delta <= epsilon) {
+                current = target;
+                cancel(host);
+                return;
+            }
+            current += Math.copySign(delta, diff);
+        }
+        schedule(host);
     }
 
     private void schedule(View host) {
@@ -139,5 +159,11 @@ final class RateLimitedSmoother {
 
     float target() {
         return target;
+    }
+
+    void setMaxRate(float maxRatePerSec) {
+        if (Float.isFinite(maxRatePerSec) && maxRatePerSec > 0f) {
+            lastMaxRate = maxRatePerSec;
+        }
     }
 }

@@ -6,6 +6,7 @@ import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.ColorFilter;
 import android.graphics.Paint;
+import android.graphics.Path;
 import android.graphics.PixelFormat;
 import android.graphics.Point;
 import android.graphics.Rect;
@@ -14,12 +15,18 @@ import android.graphics.drawable.Drawable;
 import android.text.TextPaint;
 import android.text.TextUtils;
 import android.util.TypedValue;
+import android.view.HapticFeedbackConstants;
+import android.view.MotionEvent;
+import android.view.SoundEffectConstants;
 import android.view.View;
+import android.view.ViewConfiguration;
 import android.view.ViewGroup;
 import android.widget.TextView;
+import java.lang.ref.WeakReference;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.Map;
 import java.util.Set;
@@ -27,6 +34,7 @@ import java.util.WeakHashMap;
 import java.util.function.BiConsumer;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 
 /**
  * Displays 1x1 QS tile labels outside (below) the tile row whenever an entire row in the
@@ -46,42 +54,71 @@ final class OutsideSmallTileLabelHooks {
     private static final String TILE = "com.android.systemui.qs.tileimpl.QSTileViewImpl";
     private static final String TRANSLATE = "com.flyme.systemui.controlcenter.qs.MultiTranslateDelegate";
     private static final String QS_IMPL = "com.flyme.systemui.qs.MzQSImpl";
+    private static final String QS_TILE_IMPL = "com.android.systemui.qs.tileimpl.QSTileImpl";
+    private static final String CONNECTIVITY_TILE = "com.flyme.systemui.qs.tiles.ConnectivityTile";
+    private static final String DND_TILE = "com.android.systemui.qs.tiles.DndTile";
+    private static final String FOCUS_PLUGIN_PKG = "com.android.settings";
+    private static final String FOCUS_PLUGIN_CLASS = "com.meizu.settings.focusmode.plugin.FocusModePlugin";
+    private static final String MOBILE_SPEC = "custom(dev.rikumi.flymemod/.NetworkTileService$Mobile)";
+    private static final String MOBILE_FULL_SPEC = "custom(dev.rikumi.flymemod/dev.rikumi.flymemod.NetworkTileService$Mobile)";
+    private static final String DATA_SIM_SPEC = "custom(dev.rikumi.flymemod/.NetworkTileService$DataSim)";
+    private static final String DATA_SIM_FULL_SPEC = "custom(dev.rikumi.flymemod/dev.rikumi.flymemod.NetworkTileService$DataSim)";
 
     private static final int LIGHT_TEXT_COLOR = Color.WHITE;
     private static final int DARK_TEXT_COLOR = Color.BLACK;
     private static final int MEDIUM_WEIGHT = 500;
+    private static final float CARET_ALPHA_FACTOR = 0.54f;
+
+    private static final int ACTION_NONE = 0;
+    private static final int ACTION_DATA_SIM = 1;
+    private static final int ACTION_DND_MODE = 2;
 
     private final Consumer<Context> settings;
     private final BooleanSupplier enabled;
     private final BiConsumer<String, Throwable> log;
+    private volatile Supplier<String> dataSimLabelSupplier = () -> null;
 
     private final Class<?> gridClass;
     private final Class<?> editPanelClass;
     private final Class<?> paramsClass;
     private final Class<?> squareClass;
     private final Class<?> stateClass;
+    private final Class<?> tileInterfaceClass;
+    private final Class<?> connectivityTileClass;
+    private final Class<?> dndTileClass;
 
     // CellLayoutLayoutParams fields
     private final Field lpCellX, lpCellY, lpTmpCellX, lpTmpCellY, lpUseTmp, lpSpanX, lpSpanY, lpY;
     // UnifiedTileLayout fields
-    private final Field gridCellMarginH;
+    private final Field gridCellMarginH, gridShakeAnimators;
     // TileWidgetLayoutContainer fields
     private final Field panelSysOcc, panelNonSysOcc, panelSysHeight, panelNonSysTop, panelNonSysHeight, panelTotalHeight, panelMarginH;
     private final Field occCells;
     private final Method panelIsSys, panelIsNonSys;
     // SquareQSTileViewImpl / QSTileViewImpl fields & methods
-    private final Field squareLabelVisible, tileLabelField, tileLastStateField;
+    private final Field squareLabelVisible, tileLabelField, tileLastStateField, tileSpecField;
     private final Method squareGetLabelContainer, squareGetLabel, squareApplyConstraints, squareReposition, squareUpdateLabelVisibility;
     private final Method viewSetMeasuredDimension;
-    private final Field translateXFactory, factoryTarget;
+    private final Field translateXFactory, factoryTarget, qsImplRootField;
+    private final Field qsTileHostField, qsTileOpeningField;
+    private final Method qsTileGetPlugin, qsTileGetSpec, qsTileSetSpec, qsTileSetPlugin, qsTileSetReflectPlugin;
+    private final Method qsTileShowCustomDialog, connSetPlugin;
+    private final Object expandableCompanion;
+    private final Method expandableFromView, expandableSetView;
 
     private final Map<ViewGroup, GridLayoutState> gridStates = new WeakHashMap<>();
     private final Map<ViewGroup, EditPanelState> panelStates = new WeakHashMap<>();
     private final Map<ViewGroup, OutsideLabelsDrawable> overlays = new WeakHashMap<>();
+    private final Map<ViewGroup, OutsideLabelTouchListener> touchListeners = new WeakHashMap<>();
+    private final Map<ViewGroup, Float> expansionFades = new WeakHashMap<>();
     private final Map<View, Boolean> suppressedSquares = new WeakHashMap<>();
+    private final Map<View, Object> squareTiles = new WeakHashMap<>();
     private final Map<Typeface, Typeface> mediumTypefaces = new WeakHashMap<>();
     private final Set<View> trackedSquares = Collections.newSetFromMap(new WeakHashMap<>());
     private final ThreadLocal<ViewGroup> animatingGrid = new ThreadLocal<>();
+    private volatile WeakReference<Object> activeConnectivityTile = new WeakReference<>(null);
+    private volatile WeakReference<Object> activeDndTile = new WeakReference<>(null);
+    private volatile WeakReference<Object> activeHost = new WeakReference<>(null);
 
     OutsideSmallTileLabelHooks(ClassLoader loader, Consumer<Context> settings, BooleanSupplier enabled,
                                BiConsumer<String, Throwable> log)
@@ -95,6 +132,9 @@ final class OutsideSmallTileLabelHooks {
         paramsClass = loader.loadClass(PARAMS);
         squareClass = loader.loadClass(SQUARE);
         stateClass = loader.loadClass("com.android.systemui.plugins.qs.QSTile$State");
+        tileInterfaceClass = loader.loadClass("com.android.systemui.plugins.qs.QSTile");
+        connectivityTileClass = optionalClass(loader, CONNECTIVITY_TILE);
+        dndTileClass = optionalClass(loader, DND_TILE);
         Class<?> tileClass = loader.loadClass(TILE);
 
         lpCellX = paramsClass.getField("mCellX");
@@ -107,6 +147,7 @@ final class OutsideSmallTileLabelHooks {
         lpY = paramsClass.getField("y");
 
         gridCellMarginH = gridClass.getField("mCellMarginHorizontal");
+        gridShakeAnimators = optionalField(gridClass, "mShakeAnimators");
 
         panelSysOcc = editPanelClass.getField("mSystemStandardGridOccupancy");
         panelNonSysOcc = editPanelClass.getField("mNonSystemStandardGridOccupancy");
@@ -127,6 +168,7 @@ final class OutsideSmallTileLabelHooks {
         squareUpdateLabelVisibility = squareClass.getMethod("updateLabelVisibility");
         tileLabelField = tileClass.getField("label");
         tileLastStateField = tileClass.getField("lastState");
+        tileSpecField = tileClass.getField("tileSpec");
 
         viewSetMeasuredDimension = View.class.getDeclaredMethod("setMeasuredDimension", int.class, int.class);
         viewSetMeasuredDimension.setAccessible(true);
@@ -135,6 +177,51 @@ final class OutsideSmallTileLabelHooks {
         translateXFactory = translateClass.getField("mTranslationX");
         factoryTarget = loader.loadClass("com.flyme.systemui.controlcenter.qs.MultiPropertyFactory").getDeclaredField("mTarget");
         factoryTarget.setAccessible(true);
+        Field rootField = null;
+        try { rootField = loader.loadClass(QS_IMPL).getField("mRootView"); }
+        catch (ReflectiveOperationException ignored) {}
+        qsImplRootField = rootField;
+
+        Class<?> qsTileImplClass = loader.loadClass(QS_TILE_IMPL);
+        Class<?> expandableClass = loader.loadClass("com.android.systemui.animation.Expandable");
+        Class<?> customPluginClass = optionalClass(loader, "com.android.systemui.plugins.CustomTilePlugin");
+        qsTileHostField = optionalField(qsTileImplClass, "mHost");
+        qsTileOpeningField = optionalField(qsTileImplClass, "OPENING");
+        qsTileGetPlugin = optionalMethod(qsTileImplClass, "getPlugin", String.class);
+        qsTileGetSpec = optionalMethod(qsTileImplClass, "getTileSpec");
+        qsTileSetSpec = optionalMethod(qsTileImplClass, "setTileSpec", String.class);
+        qsTileSetPlugin = customPluginClass == null ? null
+                : optionalMethod(qsTileImplClass, "setCustomTilePlugin", customPluginClass);
+        qsTileSetReflectPlugin = optionalMethod(qsTileImplClass, "setCustomTileReflectPlugin", String.class, String.class);
+        qsTileShowCustomDialog = optionalMethod(qsTileImplClass, "showCustomDialog", expandableClass);
+        connSetPlugin = (connectivityTileClass == null || customPluginClass == null) ? null
+                : optionalMethod(connectivityTileClass, "setPlugin", String.class, customPluginClass);
+        Object companion = null;
+        Method fromView = null;
+        Method setView = null;
+        try {
+            companion = expandableClass.getField("Companion").get(null);
+            fromView = companion.getClass().getMethod("fromView", View.class);
+            setView = optionalMethod(expandableClass, "setView", View.class);
+        } catch (ReflectiveOperationException ignored) {}
+        expandableCompanion = companion;
+        expandableFromView = fromView;
+        expandableSetView = setView;
+    }
+
+    void setDataSimLabelSupplier(Supplier<String> supplier) {
+        dataSimLabelSupplier = supplier == null ? () -> null : supplier;
+    }
+
+    void invalidateVisibleOverlays() {
+        if (!enabled.getAsBoolean() || overlays.isEmpty()) return;
+        for (Map.Entry<ViewGroup, OutsideLabelsDrawable> entry : overlays.entrySet()) {
+            ViewGroup host = entry.getKey();
+            OutsideLabelsDrawable drawable = entry.getValue();
+            if (host != null && drawable != null && host.isAttachedToWindow() && host.isShown()) {
+                drawable.invalidateSelf();
+            }
+        }
     }
 
     void install(SignalHooks.Installer installer, Consumer<Method> deoptimize) throws ReflectiveOperationException {
@@ -254,6 +341,40 @@ final class OutsideSmallTileLabelHooks {
             deoptimize.accept(squareClass.getDeclaredMethod(method));
         }
 
+        installer.hook(TILE, "init", chain -> {
+            Object result = chain.proceed();
+            View tileView = (View) chain.getThisObject();
+            Object qsTile = chain.getArg(0);
+            if (squareClass.isInstance(tileView) && qsTile != null) {
+                squareTiles.put(tileView, qsTile);
+                captureTileReference(qsTile);
+            } else if (qsTile != null) {
+                captureTileReference(qsTile);
+            }
+            return result;
+        }, tileInterfaceClass);
+
+        if (connectivityTileClass != null) {
+            Class<?> connStateClass = optionalClass(connectivityTileClass.getClassLoader(),
+                    "com.android.systemui.plugins.qs.QSTile$ConnectivityState");
+            if (connStateClass != null && optionalMethod(connectivityTileClass, "handleUpdateState", connStateClass, Object.class) != null) {
+                installer.hook(CONNECTIVITY_TILE, "handleUpdateState", chain -> {
+                    captureTileReference(chain.getThisObject());
+                    return chain.proceed();
+                }, connStateClass, Object.class);
+            }
+        }
+        if (dndTileClass != null) {
+            Class<?> boolStateClass = optionalClass(dndTileClass.getClassLoader(),
+                    "com.android.systemui.plugins.qs.QSTile$BooleanState");
+            if (boolStateClass != null && optionalMethod(dndTileClass, "handleUpdateState", boolStateClass, Object.class) != null) {
+                installer.hook(DND_TILE, "handleUpdateState", chain -> {
+                    captureTileReference(chain.getThisObject());
+                    return chain.proceed();
+                }, boolStateClass, Object.class);
+            }
+        }
+
         installer.hook(TILE, "handleStateChanged", chain -> {
             Object result = chain.proceed();
             View tile = (View) chain.getThisObject();
@@ -285,10 +406,21 @@ final class OutsideSmallTileLabelHooks {
         installer.hook(QS_IMPL, "setQsExpansion", chain -> {
             Object result = chain.proceed();
             if (enabled.getAsBoolean() && !overlays.isEmpty()) {
+                float f = ((Number) chain.getArg(0)).floatValue();
+                float fade = Float.isFinite(f) ? Math.max(0f, Math.min(1f, (f - 0.43f) / 0.57f)) : 1f;
+                View implRoot = null;
+                if (qsImplRootField != null) {
+                    try { implRoot = (View) qsImplRootField.get(chain.getThisObject()); }
+                    catch (IllegalAccessException ignored) {}
+                }
                 for (Map.Entry<ViewGroup, OutsideLabelsDrawable> entry : overlays.entrySet()) {
                     ViewGroup host = entry.getKey();
                     OutsideLabelsDrawable drawable = entry.getValue();
-                    if (host != null && drawable != null && host.isAttachedToWindow() && host.isShown()) {
+                    if (host == null || drawable == null) continue;
+                    if (gridClass.isInstance(host) && (implRoot == null || isDescendantOf(host, implRoot))) {
+                        expansionFades.put(host, fade);
+                    }
+                    if (host.isAttachedToWindow() && host.isShown()) {
                         drawable.invalidateSelf();
                     }
                 }
@@ -601,6 +733,13 @@ final class OutsideSmallTileLabelHooks {
         return null;
     }
 
+    private static boolean isDescendantOf(View view, View ancestor) {
+        for (View cur = view; cur != null; cur = cur.getParent() instanceof View p ? p : null) {
+            if (cur == ancestor) return true;
+        }
+        return false;
+    }
+
     private void syncOverlay(ViewGroup host, boolean attach) {
         OutsideLabelsDrawable drawable = overlays.get(host);
         if (!attach) {
@@ -608,12 +747,21 @@ final class OutsideSmallTileLabelHooks {
                 host.getOverlay().remove(drawable);
                 overlays.remove(host);
             }
+            OutsideLabelTouchListener listener = touchListeners.remove(host);
+            if (listener != null) {
+                host.setOnTouchListener(null);
+            }
             return;
         }
         if (drawable == null) {
             drawable = new OutsideLabelsDrawable(host);
             overlays.put(host, drawable);
             host.getOverlay().add(drawable);
+        }
+        if (gridClass.isInstance(host) && !touchListeners.containsKey(host)) {
+            OutsideLabelTouchListener listener = new OutsideLabelTouchListener(host);
+            touchListeners.put(host, listener);
+            host.setOnTouchListener(listener);
         }
         drawable.setBounds(0, 0, host.getWidth(), host.getHeight());
         drawable.invalidateSelf();
@@ -682,10 +830,15 @@ final class OutsideSmallTileLabelHooks {
     private final class OutsideLabelsDrawable extends Drawable {
         private final ViewGroup host;
         private final TextPaint paint = new TextPaint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint caretPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Path caretPath = new Path();
 
         OutsideLabelsDrawable(ViewGroup host) {
             this.host = host;
-            paint.setTextAlign(Paint.Align.CENTER);
+            paint.setTextAlign(Paint.Align.LEFT);
+            caretPaint.setStyle(Paint.Style.STROKE);
+            caretPaint.setStrokeCap(Paint.Cap.ROUND);
+            caretPaint.setStrokeJoin(Paint.Join.ROUND);
         }
 
         @Override
@@ -693,7 +846,8 @@ final class OutsideSmallTileLabelHooks {
             if (!enabled.getAsBoolean()) return;
             Set<View> targets;
             Metrics metrics;
-            if (gridClass.isInstance(host)) {
+            boolean isGrid = gridClass.isInstance(host);
+            if (isGrid) {
                 GridLayoutState state = gridStates.get(host);
                 if (state == null || state.outsideChildren.isEmpty()) return;
                 targets = state.outsideChildren;
@@ -708,6 +862,13 @@ final class OutsideSmallTileLabelHooks {
             int baseColor = resolveBaseTextColor(host);
             int baseAlpha = Color.alpha(baseColor);
             int hGap = resolveHorizontalGap(host);
+            Float expansionFade = isGrid ? expansionFades.get(host) : null;
+            float density = host.getResources().getDisplayMetrics().density;
+            // ColorOS SystemUI status_bar_qs_dual_tile_caret (6x12 viewport, 5dp width, 2dp start margin).
+            float arrowWidth = 5f * density;
+            float arrowHeight = 10f * density;
+            float arrowGap = 2f * density;
+            float caretStroke = arrowWidth / 6f;
 
             for (View child : targets) {
                 if (child == null || child.getParent() != host || child.getVisibility() != View.VISIBLE) continue;
@@ -717,7 +878,11 @@ final class OutsideSmallTileLabelHooks {
                 View square = findSquareTile(child);
                 if (square == null) continue;
                 float effectiveAlpha = viewAlpha * square.getAlpha();
+                if (expansionFade != null) effectiveAlpha = Math.min(effectiveAlpha, expansionFade);
                 if (effectiveAlpha <= 0.01f) continue;
+
+                String spec = tileSpecOf(square);
+                int actionKind = actionKindForSpec(spec);
                 CharSequence text = null;
                 Typeface typeface = null;
                 int tileState = 1;
@@ -729,6 +894,14 @@ final class OutsideSmallTileLabelHooks {
                     }
                     tileState = tileLastStateField.getInt(square);
                 } catch (IllegalAccessException ignored) {}
+                if (actionKind == ACTION_DATA_SIM) {
+                    String simLabel = dataSimLabelSupplier.get();
+                    if (!TextUtils.isEmpty(simLabel)) {
+                        text = simLabel;
+                    } else if (TextUtils.isEmpty(text)) {
+                        text = "移动数据";
+                    }
+                }
                 if (TextUtils.isEmpty(text)) continue;
 
                 paint.setTextSize(metrics.textSizePx);
@@ -737,18 +910,426 @@ final class OutsideSmallTileLabelHooks {
                 int finalAlpha = Math.max(0, Math.min(255, Math.round(baseAlpha * effectiveAlpha * stateFactor)));
                 paint.setColor(Color.argb(finalAlpha, Color.red(baseColor), Color.green(baseColor), Color.blue(baseColor)));
 
-                float maxWidth = child.getWidth() + hGap * 0.6f;
+                boolean showCaret = actionKind != ACTION_NONE;
+                float caretExtra = showCaret ? (arrowGap + arrowWidth) : 0f;
+                float maxWidth = Math.max(1f, child.getWidth() + hGap * 0.6f - caretExtra);
                 CharSequence ellipsized = TextUtils.ellipsize(text, paint, maxWidth, TextUtils.TruncateAt.END);
+                float textWidth = paint.measureText(ellipsized, 0, ellipsized.length());
+                float groupWidth = textWidth + caretExtra;
                 Paint.FontMetrics fm = paint.getFontMetrics();
-                float centerX = child.getLeft() + child.getTranslationX() + child.getWidth() / 2f;
-                float baselineY = child.getBottom() + child.getTranslationY() + metrics.topGap - fm.ascent;
-                canvas.drawText(ellipsized, 0, ellipsized.length(), centerX, baselineY, paint);
+
+                canvas.save();
+                canvas.translate(child.getLeft() + child.getTranslationX(), child.getTop() + child.getTranslationY());
+                float csx = child.getScaleX();
+                float csy = child.getScaleY();
+                if (csx != 1f || csy != 1f) {
+                    canvas.scale(csx, csy, child.getPivotX(), child.getPivotY());
+                }
+                float relX = 0f;
+                float relY = 0f;
+                if (square != child) {
+                    for (View cur = square; cur != null && cur != child;
+                         cur = cur.getParent() instanceof View p ? p : null) {
+                        relX += cur.getLeft() + cur.getTranslationX();
+                        relY += cur.getTop() + cur.getTranslationY();
+                    }
+                    canvas.translate(relX, relY);
+                    float ssx = square.getScaleX();
+                    float ssy = square.getScaleY();
+                    if (ssx != 1f || ssy != 1f) {
+                        canvas.scale(ssx, ssy, square.getPivotX(), square.getPivotY());
+                    }
+                }
+
+                float centerX = child.getWidth() / 2f - relX;
+                float baselineY = (child.getHeight() - relY) + metrics.topGap - fm.ascent;
+                float textStartX = centerX - groupWidth / 2f;
+                canvas.drawText(ellipsized, 0, ellipsized.length(), textStartX, baselineY, paint);
+
+                if (showCaret) {
+                    int caretAlpha = Math.max(0, Math.min(255, Math.round(finalAlpha * CARET_ALPHA_FACTOR)));
+                    caretPaint.setColor(Color.argb(caretAlpha, Color.red(baseColor), Color.green(baseColor), Color.blue(baseColor)));
+                    caretPaint.setStrokeWidth(caretStroke);
+                    float arrowLeft = textStartX + textWidth + arrowGap;
+                    float textCenterY = baselineY + (fm.ascent + fm.descent) / 2f;
+                    float arrowTop = textCenterY - arrowHeight / 2f;
+                    drawColorOsDualCaret(canvas, arrowLeft, arrowTop, arrowWidth, arrowHeight);
+                }
+                canvas.restore();
             }
+        }
+
+        private void drawColorOsDualCaret(Canvas canvas, float left, float top, float width, float height) {
+            float sx = width / 6f;
+            float sy = height / 12f;
+            caretPath.reset();
+            // Upper chevron: M0.5,4.5 L2.764,2.236 C2.894,2.106 3.106,2.106 3.236,2.236 L5.5,4.5
+            caretPath.moveTo(left + 0.5f * sx, top + 4.5f * sy);
+            caretPath.lineTo(left + 2.764f * sx, top + 2.236f * sy);
+            caretPath.cubicTo(
+                    left + 2.894f * sx, top + 2.106f * sy,
+                    left + 3.106f * sx, top + 2.106f * sy,
+                    left + 3.236f * sx, top + 2.236f * sy);
+            caretPath.lineTo(left + 5.5f * sx, top + 4.5f * sy);
+            // Lower chevron: M0.5,7.5 L2.764,9.764 C2.894,9.894 3.106,9.894 3.236,9.764 L5.5,7.5
+            caretPath.moveTo(left + 0.5f * sx, top + 7.5f * sy);
+            caretPath.lineTo(left + 2.764f * sx, top + 9.764f * sy);
+            caretPath.cubicTo(
+                    left + 2.894f * sx, top + 9.894f * sy,
+                    left + 3.106f * sx, top + 9.894f * sy,
+                    left + 3.236f * sx, top + 9.764f * sy);
+            caretPath.lineTo(left + 5.5f * sx, top + 7.5f * sy);
+            canvas.drawPath(caretPath, caretPaint);
         }
 
         @Override public void setAlpha(int alpha) {}
         @Override public void setColorFilter(ColorFilter colorFilter) {}
         @Override public int getOpacity() { return PixelFormat.TRANSLUCENT; }
+    }
+
+    private final class OutsideLabelTouchListener implements View.OnTouchListener {
+        private final ViewGroup host;
+        private final int touchSlop;
+        private View pressedChild;
+        private View pressedSquare;
+        private int pressedAction = ACTION_NONE;
+        private float downX, downY;
+
+        OutsideLabelTouchListener(ViewGroup host) {
+            this.host = host;
+            this.touchSlop = ViewConfiguration.get(host.getContext()).getScaledTouchSlop();
+        }
+
+        @Override
+        public boolean onTouch(View v, MotionEvent event) {
+            if (!enabled.getAsBoolean() || isGridEditing(host)) {
+                reset();
+                return false;
+            }
+            int action = event.getActionMasked();
+            float x = event.getX();
+            float y = event.getY();
+            if (action == MotionEvent.ACTION_DOWN) {
+                reset();
+                HitTarget hit = findHitTarget(host, x, y);
+                if (hit == null) return false;
+                pressedChild = hit.child;
+                pressedSquare = hit.square;
+                pressedAction = hit.actionKind;
+                downX = x;
+                downY = y;
+                return true;
+            }
+            if (pressedChild == null) return false;
+            if (action == MotionEvent.ACTION_MOVE) {
+                if (Math.hypot(x - downX, y - downY) > touchSlop) {
+                    reset();
+                }
+                return pressedChild != null;
+            }
+            if (action == MotionEvent.ACTION_UP) {
+                View targetChild = pressedChild;
+                View targetSquare = pressedSquare;
+                int targetAction = pressedAction;
+                reset();
+                HitTarget upHit = findHitTarget(host, x, y);
+                if (upHit != null && upHit.child == targetChild && upHit.actionKind == targetAction) {
+                    host.playSoundEffect(SoundEffectConstants.CLICK);
+                    host.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
+                    dispatchOutsideLabelAction(targetChild, targetSquare, targetAction);
+                }
+                return true;
+            }
+            if (action == MotionEvent.ACTION_CANCEL) {
+                reset();
+                return true;
+            }
+            return false;
+        }
+
+        private void reset() {
+            pressedChild = null;
+            pressedSquare = null;
+            pressedAction = ACTION_NONE;
+        }
+    }
+
+    private static final class HitTarget {
+        final View child;
+        final View square;
+        final int actionKind;
+
+        HitTarget(View child, View square, int actionKind) {
+            this.child = child;
+            this.square = square;
+            this.actionKind = actionKind;
+        }
+    }
+
+    private HitTarget findHitTarget(ViewGroup host, float x, float y) {
+        GridLayoutState state = gridStates.get(host);
+        if (state == null || state.outsideChildren.isEmpty()) return null;
+        int hGap = resolveHorizontalGap(host);
+        float extraPad = 4f * host.getResources().getDisplayMetrics().density;
+        for (View child : state.outsideChildren) {
+            if (child == null || child.getParent() != host || child.getVisibility() != View.VISIBLE
+                    || child.getAlpha() <= 0.5f) continue;
+            View square = findSquareTile(child);
+            if (square == null || square.getAlpha() <= 0.5f) continue;
+            int actionKind = actionKindForSpec(tileSpecOf(square));
+            if (actionKind == ACTION_NONE) continue;
+            float left = child.getLeft() + child.getTranslationX() - hGap * 0.35f;
+            float right = child.getRight() + child.getTranslationX() + hGap * 0.35f;
+            float top = child.getBottom() + child.getTranslationY();
+            float bottom = top + state.metrics.extraRowHeight + extraPad;
+            if (x >= left && x <= right && y >= top && y <= bottom) {
+                return new HitTarget(child, square, actionKind);
+            }
+        }
+        return null;
+    }
+
+    private boolean isGridEditing(ViewGroup host) {
+        if (gridShakeAnimators != null) {
+            try {
+                Object map = gridShakeAnimators.get(host);
+                if (map instanceof Map<?, ?> m && !m.isEmpty()) return true;
+            } catch (IllegalAccessException ignored) {}
+        }
+        return false;
+    }
+
+    private void dispatchOutsideLabelAction(View child, View square, int actionKind) {
+        View anchor = square != null ? square : child;
+        if (actionKind == ACTION_DATA_SIM) {
+            openDataSimPicker(anchor);
+        } else if (actionKind == ACTION_DND_MODE) {
+            openDndModePicker(anchor, square);
+        }
+    }
+
+    private void openDataSimPicker(View anchor) {
+        Object connTile = resolveTile(activeConnectivityTile, connectivityTileClass, "connectivity");
+        if (connTile == null) {
+            log.accept("ConnectivityTile unavailable for data SIM picker", null);
+            return;
+        }
+        ensureTileSpec(connTile, "connectivity");
+        ensureConnectivityMobilePlugin(connTile);
+        openTileDialog(connTile, anchor, "mobile_container");
+    }
+
+    private void openDndModePicker(View anchor, View square) {
+        Object ownTile = squareTiles.get(square);
+        Object dndTile = (ownTile != null && dndTileClass != null && dndTileClass.isInstance(ownTile))
+                ? ownTile : resolveTile(activeDndTile, dndTileClass, "dnd");
+        if (dndTile == null) {
+            log.accept("DndTile unavailable for focus mode picker", null);
+            return;
+        }
+        ensureTileSpec(dndTile, "dnd");
+        ensureDndPlugin(dndTile);
+        openTileDialog(dndTile, anchor, null);
+    }
+
+    private void openTileDialog(Object tile, View anchor, String tag) {
+        if (expandableCompanion == null || expandableFromView == null || qsTileShowCustomDialog == null) return;
+        Object oldTag = anchor.getTag();
+        boolean tagModified = false;
+        try {
+            Object plugin = qsTileGetPlugin == null ? null : qsTileGetPlugin.invoke(tile, tag);
+            if (plugin == null) {
+                log.accept("CustomTilePlugin unavailable for tag=" + tag + ", tile=" + tile.getClass().getSimpleName(), null);
+                return;
+            }
+            Object expandable = expandableFromView.invoke(expandableCompanion, anchor);
+            if (expandableSetView != null) expandableSetView.invoke(expandable, anchor);
+            if (tag != null) {
+                anchor.setTag(tag);
+                tagModified = true;
+            }
+            if (qsTileOpeningField != null && qsTileOpeningField.getBoolean(null)) {
+                return;
+            }
+            if (qsTileOpeningField != null) qsTileOpeningField.setBoolean(null, true);
+            try {
+                qsTileShowCustomDialog.invoke(tile, expandable);
+            } catch (Throwable error) {
+                if (qsTileOpeningField != null) {
+                    try { qsTileOpeningField.setBoolean(null, false); } catch (IllegalAccessException ignored) {}
+                }
+                throw error;
+            }
+        } catch (Throwable error) {
+            log.accept("Cannot open native tile dialog from outside label", error);
+        } finally {
+            if (tagModified) anchor.setTag(oldTag);
+        }
+    }
+
+    private void ensureTileSpec(Object tile, String spec) {
+        if (qsTileGetSpec == null || qsTileSetSpec == null) return;
+        try {
+            Object current = qsTileGetSpec.invoke(tile);
+            if (!(current instanceof String s) || s.isEmpty()) {
+                qsTileSetSpec.invoke(tile, spec);
+            }
+        } catch (ReflectiveOperationException ignored) {}
+    }
+
+    private void ensureConnectivityMobilePlugin(Object connTile) {
+        try {
+            if (qsTileGetPlugin != null && qsTileGetPlugin.invoke(connTile, "mobile_container") != null) return;
+            Object host = hostOfTile(connTile);
+            if (host == null || connSetPlugin == null) return;
+            Field pluginsField = optionalField(host.getClass(), "mTilesPlugin");
+            if (pluginsField != null && pluginsField.get(host) instanceof Map<?, ?> map) {
+                Object plugin = map.get("mobile");
+                if (plugin != null) connSetPlugin.invoke(connTile, "mobile", plugin);
+            }
+        } catch (ReflectiveOperationException | RuntimeException error) {
+            log.accept("Cannot bind mobile dialog plugin", error);
+        }
+    }
+
+    private void ensureDndPlugin(Object dndTile) {
+        try {
+            if (qsTileGetPlugin != null && qsTileGetPlugin.invoke(dndTile, (Object) null) != null) return;
+            Object host = hostOfTile(dndTile);
+            if (host != null) {
+                Field reflectField = optionalField(host.getClass(), "mTilesReflectPlugin");
+                if (reflectField != null && reflectField.get(host) instanceof Map<?, ?> reflectMap) {
+                    Object entry = reflectMap.get("dnd");
+                    if (entry instanceof android.util.Pair<?, ?> pair
+                            && pair.first instanceof String pkg && pair.second instanceof String cls
+                            && qsTileSetReflectPlugin != null) {
+                        qsTileSetReflectPlugin.invoke(dndTile, pkg, cls);
+                        return;
+                    }
+                }
+                Field pluginsField = optionalField(host.getClass(), "mTilesPlugin");
+                if (pluginsField != null && pluginsField.get(host) instanceof Map<?, ?> pluginMap) {
+                    Object plugin = pluginMap.get("dnd");
+                    if (plugin != null && qsTileSetPlugin != null) {
+                        qsTileSetPlugin.invoke(dndTile, plugin);
+                        return;
+                    }
+                }
+            }
+            if (qsTileSetReflectPlugin != null) {
+                qsTileSetReflectPlugin.invoke(dndTile, FOCUS_PLUGIN_PKG, FOCUS_PLUGIN_CLASS);
+            }
+        } catch (ReflectiveOperationException | RuntimeException error) {
+            log.accept("Cannot bind DND focus dialog plugin", error);
+        }
+    }
+
+    private Object hostOfTile(Object tile) {
+        if (tile != null && qsTileHostField != null) {
+            try {
+                Object h = qsTileHostField.get(tile);
+                if (h != null) return h;
+            } catch (IllegalAccessException ignored) {}
+        }
+        return activeHost.get();
+    }
+
+    private void captureTileReference(Object tile) {
+        if (tile == null) return;
+        if (connectivityTileClass != null && connectivityTileClass.isInstance(tile)) {
+            activeConnectivityTile = new WeakReference<>(tile);
+        }
+        if (dndTileClass != null && dndTileClass.isInstance(tile)) {
+            activeDndTile = new WeakReference<>(tile);
+        }
+        if (qsTileHostField != null && activeHost.get() == null) {
+            try {
+                Object host = qsTileHostField.get(tile);
+                if (host != null) activeHost = new WeakReference<>(host);
+            } catch (IllegalAccessException ignored) {}
+        }
+    }
+
+    private Object resolveTile(WeakReference<Object> cachedRef, Class<?> expectedType, String fallbackSpec) {
+        Object cached = cachedRef == null ? null : cachedRef.get();
+        if (cached != null) return cached;
+        Object host = activeHost.get();
+        if (host == null || expectedType == null) return null;
+        try {
+            Method getTiles = optionalMethod(host.getClass(), "getTiles");
+            if (getTiles != null) {
+                Object tiles = getTiles.invoke(host);
+                if (tiles instanceof Collection<?> collection) {
+                    for (Object item : collection) {
+                        if (expectedType.isInstance(item)) {
+                            captureTileReference(item);
+                            return item;
+                        }
+                    }
+                }
+            }
+            Method createTile = optionalMethod(host.getClass(), "createTile", String.class);
+            if (createTile != null && fallbackSpec != null) {
+                Object created = createTile.invoke(host, fallbackSpec);
+                if (expectedType.isInstance(created)) {
+                    captureTileReference(created);
+                    return created;
+                }
+            }
+        } catch (ReflectiveOperationException | RuntimeException error) {
+            log.accept("Cannot resolve native QS tile " + fallbackSpec, error);
+        }
+        return null;
+    }
+
+    private String tileSpecOf(View square) {
+        try {
+            Object raw = tileSpecField.get(square);
+            return raw instanceof String s ? s : null;
+        } catch (IllegalAccessException ignored) {
+            return null;
+        }
+    }
+
+    private static int actionKindForSpec(String spec) {
+        if (spec == null) return ACTION_NONE;
+        if (MOBILE_SPEC.equals(spec) || MOBILE_FULL_SPEC.equals(spec)
+                || DATA_SIM_SPEC.equals(spec) || DATA_SIM_FULL_SPEC.equals(spec)
+                || "cell".equals(spec) || "mobile".equals(spec)) {
+            return ACTION_DATA_SIM;
+        }
+        if ("dnd".equals(spec) || DndTileService.SPEC.equals(spec) || DndTileService.FULL_SPEC.equals(spec)
+                || FocusDndTileService.SPEC.equals(spec) || FocusDndTileService.FULL_SPEC.equals(spec)) {
+            return ACTION_DND_MODE;
+        }
+        return ACTION_NONE;
+    }
+
+    private static Class<?> optionalClass(ClassLoader loader, String name) {
+        try { return loader.loadClass(name); }
+        catch (ClassNotFoundException ignored) { return null; }
+    }
+
+    private static Field optionalField(Class<?> type, String name) {
+        for (Class<?> cur = type; cur != null; cur = cur.getSuperclass()) {
+            try {
+                Field f = cur.getDeclaredField(name);
+                f.setAccessible(true);
+                return f;
+            } catch (NoSuchFieldException ignored) {}
+        }
+        return null;
+    }
+
+    private static Method optionalMethod(Class<?> type, String name, Class<?>... params) {
+        for (Class<?> cur = type; cur != null; cur = cur.getSuperclass()) {
+            try {
+                Method m = cur.getDeclaredMethod(name, params);
+                m.setAccessible(true);
+                return m;
+            } catch (NoSuchMethodException ignored) {}
+        }
+        return null;
     }
 
     private static final class Metrics {

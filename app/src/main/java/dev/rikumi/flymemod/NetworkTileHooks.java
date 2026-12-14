@@ -21,10 +21,12 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.function.BiConsumer;
+import java.util.function.BooleanSupplier;
 
 final class NetworkTileHooks {
     private final BiConsumer<String, Throwable> log;
     private final Class<?> mobileType;
+    private volatile BooleanSupplier outsideLabels = () -> false;
     private Object mobile;
     private boolean registered;
     NetworkTileHooks(ClassLoader loader, BiConsumer<String, Throwable> log) throws ReflectiveOperationException {
@@ -38,6 +40,19 @@ final class NetworkTileHooks {
         mobileType.getMethod("isSubRadioOn", SubscriptionInfo.class);
     }
     void capture(Object controller) { mobile = controller; }
+    void setOutsideLabels(BooleanSupplier enabled) { outsideLabels = enabled == null ? () -> false : enabled; }
+    String currentDataSimLabel() {
+        if (mobile == null) return null;
+        try {
+            SubscriptionInfo current = (SubscriptionInfo) call("getDefaultDataSubscriptionInfo");
+            if (current == null) return null;
+            CharSequence display = current.getDisplayName();
+            if (display != null && !display.toString().isBlank()) return display.toString();
+            return "SIM " + (current.getSimSlotIndex() + 1);
+        } catch (ReflectiveOperationException | RuntimeException ignored) {
+            return null;
+        }
+    }
     private Object call(String name, Class<?>[] types, Object... args) throws ReflectiveOperationException {
         return mobileType.getMethod(name, types).invoke(mobile, args);
     }
@@ -108,13 +123,22 @@ final class NetworkTileHooks {
         } else if ("mobile".equals(kind) || "sim".equals(kind)) {
             if (mobile == null) return result(false, false, "移动网络尚未就绪");
             boolean airplane = Settings.Global.getInt(context.getContentResolver(), Settings.Global.AIRPLANE_MODE_ON, 0) != 0;
-            if ("mobile".equals(kind)) {
+            boolean outsideMode = outsideLabels.getAsBoolean();
+            if ("mobile".equals(kind) || outsideMode) {
                 available = (Boolean) call("isMobileDataSupported") && !airplane
                         && (Boolean) call("isMobileDataClickable", new Class<?>[]{boolean.class}, false);
                 enabled = (Boolean) call("isMobileDataEnabled");
                 if (toggle && available) call("setMobileDataEnabled", new Class<?>[]{boolean.class}, !enabled);
                 enabled = (Boolean) call("isMobileDataEnabled");
                 subtitle = available ? enabled ? "已开启" : "已关闭" : "当前不可用";
+                if (outsideMode) {
+                    String simLabel = currentDataSimLabel();
+                    label = simLabel != null ? simLabel : "移动数据";
+                    Bundle out = result(enabled, available, subtitle);
+                    out.putString("label", label);
+                    out.putBoolean("use_plain_mobile_icon", true);
+                    return out;
+                }
             } else {
                 List<SubscriptionInfo> active = new ArrayList<>();
                 Object items = call("getActiveSubscriptionInfoList");

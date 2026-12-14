@@ -6,6 +6,7 @@ import android.animation.Animator;
 import android.animation.AnimatorListenerAdapter;
 import android.view.View;
 import android.view.MotionEvent;
+import android.view.animation.DecelerateInterpolator;
 import android.view.animation.LinearInterpolator;
 import android.view.ViewGroup;
 import android.view.ViewTreeObserver;
@@ -49,6 +50,8 @@ final class RowRevealHooks {
     private final Map<Object, Reveal> reveals = new WeakHashMap<>();
     private final List<BiConsumer<Object, Boolean>> visibilityListeners = new ArrayList<>();
     private final List<BiConsumer<Object, Float>> progressListeners = new ArrayList<>();
+    private Runnable onRenderListener;
+    void setOnRenderListener(Runnable listener) { onRenderListener = listener; }
     private final Map<View, HeaderBinding> headerBindings = new WeakHashMap<>();
     private final ThreadLocal<MotionEvent> touch = new ThreadLocal<>();
     private final ThreadLocal<Reveal> currentReveal = new ThreadLocal<>();
@@ -57,7 +60,9 @@ final class RowRevealHooks {
     private final Field panelY, panelPointer, panelClosed, panelView, panelFraction;
     private final Field panelTouchOwner;
     private final Method panelTracking, centerAlpha, panelAlpha, centerCollapseTranslation;
-    private static final long CONTENT_DURATION_MS = 300L;
+    private static final long EXPAND_DURATION_MS = 380L;
+    private static final long COLLAPSE_DURATION_MS = 420L;
+    private static final long MIN_REVEAL_DURATION_MS = 200L;
 
     RowRevealHooks(ClassLoader loader, Consumer<Context> settings, BooleanSupplier enabled, BiConsumer<String, Throwable> log)
             throws ReflectiveOperationException {
@@ -426,7 +431,9 @@ final class RowRevealHooks {
 
     private void updateGestureReveal(Object owner, MotionEvent event, boolean separate)
             throws ReflectiveOperationException {
-        if (event == null || event.getActionMasked() != MotionEvent.ACTION_MOVE || !active(owner, separate)) return;
+        if (event == null || !active(owner, separate)) return;
+        int action = event.getActionMasked();
+        if (action != MotionEvent.ACTION_MOVE && action != MotionEvent.ACTION_DOWN) return;
         Reveal reveal = reveals.get(owner);
         if (!separate && secondaryOwner.test(owner)) {
             reveal = reveals.computeIfAbsent(owner, ignored -> new Reveal());
@@ -439,6 +446,7 @@ final class RowRevealHooks {
         int index = event.findPointerIndex((separate ? centerPointer : panelPointer).getInt(owner));
         if (index < 0) return;
         float drag = event.getY(index) - (separate ? centerY : panelY).getFloat(owner);
+        if (action == MotionEvent.ACTION_DOWN && drag <= 0.5f) return;
         request(owner, reveal, RevealBoundary.visible(drag / context(owner, separate).getResources()
                 .getDisplayMetrics().density, reveal.opening), separate);
     }
@@ -505,8 +513,13 @@ final class RowRevealHooks {
         if (old != null) old.cancel();
         ValueAnimator animator = ValueAnimator.ofFloat(reveal.progress, visible ? 1f : 0f);
         reveal.animator = animator;
-        animator.setDuration(CONTENT_DURATION_MS);
-        animator.setInterpolator(new LinearInterpolator()); // Row curves provide ease-out / reverse ease-in.
+        float distance = Math.abs((visible ? 1f : 0f) - reveal.progress);
+        long baseDuration = visible ? EXPAND_DURATION_MS : COLLAPSE_DURATION_MS;
+        long duration = Math.max(MIN_REVEAL_DURATION_MS, Math.round(baseDuration * Math.max(0.45f, distance)));
+        animator.setDuration(duration);
+        // Row curves already provide cubic ease-out on expand; during collapse the reversed curve
+        // accelerates steeply near zero, so decelerate progress to bound peak collapse rate.
+        animator.setInterpolator(visible ? new LinearInterpolator() : new DecelerateInterpolator(1.25f));
         animator.addUpdateListener(frame -> {
             if (reveal.animator != frame || !enabled.getAsBoolean()) return;
             reveal.progress = (Float) frame.getAnimatedValue();
@@ -773,7 +786,11 @@ final class RowRevealHooks {
 
     private void render(State state) {
         Trace.beginSection("FlymeMod#rowReveal");
-        try { renderRows(state); }
+        try {
+            renderRows(state);
+            Runnable listener = onRenderListener;
+            if (listener != null) listener.run();
+        }
         finally { Trace.endSection(); }
     }
 
@@ -839,7 +856,7 @@ final class RowRevealHooks {
         return value;
     }
 
-    private static void restore(State state) {
+    private void restore(State state) {
         if (!state.animating && state.tiles.isEmpty() && state.draws.isEmpty()
                 && state.layouts.isEmpty() && state.notifications == null) return;
         for (Map.Entry<View, View.OnLayoutChangeListener> entry : state.layouts.entrySet()) {
@@ -887,6 +904,8 @@ final class RowRevealHooks {
         state.geometryDirty = true;
         state.lastRenderedProgress = Float.NaN;
         state.animating = false;
+        Runnable listener = onRenderListener;
+        if (listener != null) listener.run();
     }
 
     private static Field field(Class<?> type, String name) throws NoSuchFieldException {

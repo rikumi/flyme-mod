@@ -237,6 +237,9 @@ public abstract class NetworkTileService extends TileService {
         }
         @Override protected int icon(Bundle state) {
             if (state == null) return icon();
+            if (state.getBoolean("use_plain_mobile_icon", false)) {
+                return R.drawable.ic_control_mobile;
+            }
             if (state.containsKey("data_sim_slot")) {
                 lastDataSimSlot = state.getInt("data_sim_slot", -1);
             } else {

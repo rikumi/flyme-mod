@@ -11,6 +11,7 @@ final class MergedShadeTranslation {
     private final Field notifications;
     private final Method notificationTranslation;
     private final float[] factors;
+    private final float[] reducedFactors;
     private final Field miniPanel;
     private final Field panelController;
     private final Method panelControllerTranslation;
@@ -28,6 +29,10 @@ final class MergedShadeTranslation {
             if (raw instanceof float[] arr && arr.length > 0) sequence = arr;
         } catch (NoSuchFieldException ignored) {}
         factors = sequence;
+        reducedFactors = sequence.clone();
+        for (int i = 0; i < reducedFactors.length; i++) {
+            reducedFactors[i] = 0.54f + (reducedFactors[i] - 0.54f) * 0.5f;
+        }
         notifications = field(type, "mSharedNotificationContainerInteractor");
         notificationTranslation = notifications.getType().getMethod("setTranslationY", float.class);
         miniPanel = optionalField(type, "mQSPanelMini");
@@ -37,16 +42,21 @@ final class MergedShadeTranslation {
     }
 
     void apply(Object owner, float translation) throws ReflectiveOperationException {
+        apply(owner, translation, false);
+    }
+
+    void apply(Object owner, float translation, boolean reducedRowStretch) throws ReflectiveOperationException {
         clearNativeChildrenIfNeeded(owner);
+        float[] activeFactors = reducedRowStretch ? reducedFactors : factors;
         int group = 0;
         for (Field field : views) {
             View view = (View) field.get(owner);
             if (view == null) continue;
-            float target = translation * factors[Math.min(group++, factors.length - 1)];
+            float target = translation * activeFactors[Math.min(group++, activeFactors.length - 1)];
             if (view.getTranslationY() != target) view.setTranslationY(target);
         }
         Object interactor = notifications.get(owner);
-        if (interactor != null) notificationTranslation.invoke(interactor, translation * .6f);
+        if (interactor != null) notificationTranslation.invoke(interactor, translation * (reducedRowStretch ? .57f : .6f));
     }
 
     View hostView(Object owner) throws IllegalAccessException {

@@ -26,17 +26,16 @@ final class CombinedShadeAnimationHooks {
     private static final float REVEAL_FRACTION = .07f;
     private static final float DISMISSAL_DISTANCE_DP = 24f;
     private static final float CONTAINER_TRANSLATION_FACTOR = .54f;
-    private static final float MAX_TRANSLATION_RATE_DP = 750f;
+    private static final float MAX_ALPHA_RATE = 3.5f;
     private final Consumer<Context> settings;
     private final BooleanSupplier enabled, animationFix, collapseFix, originFix;
     private final BiConsumer<String, Throwable> log;
     private Predicate<Object> visibleContent = ignored -> false;
     private Predicate<Object> secondaryOwner = ignored -> false;
     private final Map<Object, Gesture> gestures = new WeakHashMap<>();
-    private final Map<Object, RateLimitedSmoother> translationSmoothers = new WeakHashMap<>();
+    private final Map<Object, RateLimitedSmoother> alphaSmoothers = new WeakHashMap<>();
     private final ThreadLocal<MotionEvent> touchEvent = new ThreadLocal<>();
     private final ThreadLocal<Boolean> writingTranslation = new ThreadLocal<>();
-    private final ThreadLocal<Boolean> snappingTranslation = new ThreadLocal<>();
     private final MergedShadeTranslation fastTranslation;
     private final Field view, qs, interactor, fraction, closedOnDown, filter, expand, collapse;
     private final Field initialY, pointer, touchSlop, flinging;
@@ -139,49 +138,17 @@ final class CombinedShadeAnimationHooks {
     }
 
     private void snapTranslation(Object quickSettings, float value) throws ReflectiveOperationException {
-        Boolean prevSnap = snappingTranslation.get();
-        snappingTranslation.set(true);
-        try { writeTranslation(quickSettings, value); }
-        finally {
-            if (prevSnap == null) snappingTranslation.remove(); else snappingTranslation.set(prevSnap);
-        }
+        writeTranslation(quickSettings, value);
     }
 
     private void applyTranslation(Object target, float value) throws ReflectiveOperationException {
-        if (!animationFix.getAsBoolean() || Boolean.TRUE.equals(snappingTranslation.get())) {
-            RateLimitedSmoother smoother = translationSmoothers.get(target);
-            if (smoother != null) smoother.snap(fastTranslation.hostView(target), value);
-            fastTranslation.apply(target, value);
-            return;
-        }
-        View host = fastTranslation.hostView(target);
-        if (host == null || !host.isAttachedToWindow()) {
-            RateLimitedSmoother smoother = translationSmoothers.get(target);
-            if (smoother != null) smoother.snap(host, value);
-            fastTranslation.apply(target, value);
-            return;
-        }
-        RateLimitedSmoother smoother = translationSmoothers.computeIfAbsent(target, ignored -> new RateLimitedSmoother(0.5f));
-        float maxRatePx = MAX_TRANSLATION_RATE_DP * host.getResources().getDisplayMetrics().density;
-        WeakReference<Object> targetRef = new WeakReference<>(target);
-        float smoothed = smoother.update(host, value, maxRatePx, () -> {
-            Object owner = targetRef.get();
-            if (owner == null || !animationFix.getAsBoolean()) {
-                smoother.cancel(host);
-                return;
-            }
-            try { fastTranslation.apply(owner, smoother.current()); }
-            catch (ReflectiveOperationException ignored) {}
-        });
-        fastTranslation.apply(target, smoothed);
+        fastTranslation.apply(target, value, animationFix.getAsBoolean());
     }
 
     void install(SignalHooks.Installer installer) {
         installer.hook("com.flyme.systemui.qs.MzQSImpl", "setQSTranslationY", chain -> {
             Object target = chain.getThisObject();
             if (!enabled.getAsBoolean()) {
-                RateLimitedSmoother smoother = translationSmoothers.remove(target);
-                if (smoother != null) smoother.reset();
                 fastTranslation.onNativeFallback(target);
                 return chain.proceed();
             }
@@ -268,7 +235,7 @@ final class CombinedShadeAnimationHooks {
                         gesture.expanding = true;
                         gesture.nativeFinished = f >= .999f && !isFlinging(panel);
                         gesture.releaseTranslation = gesture.translation;
-                        gesture.releaseAlpha = gesture.alpha;
+                        gesture.releaseAlpha = currentRenderedAlpha(panel, gesture.alpha);
                         stopSpring(quickSettings);
                         startPositionAnimator(panel, quickSettings, gesture);
                     } else {
@@ -312,6 +279,18 @@ final class CombinedShadeAnimationHooks {
                 if (previousAnimator != null) previousAnimator.cancel();
                 gesture.nativeFinished = false;
                 gesture.releasedByFling = false;
+            }
+            if (enabled.getAsBoolean() && gesture == null && !(Boolean) chain.getArg(1)
+                    && isCombined(panel) && !filter.getBoolean(panel)
+                    && fraction.getFloat(panel) > 0f
+                    && getQs.invoke(qs.get(panel)) != null && getContainer.invoke(qs.get(panel)) != null) {
+                gesture = new Gesture();
+                gesture.panel = new WeakReference<>(panel);
+                gesture.dismissal = true;
+                gesture.minimumDuration = true;
+                gesture.translation = 0f;
+                gesture.alpha = currentRenderedAlpha(panel, 1f);
+                gestures.put(qs.get(panel), gesture);
             }
 
             if (animationFix.getAsBoolean() && gesture == null && (Boolean) chain.getArg(1)
@@ -361,14 +340,15 @@ final class CombinedShadeAnimationHooks {
 
                 gesture.releaseFraction = Math.min(REVEAL_FRACTION, fraction.getFloat(panel));
                 gesture.releaseTranslation = gesture.translation;
-                gesture.releaseAlpha = gesture.alpha;
+                gesture.releaseAlpha = currentRenderedAlpha(panel, gesture.alpha);
                 if (gesture.originFixed || gesture.minimumDuration) {
                     stopSpring(qs.get(panel));
                     startPositionAnimator(panel, qs.get(panel), gesture);
                 }
             }
 
-            if (collapseFix.getAsBoolean() && (gesture == null || (!gesture.originFixed && !gesture.minimumDuration)) && !(Boolean) chain.getArg(1)
+            if (collapseFix.getAsBoolean() && !enabled.getAsBoolean()
+                    && (gesture == null || (!gesture.originFixed && !gesture.minimumDuration)) && !(Boolean) chain.getArg(1)
                     && (Float) chain.getArg(0) < 0f && (Boolean) tracking.invoke(panel)
                     && !closedOnDown.getBoolean(panel) && !filter.getBoolean(panel)
                     && Boolean.TRUE.equals(flowValue.invoke(expandEnabled.invoke(interactor.get(panel))))) {
@@ -396,6 +376,7 @@ final class CombinedShadeAnimationHooks {
                 if (previous.frame != null) previous.frame.cancel();
                 if (previous.positionAnimator != null) previous.positionAnimator.cancel();
             }
+            snapAlphaSmoother(panel, fraction.getFloat(panel) <= 0f ? 0f : 1f);
             if (enabled.getAsBoolean() && isCombined(panel)
                     && !filter.getBoolean(panel)) {
 
@@ -477,9 +458,13 @@ final class CombinedShadeAnimationHooks {
 
     private void captureFingerDistance(Object panel, Gesture gesture) throws IllegalAccessException {
         MotionEvent event = touchEvent.get();
-        if (event == null || event.getActionMasked() != MotionEvent.ACTION_MOVE) return;
+        if (event == null) return;
+        int action = event.getActionMasked();
+        if (action != MotionEvent.ACTION_MOVE && action != MotionEvent.ACTION_DOWN) return;
         int index = event.findPointerIndex(pointer.getInt(panel));
-        gesture.fingerDistance = event.getY(Math.max(0, index)) - initialY.getFloat(panel);
+        float distance = event.getY(Math.max(0, index)) - initialY.getFloat(panel);
+        if (action == MotionEvent.ACTION_DOWN && distance <= 0.5f) return;
+        gesture.fingerDistance = distance;
     }
 
     private void requestDragFrame(Object panel, Object quickSettings, Gesture gesture) throws IllegalAccessException {
@@ -535,7 +520,7 @@ final class CombinedShadeAnimationHooks {
                 gesture.alpha = dragAlpha(gesture.fingerDistance, distance);
             }
             writeTranslation(quickSettings, gesture.translation);
-            alpha.invoke(panel, gesture.alpha);
+            writeSmoothedAlpha(panel, gesture, gesture.alpha);
             return;
         }
         if (gesture.settling && gesture.expanding) {
@@ -563,7 +548,7 @@ final class CombinedShadeAnimationHooks {
             }
         }
         writeTranslation(quickSettings, gesture.translation);
-        alpha.invoke(panel, gesture.alpha);
+        writeSmoothedAlpha(panel, gesture, gesture.alpha);
     }
 
     private boolean isCombined(Object panel) throws ReflectiveOperationException {
@@ -600,6 +585,7 @@ final class CombinedShadeAnimationHooks {
         stopSpring(quickSettings);
         snapTranslation(quickSettings, 0f);
         if (getQs.invoke(quickSettings) != null && getContainer.invoke(quickSettings) != null) {
+            snapAlphaSmoother(panel, 0f);
             alpha.invoke(panel, 0f);
         }
     }
@@ -607,6 +593,44 @@ final class CombinedShadeAnimationHooks {
     private void stopSpring(Object quickSettings) throws ReflectiveOperationException {
         Object plugin = getQs.invoke(quickSettings);
         if (plugin != null) cancelSpring.invoke(plugin);
+    }
+
+    private float currentRenderedAlpha(Object panel, float fallback) {
+        RateLimitedSmoother smoother = alphaSmoothers.get(panel);
+        if (smoother != null && smoother.isSettling()) return smoother.current();
+        return fallback;
+    }
+
+    private void snapAlphaSmoother(Object panel, float value) {
+        RateLimitedSmoother smoother = alphaSmoothers.get(panel);
+        if (smoother == null) return;
+        try {
+            smoother.snap((View) view.get(panel), value);
+        } catch (IllegalAccessException ignored) {
+            smoother.cancel(null);
+        }
+    }
+
+    private void writeSmoothedAlpha(Object panel, Gesture gesture, float targetAlpha) throws ReflectiveOperationException {
+        View host = (View) view.get(panel);
+        if (!enabled.getAsBoolean() || host == null || !host.isAttachedToWindow()) {
+            snapAlphaSmoother(panel, targetAlpha);
+            alpha.invoke(panel, targetAlpha);
+            return;
+        }
+        RateLimitedSmoother smoother = alphaSmoothers.computeIfAbsent(panel, ignored -> new RateLimitedSmoother(0.005f));
+        WeakReference<Object> panelRef = new WeakReference<>(panel);
+        float smoothed = smoother.update(host, targetAlpha, MAX_ALPHA_RATE, () -> {
+            Object currentPanel = panelRef.get();
+            if (currentPanel == null || !enabled.getAsBoolean()) {
+                smoother.cancel(host);
+                return;
+            }
+            try { alpha.invoke(currentPanel, smoother.current()); }
+            catch (ReflectiveOperationException ignored) {}
+        });
+        gesture.alpha = smoothed;
+        alpha.invoke(panel, smoothed);
     }
 
     static float revealTranslation(float progress, float height, float damped) {
@@ -666,7 +690,7 @@ final class CombinedShadeAnimationHooks {
 
     private void startPositionAnimator(Object panel, Object quickSettings, Gesture gesture) throws ReflectiveOperationException {
 
-        float target = gesture.expanding ? 0f : gesture.releaseTranslation;
+        float target = gesture.expanding ? 0f : Math.min(0f, gesture.releaseTranslation);
         ValueAnimator animator = ValueAnimator.ofFloat(0f, 1f);
         ValueAnimator previousAnimator = gesture.positionAnimator;
         gesture.positionAnimator = animator;
@@ -674,7 +698,7 @@ final class CombinedShadeAnimationHooks {
         long minimum = animationFix.getAsBoolean() ? MIN_TRANSITION_DURATION_MS : 280L;
         animator.setDuration(gesture.expanding
                 ? ReboundTimingHooks.duration(Math.max(minimum, gesture.openingRemaining), animationFix.getAsBoolean())
-                : minimum);
+                : Math.max(360L, minimum));
         animator.setInterpolator(new DecelerateInterpolator());
         animator.addUpdateListener(frame -> {
             if (gestures.get(quickSettings) != gesture || gesture.positionAnimator != animator) return;

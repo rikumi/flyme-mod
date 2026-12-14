@@ -38,6 +38,21 @@ final class StatusBarIconStyle {
         return new Signal(false, unavailable ? 0 : Math.max(0, Math.min(maximum, value)), maximum, unavailable);
     }
     static int bars(Signal signal, int count) {
+        if (signal.wifi() && signal.maximum == 3 && count == 4) {
+            if (signal.unavailable() || signal.level <= 0) return 0;
+            // Optimistic 3 -> 4 mapping (1/2/3 -> 2/3/4) when live RSSI is unavailable.
+            return Math.min(4, signal.level + 1);
+        }
         return Math.round(signal.level * (float) count / signal.maximum);
+    }
+    static int optimisticWifiBars4(int rssi) {
+        if (rssi >= -65) return 4;
+        if (rssi >= -74) return 3;
+        if (rssi >= -82) return 2;
+        if (rssi >= -90) return 1;
+        return 0;
+    }
+    static boolean isValidWifiRssi(int rssi) {
+        return rssi >= -120 && rssi <= 0;
     }
 }

@@ -3,6 +3,14 @@ package dev.rikumi.flymemod;
 import android.content.Context;
 import android.graphics.Canvas;
 import android.graphics.drawable.Drawable;
+import android.net.ConnectivityManager;
+import android.net.Network;
+import android.net.NetworkCapabilities;
+import android.net.NetworkRequest;
+import android.net.wifi.WifiInfo;
+import android.net.wifi.WifiManager;
+import android.os.Handler;
+import android.os.Looper;
 import android.view.View;
 import android.widget.ImageView;
 import java.lang.reflect.Field;
@@ -33,6 +41,10 @@ final class StatusBarIconHooks {
     private StatusBarIconAssets assets;
     private java.util.function.BooleanSupplier wifiActivity = () -> false, wifiVersion = () -> false;
     private Consumer<View> batteryVisibleListener;
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private volatile int liveWifiRssi = Integer.MIN_VALUE;
+    private int lastWifiBars4 = -1;
+    private boolean wifiRssiRegistered;
     void setBatteryVisibleListener(Consumer<View> listener) { batteryVisibleListener = listener; }
     void setWifiDetails(java.util.function.BooleanSupplier activity, java.util.function.BooleanSupplier version) {
         wifiActivity = activity; wifiVersion = version;
@@ -298,6 +310,82 @@ final class StatusBarIconHooks {
         int id = image.getResources().getIdentifier(name, "drawable", "com.android.systemui");
         return id == 0 ? entry.original : image.getContext().getDrawable(id);
     }
+    private static boolean isColorOs(int mode) {
+        return mode == StatusBarIconStyle.COLOR_OS || mode == StatusBarIconStyle.COLOR_OS_VERTICAL;
+    }
+    private void ensureWifiRssiWatcher(Context context) {
+        if (wifiRssiRegistered || context == null) return;
+        wifiRssiRegistered = true;
+        try {
+            ConnectivityManager cm = context.getApplicationContext().getSystemService(ConnectivityManager.class);
+            if (cm == null) return;
+            NetworkRequest request = new NetworkRequest.Builder()
+                    .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+                    .build();
+            cm.registerNetworkCallback(request, new ConnectivityManager.NetworkCallback(
+                    ConnectivityManager.NetworkCallback.FLAG_INCLUDE_LOCATION_INFO) {
+                @Override public void onCapabilitiesChanged(Network network, NetworkCapabilities caps) {
+                    int rssi = extractRssi(caps);
+                    if (StatusBarIconStyle.isValidWifiRssi(rssi)) {
+                        liveWifiRssi = rssi;
+                        int bars = StatusBarIconStyle.optimisticWifiBars4(rssi);
+                        if (bars != lastWifiBars4) {
+                            lastWifiBars4 = bars;
+                            mainHandler.post(StatusBarIconHooks.this::refreshWifiSignals);
+                        }
+                    }
+                }
+                @Override public void onLost(Network network) {
+                    liveWifiRssi = Integer.MIN_VALUE;
+                    lastWifiBars4 = -1;
+                }
+            });
+        } catch (RuntimeException ignored) {}
+    }
+    private static int extractRssi(NetworkCapabilities caps) {
+        if (caps == null) return Integer.MIN_VALUE;
+        if (caps.getTransportInfo() instanceof WifiInfo info) {
+            int rssi = info.getRssi();
+            if (StatusBarIconStyle.isValidWifiRssi(rssi)) return rssi;
+        }
+        int strength = caps.getSignalStrength();
+        return StatusBarIconStyle.isValidWifiRssi(strength) ? strength : Integer.MIN_VALUE;
+    }
+    private int resolveWifiRssi(Context context) {
+        int rssi = liveWifiRssi;
+        if (StatusBarIconStyle.isValidWifiRssi(rssi)) return rssi;
+        try {
+            WifiManager manager = context.getSystemService(WifiManager.class);
+            WifiInfo info = manager == null ? null : manager.getConnectionInfo();
+            if (info != null) {
+                int current = info.getRssi();
+                if (StatusBarIconStyle.isValidWifiRssi(current)) {
+                    liveWifiRssi = current;
+                    lastWifiBars4 = StatusBarIconStyle.optimisticWifiBars4(current);
+                    return current;
+                }
+            }
+        } catch (RuntimeException ignored) {}
+        return Integer.MIN_VALUE;
+    }
+    private StatusBarIconStyle.Signal effectiveSignal(Context context, StatusBarIconStyle.Signal raw, int mode) {
+        if (!raw.wifi() || raw.unavailable() || !isColorOs(mode)) return raw;
+        ensureWifiRssiWatcher(context);
+        int rssi = resolveWifiRssi(context);
+        if (StatusBarIconStyle.isValidWifiRssi(rssi)) {
+            return new StatusBarIconStyle.Signal(true, StatusBarIconStyle.optimisticWifiBars4(rssi), 4, false);
+        }
+        return raw;
+    }
+    private void refreshWifiSignals() {
+        for (Map.Entry<ImageView, Entry> item : new ArrayList<>(images.entrySet())) {
+            ImageView image = item.getKey();
+            Entry entry = item.getValue();
+            if (image != null && entry != null && entry.signal != null && entry.signal.wifi()) {
+                apply(image, entry);
+            }
+        }
+    }
     private void apply(ImageView image, Entry entry) {
         int mode = mode(image.getContext());
         if (entry.original == null) return;
@@ -306,9 +394,12 @@ final class StatusBarIconHooks {
             if (image.getDrawable() instanceof StatusBarSignalDrawable) write(image, entry.original);
             entry.applied = 0;
         } else {
+            StatusBarIconStyle.Signal displaySignal = effectiveSignal(image.getContext(), entry.signal, mode);
             if (entry.applied != mode || !(image.getDrawable() instanceof StatusBarSignalDrawable)) {
                 Drawable original = mode == 0 ? nativeWifiBase(image, entry) : entry.original;
-                write(image, new StatusBarSignalDrawable(assets(image.getContext()), entry.signal, mode, original)); entry.applied = mode;
+                write(image, new StatusBarSignalDrawable(assets(image.getContext()), displaySignal, mode, original)); entry.applied = mode;
+            } else if (image.getDrawable() instanceof StatusBarSignalDrawable drawable) {
+                drawable.updateSignal(displaySignal);
             }
             if (entry.signal.wifi() && image.getDrawable() instanceof StatusBarSignalDrawable drawable) {
                 entry.wifi.showActivity = wifiActivity.getAsBoolean();

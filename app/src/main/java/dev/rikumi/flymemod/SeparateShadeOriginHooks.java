@@ -121,13 +121,17 @@ final class SeparateShadeOriginHooks {
             State state = states.get(center);
             if (!active() || state == null || state.hidden || !state.originFixed || state.settling || !tracking.getBoolean(center)) return result;
             MotionEvent motion = event.get();
-            if (motion != null && motion.getActionMasked() == MotionEvent.ACTION_MOVE) {
-                int index = motion.findPointerIndex(pointer.getInt(center));
-                float drag = motion.getY(Math.max(0, index)) - initialY.getFloat(center);
-
-                state.translation = state.opening
-                        ? CombinedShadeAnimationHooks.openingOriginTranslation(drag, state.reference)
-                        : CombinedShadeAnimationHooks.originTranslation(drag + state.reference, state.reference);
+            if (motion != null) {
+                int action = motion.getActionMasked();
+                if (action == MotionEvent.ACTION_MOVE || action == MotionEvent.ACTION_DOWN) {
+                    int index = motion.findPointerIndex(pointer.getInt(center));
+                    float drag = motion.getY(Math.max(0, index)) - initialY.getFloat(center);
+                    if (action == MotionEvent.ACTION_MOVE || drag > 0.5f) {
+                        state.translation = state.opening
+                                ? CombinedShadeAnimationHooks.openingOriginTranslation(drag, state.reference)
+                                : CombinedShadeAnimationHooks.originTranslation(drag + state.reference, state.reference);
+                    }
+                }
             }
             write(center, state.translation);
             return result;
@@ -157,10 +161,12 @@ final class SeparateShadeOriginHooks {
             Object result = chain.proceed();
             float releaseTranslation = state.translation;
             float releaseAlpha = state.alpha;
-            float target = expanding ? 0f : releaseTranslation;
+            float target = expanding ? 0f : Math.min(0f, releaseTranslation);
             ValueAnimator animator = ValueAnimator.ofFloat(0f, 1f);
             state.animator = animator;
-            animator.setDuration(ReboundTimingHooks.duration(300L, expanding && slowRebound.getAsBoolean()));
+            animator.setDuration(expanding
+                    ? ReboundTimingHooks.duration(300L, slowRebound.getAsBoolean())
+                    : 360L);
             animator.setInterpolator(new DecelerateInterpolator());
             animator.addUpdateListener(frame -> {
                 if (states.get(center) != state) return;
