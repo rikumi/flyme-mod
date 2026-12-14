@@ -37,8 +37,8 @@ android {
         externalNativeBuild { cmake { arguments '-DANDROID_STL=c++_static' } }
         minSdk 26
         targetSdk 37
-        versionCode 10602
-        versionName '1.6.2'
+        versionCode 10603
+        versionName '1.6.3'
     }
 
     signingConfigs {
