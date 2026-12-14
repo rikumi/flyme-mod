@@ -53,6 +53,8 @@ final class CameraHooks {
         } catch (ReflectiveOperationException | LinkageError error) {
             log.accept("Cannot resolve camera filter retention", error);
         }
+        new CameraFilterStrengthHooks(preferences, log).install(loader, installer, deoptimize);
+        new CameraUiLayoutHooks(preferences, log).install(loader, installer, deoptimize);
         new CameraNightHooks(preferences, log).install(loader, installer, deoptimize);
         new CameraLivePhotoHooks(preferences, log).install(loader, installer, deoptimize);
         new CameraColorPipelineHooks(preferences, log).install(loader, installer, deoptimize);

@@ -50,6 +50,40 @@ public final class ModuleSettings {
         return Math.round(Math.max(0, Math.min(1000, value)) / 100f) * 100;
     }
     public static final String CAMERA_KEEP_FILTER = "camera_keep_filter";
+    public static final String CAMERA_FILTER_STRENGTH_ENABLED = "camera_filter_strength_enabled";
+    public static final String CAMERA_CORNER_BOTTOM_LEFT = "camera_corner_bottom_left";
+    public static final int CAMERA_CORNER_LEFT_NONE = 0;
+    public static final int CAMERA_CORNER_LEFT_FLASH = 1;
+    public static final int CAMERA_CORNER_LEFT_HDR = 2;
+    public static final int CAMERA_CORNER_LEFT_LIVE_PHOTO = 3;
+    public static final int CAMERA_CORNER_LEFT_BEAUTY = 4;
+    public static final String CAMERA_CORNER_BOTTOM_RIGHT = "camera_corner_bottom_right";
+    public static final int CAMERA_CORNER_RIGHT_NONE = 0;
+    public static final int CAMERA_CORNER_RIGHT_FILTER = 1;
+    public static final int CAMERA_CORNER_RIGHT_MENU = 2;
+    public static final String CAMERA_BEAUTY_BUTTON_MODE = "camera_beauty_button_mode";
+    public static final int CAMERA_BEAUTY_BUTTON_DEFAULT = 0;
+    public static final int CAMERA_BEAUTY_BUTTON_MENU = 1;
+    public static final int CAMERA_BEAUTY_BUTTON_HIDE = 2;
+    public static final String CAMERA_HIDE_WATERMARK_TO_MENU = "camera_hide_watermark_to_menu";
+    public static final String CAMERA_SHUTTER_SCALE_ENABLED = "camera_shutter_scale_enabled";
+    public static final String CAMERA_SHUTTER_SCALE_PERCENT = "camera_shutter_scale_percent";
+    public static final int CAMERA_SHUTTER_SCALE_DEFAULT = 120;
+    public static final int CAMERA_SHUTTER_SCALE_MIN = 100;
+    public static final int CAMERA_SHUTTER_SCALE_MAX = 150;
+    public static final int CAMERA_SHUTTER_SCALE_STEP = 5;
+    public static int cameraShutterScalePercent(int value) {
+        int clamped = Math.max(CAMERA_SHUTTER_SCALE_MIN, Math.min(CAMERA_SHUTTER_SCALE_MAX, value));
+        return Math.round(clamped / (float) CAMERA_SHUTTER_SCALE_STEP) * CAMERA_SHUTTER_SCALE_STEP;
+    }
+    public static final int CAMERA_FILTER_STRENGTH_DEFAULT = 50;
+    public static final int CAMERA_FILTER_STRENGTH_MIN = 0;
+    public static final int CAMERA_FILTER_STRENGTH_MAX = 100;
+    public static final int CAMERA_FILTER_STRENGTH_STEP = 5;
+    public static int cameraFilterStrength(int value) {
+        int clamped = Math.max(CAMERA_FILTER_STRENGTH_MIN, Math.min(CAMERA_FILTER_STRENGTH_MAX, value));
+        return Math.round(clamped / (float) CAMERA_FILTER_STRENGTH_STEP) * CAMERA_FILTER_STRENGTH_STEP;
+    }
     public static final String CAMERA_COLOR_SPACE_MODE = "camera_color_space_mode";
     public static final int CAMERA_COLOR_SPACE_DEFAULT = 0;
     public static final int CAMERA_COLOR_SPACE_NATIVE_SRGB = 1;

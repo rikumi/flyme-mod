@@ -359,6 +359,20 @@ internal val SETTINGS_GROUPS: Map<String, List<SettingsGroup>> = mapOf(
         SettingsGroup("相机设置", listOf(
             SwitchItem(ModuleSettings.PHOTO_PREVIEW_SYSTEM_ROTATION, "图库预览跟随系统旋转锁定"),
             SwitchItem(ModuleSettings.CAMERA_KEEP_FILTER, "保留滤镜设置"),
+            SwitchItem(ModuleSettings.CAMERA_FILTER_STRENGTH_ENABLED, "允许拍摄时调整滤镜强度"),
+            SelectItem(ModuleSettings.CAMERA_CORNER_BOTTOM_LEFT, "取景框左下角", listOf("不启用", "闪光灯", "HDR", "动态照片", "美颜")),
+            SelectItem(ModuleSettings.CAMERA_CORNER_BOTTOM_RIGHT, "取景框右下角", listOf("不启用", "滤镜", "菜单")),
+            SelectItem(ModuleSettings.CAMERA_BEAUTY_BUTTON_MODE, "调整美颜按钮", listOf("不修改", "收进菜单", "完全隐藏")),
+            SwitchItem(ModuleSettings.CAMERA_HIDE_WATERMARK_TO_MENU, "隐藏水印选项到菜单内"),
+            SwitchItem(ModuleSettings.CAMERA_SHUTTER_SCALE_ENABLED, "增大快门按钮",
+                slider = SliderSpec(
+                    ModuleSettings.CAMERA_SHUTTER_SCALE_PERCENT,
+                    ModuleSettings.CAMERA_SHUTTER_SCALE_DEFAULT,
+                    ModuleSettings.CAMERA_SHUTTER_SCALE_MIN,
+                    ModuleSettings.CAMERA_SHUTTER_SCALE_MAX,
+                    unit = "%",
+                    step = ModuleSettings.CAMERA_SHUTTER_SCALE_STEP,
+                )),
             SwitchItem(ModuleSettings.CAMERA_LIVE_PREROLL_ENABLED, "调整动态照片向前追溯时长",
                 slider = SliderSpec(
                     ModuleSettings.CAMERA_LIVE_PREROLL_MS, ModuleSettings.CAMERA_LIVE_PREROLL_DEFAULT,

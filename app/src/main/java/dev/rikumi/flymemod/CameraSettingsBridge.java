@@ -49,6 +49,13 @@ public final class CameraSettingsBridge extends Application {
                 || ModuleSettings.CAMERA_LIVE_PREROLL_ENABLED.equals(key)
                 || ModuleSettings.CAMERA_LIVE_PREROLL_MS.equals(key)
                 || ModuleSettings.CAMERA_KEEP_FILTER.equals(key)
+                || ModuleSettings.CAMERA_FILTER_STRENGTH_ENABLED.equals(key)
+                || ModuleSettings.CAMERA_CORNER_BOTTOM_LEFT.equals(key)
+                || ModuleSettings.CAMERA_CORNER_BOTTOM_RIGHT.equals(key)
+                || ModuleSettings.CAMERA_BEAUTY_BUTTON_MODE.equals(key)
+                || ModuleSettings.CAMERA_HIDE_WATERMARK_TO_MENU.equals(key)
+                || ModuleSettings.CAMERA_SHUTTER_SCALE_ENABLED.equals(key)
+                || ModuleSettings.CAMERA_SHUTTER_SCALE_PERCENT.equals(key)
                 || ModuleSettings.CAMERA_COLOR_SPACE_MODE.equals(key)
                 || ModuleSettings.CAMERA_DISABLE_HDR_FUSION.equals(key)
                 || ModuleSettings.CAMERA_DISABLE_RAW_MFNR.equals(key)
@@ -87,6 +94,13 @@ public final class CameraSettingsBridge extends Application {
         FontFailureLog.initialize(this);
         SystemFontStore.INSTANCE.migrateChoices(this);
         local = ModuleSettings.preferences(this);
+        if (!local.contains(ModuleSettings.CAMERA_BEAUTY_BUTTON_MODE)
+                && local.getBoolean("camera_hide_beauty_to_menu", false)) {
+            local.edit()
+                    .putInt(ModuleSettings.CAMERA_BEAUTY_BUTTON_MODE, ModuleSettings.CAMERA_BEAUTY_BUTTON_MENU)
+                    .remove("camera_hide_beauty_to_menu")
+                    .apply();
+        }
         local.registerOnSharedPreferenceChangeListener(changes);
         HomeControlsTileSettings.sync(this);
         SystemIconPackStore.get(this);
@@ -177,6 +191,22 @@ public final class CameraSettingsBridge extends Application {
                                 local.getInt(ModuleSettings.CAMERA_LIVE_PREROLL_MS, ModuleSettings.CAMERA_LIVE_PREROLL_DEFAULT))
                         .putBoolean(ModuleSettings.CAMERA_KEEP_FILTER,
                                 local.getBoolean(ModuleSettings.CAMERA_KEEP_FILTER, false))
+                        .putBoolean(ModuleSettings.CAMERA_FILTER_STRENGTH_ENABLED,
+                                local.getBoolean(ModuleSettings.CAMERA_FILTER_STRENGTH_ENABLED, false))
+                        .putInt(ModuleSettings.CAMERA_CORNER_BOTTOM_LEFT,
+                                local.getInt(ModuleSettings.CAMERA_CORNER_BOTTOM_LEFT, ModuleSettings.CAMERA_CORNER_LEFT_NONE))
+                        .putInt(ModuleSettings.CAMERA_CORNER_BOTTOM_RIGHT,
+                                local.getInt(ModuleSettings.CAMERA_CORNER_BOTTOM_RIGHT, ModuleSettings.CAMERA_CORNER_RIGHT_NONE))
+                        .putInt(ModuleSettings.CAMERA_BEAUTY_BUTTON_MODE,
+                                local.getInt(ModuleSettings.CAMERA_BEAUTY_BUTTON_MODE, ModuleSettings.CAMERA_BEAUTY_BUTTON_DEFAULT))
+                        .remove("camera_hide_beauty_to_menu")
+                        .putBoolean(ModuleSettings.CAMERA_HIDE_WATERMARK_TO_MENU,
+                                local.getBoolean(ModuleSettings.CAMERA_HIDE_WATERMARK_TO_MENU, false))
+                        .putBoolean(ModuleSettings.CAMERA_SHUTTER_SCALE_ENABLED,
+                                local.getBoolean(ModuleSettings.CAMERA_SHUTTER_SCALE_ENABLED, false))
+                        .putInt(ModuleSettings.CAMERA_SHUTTER_SCALE_PERCENT,
+                                local.getInt(ModuleSettings.CAMERA_SHUTTER_SCALE_PERCENT, ModuleSettings.CAMERA_SHUTTER_SCALE_DEFAULT))
+                        .remove("camera_filter_strength")
                         .putInt(ModuleSettings.CAMERA_COLOR_SPACE_MODE,
                                 local.getInt(ModuleSettings.CAMERA_COLOR_SPACE_MODE, ModuleSettings.CAMERA_COLOR_SPACE_DEFAULT))
                         .putBoolean(ModuleSettings.CAMERA_DISABLE_HDR_FUSION,
