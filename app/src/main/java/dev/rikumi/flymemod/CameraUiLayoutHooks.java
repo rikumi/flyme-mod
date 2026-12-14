@@ -36,6 +36,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.WeakHashMap;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 
@@ -57,10 +58,6 @@ final class CameraUiLayoutHooks {
     private final SharedPreferences preferences;
     private final BiConsumer<String, Throwable> log;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
-    private final SharedPreferences.OnSharedPreferenceChangeListener prefListener = (prefs, key) -> {
-        readSettings();
-        mainHandler.post(this::refreshAllUi);
-    };
 
     private volatile int cornerLeft = ModuleSettings.CAMERA_CORNER_LEFT_NONE;
     private volatile int cornerRight = ModuleSettings.CAMERA_CORNER_RIGHT_NONE;
@@ -68,7 +65,19 @@ final class CameraUiLayoutHooks {
     private volatile boolean hideWatermarkToMenu = false;
     private volatile boolean shutterScaleEnabled = false;
     private volatile int shutterScalePercent = ModuleSettings.CAMERA_SHUTTER_SCALE_DEFAULT;
+    private volatile boolean activityPaused = false;
+    private volatile boolean pendingUiRefresh = false;
     private boolean observing;
+
+    private final SharedPreferences.OnSharedPreferenceChangeListener prefListener = (prefs, key) -> {
+        if (!isRelevantSettingKey(key)) return;
+        if (!readSettings()) return;
+        if (activityPaused) {
+            pendingUiRefresh = true;
+            return;
+        }
+        mainHandler.post(this::refreshAllUi);
+    };
 
     private WeakReference<Object> smbClickRef = new WeakReference<>(null);
     private WeakReference<Object> commonUiRef = new WeakReference<>(null);
@@ -193,20 +202,46 @@ final class CameraUiLayoutHooks {
         }
     }
 
-    private void readSettings() {
+    private static boolean isRelevantSettingKey(String key) {
+        return key == null
+                || ModuleSettings.CAMERA_CORNER_BOTTOM_LEFT.equals(key)
+                || ModuleSettings.CAMERA_CORNER_BOTTOM_RIGHT.equals(key)
+                || ModuleSettings.CAMERA_BEAUTY_BUTTON_MODE.equals(key)
+                || ModuleSettings.CAMERA_HIDE_WATERMARK_TO_MENU.equals(key)
+                || ModuleSettings.CAMERA_SHUTTER_SCALE_ENABLED.equals(key)
+                || ModuleSettings.CAMERA_SHUTTER_SCALE_PERCENT.equals(key);
+    }
+
+    private boolean readSettings() {
         try {
-            cornerLeft = preferences.getInt(ModuleSettings.CAMERA_CORNER_BOTTOM_LEFT,
+            int nextLeft = preferences.getInt(ModuleSettings.CAMERA_CORNER_BOTTOM_LEFT,
                     ModuleSettings.CAMERA_CORNER_LEFT_NONE);
-            cornerRight = preferences.getInt(ModuleSettings.CAMERA_CORNER_BOTTOM_RIGHT,
+            int nextRight = preferences.getInt(ModuleSettings.CAMERA_CORNER_BOTTOM_RIGHT,
                     ModuleSettings.CAMERA_CORNER_RIGHT_NONE);
-            beautyButtonMode = preferences.getInt(ModuleSettings.CAMERA_BEAUTY_BUTTON_MODE,
+            int nextBeauty = preferences.getInt(ModuleSettings.CAMERA_BEAUTY_BUTTON_MODE,
                     ModuleSettings.CAMERA_BEAUTY_BUTTON_DEFAULT);
-            hideWatermarkToMenu = preferences.getBoolean(ModuleSettings.CAMERA_HIDE_WATERMARK_TO_MENU, false);
-            shutterScaleEnabled = preferences.getBoolean(ModuleSettings.CAMERA_SHUTTER_SCALE_ENABLED, false);
-            shutterScalePercent = ModuleSettings.cameraShutterScalePercent(
+            boolean nextWatermark = preferences.getBoolean(ModuleSettings.CAMERA_HIDE_WATERMARK_TO_MENU, false);
+            boolean nextShutterEnabled = preferences.getBoolean(ModuleSettings.CAMERA_SHUTTER_SCALE_ENABLED, false);
+            int nextShutterPercent = ModuleSettings.cameraShutterScalePercent(
                     preferences.getInt(ModuleSettings.CAMERA_SHUTTER_SCALE_PERCENT, ModuleSettings.CAMERA_SHUTTER_SCALE_DEFAULT));
+
+            boolean changed = nextLeft != cornerLeft
+                    || nextRight != cornerRight
+                    || nextBeauty != beautyButtonMode
+                    || nextWatermark != hideWatermarkToMenu
+                    || nextShutterEnabled != shutterScaleEnabled
+                    || nextShutterPercent != shutterScalePercent;
+
+            cornerLeft = nextLeft;
+            cornerRight = nextRight;
+            beautyButtonMode = nextBeauty;
+            hideWatermarkToMenu = nextWatermark;
+            shutterScaleEnabled = nextShutterEnabled;
+            shutterScalePercent = nextShutterPercent;
+            return changed;
         } catch (RuntimeException error) {
             log.accept("Cannot read camera UI layout settings", error);
+            return false;
         }
     }
 
@@ -278,6 +313,40 @@ final class CameraUiLayoutHooks {
         } catch (Throwable error) {
             log.accept("Cannot hook CameraApp.onCreate for UI layout", error);
         }
+        for (String activityName : new String[]{
+                "com.meizu.media.camera.CameraActivity",
+                "com.meizu.media.camera.simplify.CameraSimplifyActivity"
+        }) {
+            try {
+                Class<?> actClass = loader.loadClass(activityName);
+                try {
+                    actClass.getDeclaredMethod("onPause");
+                    installer.hook(activityName, "onPause", chain -> {
+                        activityPaused = true;
+                        CornerOverlayController controller = overlayRef.get();
+                        if (controller != null) controller.setPaused(true);
+                        return chain.proceed();
+                    });
+                } catch (NoSuchMethodException ignored) {
+                }
+                try {
+                    actClass.getDeclaredMethod("onResume");
+                    installer.hook(activityName, "onResume", chain -> {
+                        activityPaused = false;
+                        Object result = chain.proceed();
+                        CornerOverlayController controller = overlayRef.get();
+                        if (controller != null) controller.setPaused(false);
+                        if (pendingUiRefresh) {
+                            pendingUiRefresh = false;
+                            mainHandler.post(this::refreshAllUi);
+                        }
+                        return result;
+                    });
+                } catch (NoSuchMethodException ignored) {
+                }
+            } catch (Throwable ignored) {
+            }
+        }
     }
 
     private void hookSmartbar(ClassLoader loader, SignalHooks.Installer installer) {
@@ -305,7 +374,7 @@ final class CameraUiLayoutHooks {
 
             installer.hook("android.view.ViewGroup", "drawChild", chain -> {
                 Object self = chain.getThisObject();
-                if (smartbarClass.isInstance(self)) {
+                if (self != null && self.getClass() == smartbarClass) {
                     View child = (View) chain.getArg(1);
                     if (child != null && shouldHideTopChild(child)) {
                         return false;
@@ -316,7 +385,7 @@ final class CameraUiLayoutHooks {
 
             installer.hook("android.view.ViewGroup", "dispatchDraw", chain -> {
                 Object self = chain.getThisObject();
-                if (smartbarClass.isInstance(self)) {
+                if (self != null && self.getClass() == smartbarClass) {
                     TopCapsuleState state = topCapsuleStates.get(self);
                     if (state != null && !state.rect.isEmpty()) {
                         Canvas canvas = (Canvas) chain.getArg(0);
@@ -329,7 +398,7 @@ final class CameraUiLayoutHooks {
 
             installer.hook("android.view.ViewGroup", "dispatchTouchEvent", chain -> {
                 Object self = chain.getThisObject();
-                if (smartbarClass.isInstance(self)) {
+                if (self != null && self.getClass() == smartbarClass) {
                     TopCapsuleState state = topCapsuleStates.get(self);
                     if (state != null && !state.leftViews.isEmpty()) {
                         MotionEvent ev = (MotionEvent) chain.getArg(0);
@@ -342,14 +411,22 @@ final class CameraUiLayoutHooks {
 
             installer.hook("android.view.ViewGroup", "onDescendantInvalidated", chain -> {
                 Object result = chain.proceed();
-                Object self = chain.getThisObject();
-                if (smartbarClass.isInstance(self)) {
-                    View child = (View) chain.getArg(0);
-                    if (child != null && isCornerHostedTopChild(child)) {
-                        if (overlayRef.get() == null) {
-                            ensureOverlayAttached((View) self);
+                if (!activityPaused
+                        && (cornerLeft != ModuleSettings.CAMERA_CORNER_LEFT_NONE
+                        || cornerRight != ModuleSettings.CAMERA_CORNER_RIGHT_NONE)) {
+                    Object self = chain.getThisObject();
+                    if (self != null && self.getClass() == smartbarClass) {
+                        View child = (View) chain.getArg(0);
+                        if (child != null && isCornerHostedTopChild(child)) {
+                            CornerOverlayController controller = overlayRef.get();
+                            if (controller == null) {
+                                ensureOverlayAttached((View) self);
+                                controller = overlayRef.get();
+                            }
+                            if (controller != null) {
+                                controller.invalidateIconForTopView(child);
+                            }
                         }
-                        invalidateCornerButtons();
                     }
                 }
                 return result;
@@ -1182,8 +1259,11 @@ final class CameraUiLayoutHooks {
         private final int buttonSizePx;
         private final int horizontalMarginPx;
         private final int stackGapPx;
+        private boolean preDrawRegistered;
         private final ViewTreeObserver.OnPreDrawListener preDrawListener = () -> {
-            sync();
+            if (!activityPaused) {
+                sync();
+            }
             return true;
         };
 
@@ -1230,21 +1310,61 @@ final class CameraUiLayoutHooks {
             container.addView(rightButton);
 
             if (this.zoomClickList != null) {
-                this.zoomClickList.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> sync());
+                this.zoomClickList.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
+                    if (!activityPaused) sync();
+                });
             }
-            container.getViewTreeObserver().addOnPreDrawListener(preDrawListener);
+            updatePreDrawRegistration();
             container.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
                 @Override public void onViewAttachedToWindow(View v) {
-                    v.getViewTreeObserver().removeOnPreDrawListener(preDrawListener);
-                    v.getViewTreeObserver().addOnPreDrawListener(preDrawListener);
-                    sync();
+                    updatePreDrawRegistration();
+                    if (!activityPaused) sync();
                 }
                 @Override public void onViewDetachedFromWindow(View v) {
-                    ViewTreeObserver vto = v.getViewTreeObserver();
-                    if (vto.isAlive()) vto.removeOnPreDrawListener(preDrawListener);
+                    unregisterPreDraw();
                 }
             });
-            sync();
+            if (!activityPaused) sync();
+        }
+
+        private boolean needsPreDrawSync() {
+            return !activityPaused
+                    && zoomContainer.isAttachedToWindow()
+                    && (cornerLeft != ModuleSettings.CAMERA_CORNER_LEFT_NONE
+                    || cornerRight != ModuleSettings.CAMERA_CORNER_RIGHT_NONE);
+        }
+
+        private void updatePreDrawRegistration() {
+            if (needsPreDrawSync()) {
+                if (!preDrawRegistered) {
+                    ViewTreeObserver vto = zoomContainer.getViewTreeObserver();
+                    if (vto.isAlive()) {
+                        vto.addOnPreDrawListener(preDrawListener);
+                        preDrawRegistered = true;
+                    }
+                }
+            } else {
+                unregisterPreDraw();
+            }
+        }
+
+        private void unregisterPreDraw() {
+            if (!preDrawRegistered) return;
+            ViewTreeObserver vto = zoomContainer.getViewTreeObserver();
+            if (vto.isAlive()) {
+                vto.removeOnPreDrawListener(preDrawListener);
+            }
+            preDrawRegistered = false;
+        }
+
+        void setPaused(boolean paused) {
+            if (paused) {
+                unregisterPreDraw();
+            } else {
+                updatePreDrawRegistration();
+                sync();
+                invalidateIcons();
+            }
         }
 
         boolean isAttached() {
@@ -1256,8 +1376,19 @@ final class CameraUiLayoutHooks {
             rightButton.invalidateIcon();
         }
 
+        void invalidateIconForTopView(View topView) {
+            if (leftButton.isBoundTo(topView)) {
+                leftButton.invalidateIcon();
+            }
+            if (rightButton.isBoundTo(topView)) {
+                rightButton.invalidateIcon();
+            }
+        }
+
         void sync() {
             if (!isAttached()) return;
+            updatePreDrawRegistration();
+            if (activityPaused) return;
 
             int leftRole = leftTargetRole();
             int rightRole = rightTargetRole();
@@ -1347,7 +1478,7 @@ final class CameraUiLayoutHooks {
             if (btn.getVisibility() != View.VISIBLE) {
                 btn.setVisibility(View.VISIBLE);
             }
-            btn.invalidateIcon();
+            btn.invalidateIconIfChanged();
         }
 
         private void repositionNativeCornerAutoButtons(int anchorTop) {
@@ -1469,13 +1600,24 @@ final class CameraUiLayoutHooks {
             }
         }
 
+        boolean isBoundTo(View topView) {
+            return topView != null && targetTopRef.get() == topView;
+        }
+
         void invalidateIcon() {
             iconView.invalidate();
+        }
+
+        void invalidateIconIfChanged() {
+            iconView.invalidateIfSourceVisualChanged();
         }
     }
 
     private final class MirrorIconView extends View {
         private WeakReference<ImageView> sourceRef = new WeakReference<>(null);
+        private WeakReference<Drawable> lastDrawableRef = new WeakReference<>(null);
+        private float lastVisualRotation = Float.NaN;
+        private int lastVisualDegree = Integer.MIN_VALUE;
         private final Rect savedBounds = new Rect();
         private final float maxIconPx;
 
@@ -1488,7 +1630,35 @@ final class CameraUiLayoutHooks {
             ImageView prev = sourceRef.get();
             if (prev != source) {
                 sourceRef = new WeakReference<>(source);
+                lastDrawableRef = new WeakReference<>(null);
+                lastVisualRotation = Float.NaN;
+                lastVisualDegree = Integer.MIN_VALUE;
                 invalidate();
+            }
+        }
+
+        void invalidateIfSourceVisualChanged() {
+            ImageView source = sourceRef.get();
+            if (source == null) return;
+            Drawable d = source.getDrawable();
+            if (d != lastDrawableRef.get()) {
+                invalidate();
+                return;
+            }
+            float rot = source.getRotation();
+            if (rot != lastVisualRotation) {
+                invalidate();
+                return;
+            }
+            if (fRotateLottieCurrentDegree != null
+                    && fRotateLottieCurrentDegree.getDeclaringClass().isInstance(source)) {
+                try {
+                    int deg = fRotateLottieCurrentDegree.getInt(source);
+                    if (deg != lastVisualDegree) {
+                        invalidate();
+                    }
+                } catch (Throwable ignored) {
+                }
             }
         }
 
@@ -1516,13 +1686,18 @@ final class CameraUiLayoutHooks {
             float scale = Math.min(maxDim / dw, maxDim / dh);
 
             float rotation = source.getRotation();
+            int currentLottieDeg = Integer.MIN_VALUE;
             if (fRotateLottieCurrentDegree != null
                     && fRotateLottieCurrentDegree.getDeclaringClass().isInstance(source)) {
                 try {
-                    rotation = -fRotateLottieCurrentDegree.getInt(source);
+                    currentLottieDeg = fRotateLottieCurrentDegree.getInt(source);
+                    rotation = -currentLottieDeg;
                 } catch (Throwable ignored) {
                 }
             }
+            lastDrawableRef = new WeakReference<>(drawable);
+            lastVisualRotation = source.getRotation();
+            lastVisualDegree = currentLottieDeg;
 
             boolean isHdrLottie = idHdrLottie != 0 && source.getId() == idHdrLottie;
             float normOffX = 0f;
@@ -1558,7 +1733,7 @@ final class CameraUiLayoutHooks {
                 drawable.setBounds(savedBounds);
             }
 
-            if (drawable instanceof Animatable && ((Animatable) drawable).isRunning()) {
+            if (!activityPaused && isShown() && drawable instanceof Animatable && ((Animatable) drawable).isRunning()) {
                 postInvalidateOnAnimation();
             }
         }
@@ -2200,21 +2375,38 @@ final class CameraUiLayoutHooks {
         return null;
     }
 
+    private static final Object NO_METHOD_SENTINEL = new Object();
+    private static final ConcurrentHashMap<Class<?>, ConcurrentHashMap<String, Object>> NO_ARG_METHOD_CACHE =
+            new ConcurrentHashMap<>();
+
     private static Object invokeNoArg(Object target, String methodName) {
         if (target == null) return null;
-        Class<?> c = target.getClass();
-        while (c != null) {
-            try {
-                Method m = c.getDeclaredMethod(methodName);
-                m.setAccessible(true);
-                return m.invoke(target);
-            } catch (NoSuchMethodException ignored) {
-                c = c.getSuperclass();
-            } catch (Throwable ignored) {
-                return null;
+        Class<?> cls = target.getClass();
+        ConcurrentHashMap<String, Object> classCache = NO_ARG_METHOD_CACHE.computeIfAbsent(
+                cls, k -> new ConcurrentHashMap<>());
+        Object cached = classCache.get(methodName);
+        if (cached == null) {
+            Method found = null;
+            Class<?> c = cls;
+            while (c != null) {
+                try {
+                    Method m = c.getDeclaredMethod(methodName);
+                    m.setAccessible(true);
+                    found = m;
+                    break;
+                } catch (NoSuchMethodException ignored) {
+                    c = c.getSuperclass();
+                }
             }
+            cached = found != null ? found : NO_METHOD_SENTINEL;
+            classCache.putIfAbsent(methodName, cached);
         }
-        return null;
+        if (cached == NO_METHOD_SENTINEL) return null;
+        try {
+            return ((Method) cached).invoke(target);
+        } catch (Throwable ignored) {
+            return null;
+        }
     }
 
     private static Object invoke(Object target, String methodName, Class<?>[] paramTypes, Object... args)

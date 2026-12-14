@@ -15,7 +15,11 @@ final class CameraHooks {
     private volatile boolean systemRotation;
     private boolean readErrorLogged, settingsRead, rotationLogged;
     private final SharedPreferences preferences;
-    private final SharedPreferences.OnSharedPreferenceChangeListener changes = (prefs, key) -> read();
+    private final SharedPreferences.OnSharedPreferenceChangeListener changes = (prefs, key) -> {
+        if (key == null || ModuleSettings.PHOTO_PREVIEW_SYSTEM_ROTATION.equals(key)) {
+            read();
+        }
+    };
     private boolean observing;
 
     CameraHooks(SharedPreferences preferences, BiConsumer<String, Throwable> log) {

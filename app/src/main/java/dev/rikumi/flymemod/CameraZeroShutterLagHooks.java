@@ -491,8 +491,7 @@ final class CameraZeroShutterLagHooks {
                 || offlineGetBytesFromHb == null) {
             return null;
         }
-        try {
-            HardwareBuffer buffer = image.getHardwareBuffer();
+        try (HardwareBuffer buffer = image.getHardwareBuffer()) {
             if (buffer == null) return null;
             Object companion = offlineCompanionField.get(null);
             Object offline = companion == null ? null : offlineGetInstance.invoke(companion);
