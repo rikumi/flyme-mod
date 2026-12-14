@@ -202,8 +202,13 @@ private fun SettingsScreen(
     val preferences = LocalModulePreferences.current
     val requestedCategory = if (requestedPage == "camera") "storage" else requestedPage
     var openCategoryId by remember {
-        mutableStateOf(requestedCategory?.takeIf { page -> page != "hidden_apps" && CATEGORIES.any { it.id == page } })
+        mutableStateOf(
+            requestedCategory?.takeIf { page ->
+                page != "hidden_apps" && (page == ABOUT_PAGE || page == LICENSES_PAGE || CATEGORIES.any { it.id == page })
+            },
+        )
     }
+    var importRefreshKey by remember { mutableIntStateOf(0) }
     var showHiddenAppsMigrationDialog by remember { mutableStateOf(false) }
     val migrateAuthLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult(),
@@ -225,7 +230,9 @@ private fun SettingsScreen(
             showHiddenAppsMigrationDialog = true
         }
     }
-    val onPageBack: () -> Unit = { openCategoryId = null }
+    val onPageBack: () -> Unit = {
+        openCategoryId = if (openCategoryId == LICENSES_PAGE) ABOUT_PAGE else null
+    }
     BackHandler(enabled = openCategoryId != null, onBack = onPageBack)
 
     AnimatedContent(
@@ -243,8 +250,16 @@ private fun SettingsScreen(
         label = "settings_pages",
     ) { pageId ->
         val category = CATEGORIES.firstOrNull { it.id == pageId }
-        if (category == null) {
-            HomeScreen(resumeRequest, onOpenCategory = { id ->
+        if (pageId == ABOUT_PAGE) {
+            AboutScreen(
+                onBack = { openCategoryId = null },
+                onOpenLicenses = { openCategoryId = LICENSES_PAGE },
+                onSettingsImported = { importRefreshKey++ },
+            )
+        } else if (pageId == LICENSES_PAGE) {
+            OpenSourceScreen(onBack = { openCategoryId = ABOUT_PAGE })
+        } else if (category == null) {
+            HomeScreen(resumeRequest + importRefreshKey, onOpenCategory = { id ->
                 if (id == "hidden_apps") {
                     if (ModuleSettings.hasPendingLegacyHiddenAppsMigration(preferences)) {
                         showHiddenAppsMigrationDialog = true
@@ -335,6 +350,15 @@ private fun HomeScreen(resumeRequest: Int, onOpenCategory: (String) -> Unit) {
                         )
                     }
                 }
+            }
+            FluixCard {
+                FluixCategoryRow(
+                    icon = R.drawable.ic_coloros_category_info,
+                    iconForeground = SettingsHomeColors.blueForeground,
+                    colorosIcon = true,
+                    title = "关于",
+                    onClick = { onOpenCategory(ABOUT_PAGE) },
+                )
             }
             Box(Modifier.height(20.dp))
         }

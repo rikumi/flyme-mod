@@ -68,6 +68,11 @@ final class LauncherIconEditHooks {
     }
 
     void install(SignalHooks.Installer installer, Consumer<Method> deoptimize) throws ReflectiveOperationException {
+        try {
+            LauncherIconFileChooser.install(loader, installer, deoptimize);
+        } catch (ReflectiveOperationException | RuntimeException error) {
+            log.accept("Cannot install launcher icon file chooser", error);
+        }
         installer.hook("com.meizu.flyme.launcher.LauncherApplication", "onCreate", chain -> {
             context = ((Context) chain.getThisObject()).getApplicationContext();
             context.registerReceiver(new BroadcastReceiver() {
@@ -238,7 +243,16 @@ final class LauncherIconEditHooks {
                 Bitmap pixels = original == null ? null : (Bitmap) iconPixels.get(original);
                 CharSequence nativeTitle = (CharSequence) title.get(item);
                 String label = nativeTitle == null ? ((ComponentName) component.invoke(item)).getPackageName() : nativeTitle.toString();
-                new LauncherIconEditor((Context) launcher, catalog, settings, iconContour, menuContour, log).show(label, ((ComponentName) component.invoke(item)).getPackageName(), ((ComponentName) component.invoke(item)).flattenToString(), pixels, read(item),
+                android.app.Activity hostActivity = launcher instanceof android.app.Activity a ? a : null;
+                LauncherIconEditor.FileChooser chooser = hostActivity == null ? null : new LauncherIconEditor.FileChooser() {
+                    @Override public void choose(java.util.function.BiConsumer<android.net.Uri, Runnable> result) {
+                        LauncherIconFileChooser.open(hostActivity, this, result);
+                    }
+                    @Override public void cancel() {
+                        LauncherIconFileChooser.cancel(this);
+                    }
+                };
+                new LauncherIconEditor((Context) launcher, catalog, settings, iconContour, menuContour, log, chooser).show(label, ((ComponentName) component.invoke(item)).getPackageName(), ((ComponentName) component.invoke(item)).flattenToString(), pixels, read(item),
                         (edit, done) -> save(item, edit, done));
             } catch (Exception error) {
                 log.accept("Cannot open launcher icon editor", error);

@@ -89,6 +89,11 @@ public final class CameraSettingsBridge extends Application {
         SystemIconPackStore.get(this).rebuild();
     }
 
+    void publishNow() {
+        if (local == null) local = ModuleSettings.preferences(this);
+        publish();
+    }
+
     private void publish() {
         Set<String> gamePackages = new java.util.HashSet<>(local.getStringSet(
                 ModuleSettings.LANDSCAPE_GAME_PACKAGES, java.util.Collections.emptySet()));

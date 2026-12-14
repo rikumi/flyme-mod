@@ -41,8 +41,13 @@ final class LauncherIconEditor {
         Edit(String title, String pack, String drawable) { this(title, pack, drawable, false); }
     }
     interface Save { void save(Edit edit, Runnable finished); }
+    interface FileChooser {
+        void choose(java.util.function.BiConsumer<android.net.Uri, Runnable> result);
+        void cancel();
+    }
     private final Context ctx;
     private final ColorOsIconPackCatalog catalog;
+    private final FileChooser files;
     private final BiConsumer<String, Throwable> log;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService worker = Executors.newFixedThreadPool(2);
@@ -54,8 +59,8 @@ final class LauncherIconEditor {
 
     LauncherIconEditor(Context ctx, ColorOsIconPackCatalog catalog, java.util.function.Consumer<Context> settings,
             java.util.function.BooleanSupplier iconContour, java.util.function.BooleanSupplier menuContour,
-            BiConsumer<String, Throwable> log) {
-        this.ctx = ctx; this.catalog = catalog; this.log = log;
+            BiConsumer<String, Throwable> log, FileChooser files) {
+        this.ctx = ctx; this.catalog = catalog; this.files = files; this.log = log;
         contours = new LauncherIconEditorContour(settings, iconContour, menuContour, log);
         boolean dark = (ctx.getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK)
                 == Configuration.UI_MODE_NIGHT_YES;
@@ -99,6 +104,7 @@ final class LauncherIconEditor {
                 .setNegativeButton("取消", null).setNeutralButton("恢复默认", null)
                 .setPositiveButton("保存", null).create();
         dialog.setOnDismissListener(ignored -> {
+            if (files != null) files.cancel();
             if (activePicker != null) activePicker.dismiss();
             worker.shutdownNow(); images.shutdownNow();
         });
@@ -110,7 +116,7 @@ final class LauncherIconEditor {
                     main.post(() -> {
                         if (!dialog.isShowing()) return;
                         iconArea.setEnabled(true);
-                        if (available.isEmpty()) {
+                        if (available.isEmpty() && files == null) {
                             Toast.makeText(ctx, "未找到图标包", Toast.LENGTH_SHORT).show();
                             return;
                         }
@@ -236,6 +242,65 @@ final class LauncherIconEditor {
         LinearLayout.LayoutParams maskParams = new LinearLayout.LayoutParams(-2, -2);
         maskParams.leftMargin = dp(8);
         packRow.addView(applyMask, maskParams);
+        if (files != null) {
+            try {
+                android.view.Menu menu = (android.view.Menu) toolbarClass.getMethod("getMenu").invoke(toolbar);
+                if (menu != null) {
+                    android.view.MenuItem importFile = menu.add(android.view.Menu.NONE, 0x464946, android.view.Menu.NONE, "选择文件");
+                    android.graphics.drawable.Drawable folder = moduleDrawable(ctx, "icon_editor_coui_folder");
+                    if (folder != null) {
+                        folder = folder.mutate();
+                        folder.setTint(foreground);
+                        importFile.setIcon(folder);
+                    }
+                    importFile.setShowAsAction(android.view.MenuItem.SHOW_AS_ACTION_ALWAYS);
+                    importFile.setOnMenuItemClickListener(item -> {
+                        Toast.makeText(ctx, "建议选择方形图标文件", Toast.LENGTH_SHORT).show();
+                        importFile.setEnabled(false);
+                        try {
+                            files.choose((uri, finishProxy) -> {
+                                if (!dialog.isShowing()) {
+                                    if (finishProxy != null) main.post(finishProxy);
+                                    return;
+                                }
+                                if (uri == null) {
+                                    importFile.setEnabled(true);
+                                    if (finishProxy != null) main.post(finishProxy);
+                                    return;
+                                }
+                                boolean mask = applyMask.isChecked();
+                                worker.execute(() -> {
+                                    try {
+                                        String fileName = ColorOsIconPackCatalog.saveCustomImage(ctx, uri);
+                                        main.post(() -> {
+                                            if (finishProxy != null) finishProxy.run();
+                                            if (!dialog.isShowing()) return;
+                                            selection.select(
+                                                    new ColorOsIconPackCatalog.Pack(ColorOsIconPackCatalog.CUSTOM_FILE_PACK, "自定义图片"),
+                                                    new ColorOsIconPackCatalog.Entry(fileName, "自定义图片"),
+                                                    mask);
+                                            dialog.dismiss();
+                                        });
+                                    } catch (Exception error) {
+                                        main.post(() -> {
+                                            if (finishProxy != null) finishProxy.run();
+                                            if (dialog.isShowing()) importFile.setEnabled(true);
+                                        });
+                                        error("加载图标失败", error);
+                                    }
+                                });
+                            });
+                        } catch (Exception error) {
+                            importFile.setEnabled(true);
+                            error("打开图标选择器失败", error);
+                        }
+                        return true;
+                    });
+                }
+            } catch (ReflectiveOperationException | RuntimeException error) {
+                log.accept("Cannot add custom image picker menu item", error);
+            }
+        }
         EditText search = new EditText(ctx);
         search.setSingleLine(true);
         search.setTextColor(foreground); search.setHintTextColor(muted);
@@ -303,6 +368,8 @@ final class LauncherIconEditor {
             @Override public void afterTextChanged(Editable value) {}
         });
         dialog.setOnDismissListener(ignored -> {
+            packPopup.dismiss();
+            if (files != null) files.cancel();
             generation[0]++; main.removeCallbacks(filter); activePicker = null;
         });
         matching.setOnItemClickListener((parent, view, position, id) -> {
@@ -382,6 +449,10 @@ final class LauncherIconEditor {
             packPopup.dismiss();
         });
         packs.setAdapter(packAdapter);
+        if (available.isEmpty()) {
+            packs.setVisibility(View.INVISIBLE);
+            status.setText("未找到图标包，可点击右上角导入图片");
+        }
     }
 
     private final class IconAdapter extends BaseAdapter {
@@ -430,6 +501,15 @@ final class LauncherIconEditor {
         int id = context.getResources().getIdentifier(name, "drawable", context.getPackageName());
         if (id == 0) throw new IllegalStateException("Missing Flyme drawable " + name);
         return context.getDrawable(id);
+    }
+    private static android.graphics.drawable.Drawable moduleDrawable(Context context, String name) {
+        try {
+            Context module = context.createPackageContext("dev.rikumi.flymemod", 0);
+            int id = module.getResources().getIdentifier(name, "drawable", "dev.rikumi.flymemod");
+            return id == 0 ? null : module.getDrawable(id);
+        } catch (Exception ignored) {
+            return null;
+        }
     }
     private TextView text(String value, float size, int color) {
         TextView view = new TextView(ctx); view.setText(value); view.setTextSize(size); view.setTextColor(color); return view;

@@ -75,6 +75,7 @@ internal object SystemFontStore {
     class NotColorEmojiFontException : IllegalArgumentException()
     private val slots = listOf(SystemFontHooks.ZH, SystemFontHooks.LATIN, SystemFontHooks.MONO, SystemFontHooks.EMOJI)
     fun isFont(key: String) = key in slots
+    fun sourcePathKey(key: String) = "${key}_source_path"
     fun customIndex(key: String) = when (key) {
         SystemFontHooks.ZH -> 2
         SystemFontHooks.LATIN -> 3
@@ -130,7 +131,7 @@ internal object SystemFontStore {
         // The stock emoji font needs no imported file. Keep the reset locally
         // while disconnected; onServiceBind queues sync on this same executor.
         if (key == SystemFontHooks.EMOJI && value == 0 && connectedService == null) {
-            check(ModuleSettings.preferences(context).edit().putInt(key, value).commit())
+            check(ModuleSettings.preferences(context).edit().putInt(key, value).remove(sourcePathKey(key)).commit())
             return
         }
         if (key == SystemFontHooks.EMOJI && value == SystemFontHooks.DEFAULT_EMOJI) {
@@ -139,7 +140,7 @@ internal object SystemFontStore {
             val remote = service.getRemotePreferences(SystemFontHooks.PREFS)
             FontOperation.current()?.beginApplying()
             check(remote.edit().putInt(key, value).remove(key + "_file").putString("native_manifest", manifest).commit()) { "Cannot save font settings" }
-            check(ModuleSettings.preferences(context).edit().putInt(key, value).commit())
+            check(ModuleSettings.preferences(context).edit().putInt(key, value).remove(sourcePathKey(key)).commit())
             SystemFontMounts.schedule(context, service, manifest)
             SystemFontMounts.awaitPending(context)
             return
@@ -215,7 +216,8 @@ internal object SystemFontStore {
                 "Cannot save font settings"
             }
             committed = true
-            check(ModuleSettings.preferences(context).edit().putInt(key, customIndex(key)).commit())
+            check(ModuleSettings.preferences(context).edit().putInt(key, customIndex(key))
+                .putString(sourcePathKey(key), uri.toString()).commit())
             SystemFontMounts.schedule(context, service, manifest)
             if (oldFile != null && oldFile != name) runCatching { service.deleteRemoteFile(oldFile) }
         } finally {
@@ -258,5 +260,67 @@ internal object SystemFontStore {
             }
         }
         return name
+    }
+
+    @Synchronized
+    fun restoreBackup(context: Context, values: Map<String, Any>, services: List<XposedService>) {
+        val prefs = ModuleSettings.preferences(context)
+        val editor = prefs.edit()
+        for ((key, value) in values) {
+            when {
+                isFont(key) && value is Int -> editor.putInt(key, value)
+                key.endsWith("_source_path") && value is String -> editor.putString(key, value)
+            }
+        }
+        check(editor.commit()) { "Cannot restore font preferences" }
+        for (key in slots) {
+            val requested = values[key] as? Int ?: continue
+            if (requested != customIndex(key)) continue
+            val source = values[sourcePathKey(key)] as? String
+            val restored = source?.let {
+                runCatching { importBackupFile(context, key, Uri.parse(it)) }
+                    .onFailure { error -> FontFailureLog.record("custom font source unavailable for $key", error) }
+                    .isSuccess
+            } == true || cache(context, key).isFile
+            if (!restored) {
+                val fallback = defaultLocalChoice(key)
+                prefs.edit().putInt(key, fallback).remove(sourcePathKey(key)).commit()
+            }
+        }
+        for (service in services) sync(context, service)
+        if (services.isNotEmpty()) SystemFontMounts.awaitPending(context)
+    }
+
+    private fun defaultLocalChoice(key: String) = when (key) {
+        SystemFontHooks.EMOJI -> SystemFontHooks.DEFAULT_EMOJI
+        SystemFontHooks.MONO -> -1
+        else -> 0
+    }
+
+    private fun importBackupFile(context: Context, key: String, uri: Uri) {
+        val temporary = File.createTempFile("restore-", ".font", directory(context))
+        try {
+            context.contentResolver.openInputStream(uri).use { input ->
+                requireNotNull(input) { "Font source is unavailable" }
+                FileOutputStream(temporary).use { output -> input.copyTo(output); output.fd.sync() }
+            }
+            val faces = FontFileInfo.read(temporary)
+            if (key == SystemFontHooks.MONO && faces.none { it.monospace }) throw NotMonospaceFontException()
+            if (key == SystemFontHooks.EMOJI && faces.none { it.color }) throw NotColorEmojiFontException()
+            for (face in faces) Font.Builder(temporary).setTtcIndex(face.index).build()
+            val current = cache(context, key)
+            val backup = if (current.isFile) File.createTempFile("backup-", ".font", directory(context)) else null
+            if (backup != null) current.copyTo(backup, overwrite = true)
+            try {
+                check(temporary.renameTo(current)) { "Cannot save font" }
+            } catch (error: Throwable) {
+                if (backup != null && backup.isFile) backup.renameTo(current)
+                throw error
+            } finally {
+                backup?.delete()
+            }
+        } finally {
+            temporary.delete()
+        }
     }
 }

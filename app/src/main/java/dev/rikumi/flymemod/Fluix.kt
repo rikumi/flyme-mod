@@ -196,7 +196,7 @@ private val FLUIX_GROUP_HMARGIN = 16.dp
 private val FLUIX_CARD_BOTTOM_GAP = 16.dp
 
 // 分割线两端距离 group 边界的内缩。
-private val FLUIX_DIVIDER_INSET = 16.dp
+internal val FLUIX_DIVIDER_INSET = 16.dp
 
 // 子页面列表项内边距；紧凑行统一控制无图标偏好项、下拉项和并排操作项的高度。
 internal val FLUIX_ROW_HPADDING = 20.dp
@@ -238,15 +238,15 @@ private val FLUIX_CATEGORY_ICON = 40.dp
 private val FLUIX_CATEGORY_ICON_GAP = 10.dp
 private val FLUIX_HOME_CATEGORY_ROW_HPADDING = 12.dp
 // 首页分类与启动入口共用行尾边距，使相同尺寸的箭头对齐。
-private val FLUIX_HOME_CHEVRON_END_PADDING = FLUIX_HOME_CATEGORY_ROW_HPADDING
+internal val FLUIX_HOME_CHEVRON_END_PADDING = FLUIX_HOME_CATEGORY_ROW_HPADDING
 private val FLUIX_HOME_CATEGORY_ROW_VPADDING = 10.dp
 private val FLUIX_HOME_CATEGORY_ROW_MIN_HEIGHT = 60.dp
 
 // 分类入口行右侧"进入子菜单"箭头尺寸: 明显小于左侧分类图标, 只作指示不抢视觉。
-private val FLUIX_CATEGORY_CHEVRON = 16.dp
+internal val FLUIX_CATEGORY_CHEVRON = 16.dp
 
 // 该箭头在 onSurfaceVariantSummary 之上再压低不透明度, 进一步弱化。
-private const val FLUIX_CATEGORY_CHEVRON_ALPHA = 0.6f
+internal const val FLUIX_CATEGORY_CHEVRON_ALPHA = 0.6f
 
 // 分类入口行右侧副标题与标题/箭头之间的间隔。
 private val FLUIX_CATEGORY_SUBTITLE_GAP = 2.dp

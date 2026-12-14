@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="about_title">關於</string>
+    <string name="about_developer">開發者</string>
+    <string name="about_source">專案原始碼</string>
+    <string name="about_feedback">問題回報</string>
+    <string name="about_feedback_summary">因工作因素，回報的問題將不定期處理</string>
+    <string name="about_sister_project">姊妹專案</string>
+    <string name="about_floating_lyrics">懸浮窗歌詞</string>
+    <string name="about_open_source">開源元件</string>
+    <string name="about_cannot_open_link">無法開啟連結</string>
+    <string name="settings_backup">設定備份</string>
+    <string name="settings_export">匯出設定</string>
+    <string name="settings_import">匯入設定</string>
+    <string name="settings_backup_success">操作成功</string>
+    <string name="settings_backup_failed">操作失敗：%1$s</string>
+</resources>
