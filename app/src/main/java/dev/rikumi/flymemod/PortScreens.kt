@@ -13,7 +13,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
@@ -83,8 +83,9 @@ internal fun HiddenNotificationsScreen(context: Context, onBack: () -> Unit) {
             val entries = state.entries.filter { it.hidden == hidden }
             item { FluixSmallTitle(context.getString(if (hidden) R.string.hidden_notifications_hidden else R.string.hidden_notifications_visible)) }
             if (state.loaded && entries.isEmpty()) item { FluixSmallTitle(context.getString(if (hidden) R.string.hidden_notifications_no_hidden else R.string.hidden_notifications_no_visible)) }
-            items(entries, key = { it.key }) { entry ->
-                FluixCard {
+            itemsIndexed(entries, key = { _, entry -> entry.key }) { index, entry ->
+                FluixCardRow(first = index == 0, last = index == entries.lastIndex) {
+                    if (index > 0) FluixItemDivider()
                     HiddenNotificationRow(context, entry, state.busyKey == null,
                         state.busyKey == entry.key) { HiddenNotificationsService.toggle(entry) }
                 }

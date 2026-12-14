@@ -80,6 +80,8 @@ class HiddenNotificationsService : NotificationListenerService() {
     companion object {
         internal const val HIDE_DURATION_MS = 31_536_000_000L
         internal const val RESTORE_DURATION_MS = 100L
+        internal const val SELECT_INPUT_METHOD_KEY = "-1|android|8|null|1000"
+        internal const val SELECT_INPUT_METHOD_CHANNEL = "VIRTUAL_KEYBOARD"
         private var instance: HiddenNotificationsService? = null
         private val mutableState = MutableStateFlow(HiddenNotificationsState())
         internal val state: StateFlow<HiddenNotificationsState> = mutableState.asStateFlow()
@@ -155,7 +157,7 @@ class HiddenNotificationsService : NotificationListenerService() {
 
     override fun onNotificationPosted(sbn: StatusBarNotification) {
         contents.record(sbn.key, HiddenNotificationContents.extract(sbn.notification, sbn.postTime))
-        if (sbn.packageName == "android" && sbn.isOngoing && sbn.key in hiddenSystemKeys) {
+        if (sbn.packageName == "android" && (sbn.isOngoing || sbn.key == SELECT_INPUT_METHOD_KEY) && sbn.key in hiddenSystemKeys) {
             work.launch {
                 operations.withLock {
                     if (instance === this@HiddenNotificationsService && sbn.key in hiddenSystemKeys) {
@@ -199,6 +201,7 @@ class HiddenNotificationsService : NotificationListenerService() {
 
     private suspend fun readEntries(
         forgetKey: String? = null,
+        rememberHiddenEntry: HiddenNotificationEntry? = null,
         refreshSystemHistory: Boolean = false,
     ): List<HiddenNotificationEntry> {
         check(instance === this)
@@ -274,7 +277,12 @@ class HiddenNotificationsService : NotificationListenerService() {
                 systemChannels = runCatching { HiddenNotificationChannels.read() }
                     .onFailure { AppLog.log("notification channel read failed: $it") }.getOrDefault(emptyMap())
             }
-            val merged = mergeHiddenNotificationEntries(all.values.toList(), previous + missing, forgetKey).map { item ->
+            val extras = buildList {
+                addAll(previous)
+                addAll(missing)
+                if (rememberHiddenEntry != null) add(rememberHiddenEntry.copy(hidden = true, posted = false))
+            }
+            val mergedBase = mergeHiddenNotificationEntries(all.values.toList(), extras, forgetKey).map { item ->
                 val last = contents.lookup(item.key)
                 val content = if (last == null) item else item.copy(
                     title = last.title.ifBlank { item.title }, text = last.text.ifBlank { item.text })
@@ -286,9 +294,37 @@ class HiddenNotificationsService : NotificationListenerService() {
                 val channel = ids.firstNotNullOfOrNull { id ->
                     systemChannels?.get(Triple(item.packageName, user, id))?.let { id to it }
                 }
-                content.copy(channelId = channel?.first ?: item.channelId.ifBlank { ids.firstOrNull().orEmpty() },
-                    channelName = if (item.posted) item.channelName.ifBlank { channel?.second.orEmpty() }
-                        else channel?.second ?: item.channelName)
+                val resolvedChannelId = channel?.first ?: item.channelId.ifBlank { ids.firstOrNull().orEmpty() }
+                val defaultImeChannel = if (isSelectInputMethodEntry(content))
+                    getString(R.string.hidden_notifications_channel_virtual_keyboard) else ""
+                val resolvedChannelName = (if (item.posted) item.channelName.ifBlank { channel?.second.orEmpty() }
+                    else channel?.second ?: item.channelName).ifBlank { defaultImeChannel }
+                val resolvedTitle = if (content.title.isBlank() && isSelectInputMethodEntry(content))
+                    selectInputMethodTitle(this@HiddenNotificationsService) else content.title
+                content.copy(title = resolvedTitle, channelId = resolvedChannelId, channelName = resolvedChannelName)
+            }
+            val merged = if (mergedBase.any { isSelectInputMethodEntry(it) }) {
+                mergedBase
+            } else {
+                val (appName, icon) = application("android", 1000)
+                val user = android.os.Process.myUid() / 100000
+                val imeChannelName = systemChannels?.get(Triple("android", user, SELECT_INPUT_METHOD_CHANNEL))
+                    ?.takeIf { it.isNotBlank() }
+                    ?: getString(R.string.hidden_notifications_channel_virtual_keyboard)
+                mergedBase + HiddenNotificationEntry(
+                    key = SELECT_INPUT_METHOD_KEY,
+                    packageName = "android",
+                    appName = appName,
+                    title = selectInputMethodTitle(this@HiddenNotificationsService),
+                    text = "",
+                    icon = icon,
+                    hidden = false,
+                    ongoing = true,
+                    postTime = 0L,
+                    posted = false,
+                    channelId = SELECT_INPUT_METHOD_CHANNEL,
+                    channelName = imeChannelName,
+                )
             }
             val retained = merged.filter { it.hidden && it.key != forgetKey }
                 .map { it.copy(text = "", posted = false) }
@@ -306,7 +342,7 @@ class HiddenNotificationsService : NotificationListenerService() {
             merged
         }
         check(instance === this)
-        entries.filter { it.hidden && it.ongoing && it.packageName == "android" }
+        entries.filter { it.hidden && (it.ongoing || isSelectInputMethodEntry(it)) && it.packageName == "android" }
             .forEach { hiddenSystemKeys.add(it.key) }
         mutableState.value = mutableState.value.copy(loaded = true, entries = entries)
         return entries
@@ -317,7 +353,14 @@ class HiddenNotificationsService : NotificationListenerService() {
         if (current.hidden == hidden) return
         if (!hidden) hiddenSystemKeys.remove(key)
         if (!current.posted) {
-            check(!hidden)
+            if (hidden) {
+                hiddenSystemKeys.add(key)
+                runCatching {
+                    withContext(Dispatchers.IO) { snoozeNotification(key, HIDE_DURATION_MS) }
+                }
+                readEntries(rememberHiddenEntry = current)
+                return
+            }
             withContext(Dispatchers.IO) {
                 if (systemHistory.orEmpty().any { it.key == key }) {
                     systemHistory = HiddenNotificationSnoozes.restore(key, android.os.Process.myUid() / 100000)

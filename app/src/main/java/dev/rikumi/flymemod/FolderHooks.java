@@ -9,6 +9,7 @@ import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.RelativeLayout;
+import java.lang.ref.WeakReference;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
@@ -21,6 +22,7 @@ import java.util.WeakHashMap;
 import java.util.IdentityHashMap;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
 import io.github.libxposed.api.XposedInterface;
 
 final class FolderHooks {
@@ -33,14 +35,23 @@ final class FolderHooks {
     private static final int COLUMNS = 3;
     private static final int ROWS = 4;
     private static final int PAGE_SIZE = COLUMNS * ROWS;
+    private static final float MAX_DRAG_PAGES_PER_SEC = 3.8f;
+    private static final float MAX_SNAP_PAGES_PER_SEC = 3.5f;
+    private static final int MIN_REVERSAL_SNAP_MS = 180;
+    private static final int MAX_SNAP_MS = 420;
+    private static final float FOLDER_EASE_TIME_SEC = 0.050f;
     private final ClassLoader loader;
     private final Installer installer;
     private final BooleanSupplier paging;
     private final BooleanSupplier center;
+    private final Consumer<Method> deoptimize;
     // Preview organizers retain their own geometry; only open-folder organizers change.
     private final Map<Object, Boolean> organizers = Collections.synchronizedMap(new WeakHashMap<>());
     private final Map<View, IndicatorState> indicators = new WeakHashMap<>();
     private final Map<ViewGroup, HiddenPages> animationPages = new WeakHashMap<>();
+    private final Map<View, ScrollRateState> scrollRates = new WeakHashMap<>();
+    private final ThreadLocal<Boolean> inFolderTouchMove = new ThreadLocal<>();
+    private final ThreadLocal<Boolean> dispatchingSmoothedScroll = new ThreadLocal<>();
     private final ThreadLocal<Map<Object, Integer>> pageOverrides = new ThreadLocal<>();
     private final ThreadLocal<Object> closingFolder = new ThreadLocal<>();
     private static final ConcurrentHashMap<FieldKey, Field> fieldCache = new ConcurrentHashMap<>();
@@ -59,11 +70,59 @@ final class FolderHooks {
         IndicatorState(View view) { this.view = view; }
     }
 
+    private static final class ScrollRateState {
+        final RateLimitedSmoother smoother = new RateLimitedSmoother(0.5f, FOLDER_EASE_TIME_SEC);
+        float targetX;
+        boolean initialized;
+
+        void snapToCurrent(View pager) {
+            int cur = pager.getScrollX();
+            targetX = cur;
+            smoother.snap(pager, cur);
+            initialized = true;
+        }
+
+        void reset(View pager) {
+            smoother.cancel(pager);
+            initialized = false;
+            targetX = 0f;
+        }
+    }
+
+    private float clampFolderScroll(View pager, float candidate) {
+        try {
+            int min = (Integer) field(pager, "mMinScroll");
+            int max = (Integer) field(pager, "mMaxScroll");
+            if (max >= min) {
+                return Math.max(min, Math.min(max, candidate));
+            }
+        } catch (ReflectiveOperationException ignored) {}
+        return candidate;
+    }
+
+    private boolean isOutwardAtBoundary(View pager, int curX, int delta) {
+        if (delta == 0) return false;
+        try {
+            int min = (Integer) field(pager, "mMinScroll");
+            int max = (Integer) field(pager, "mMaxScroll");
+            if (max >= min) {
+                return (curX >= max && delta > 0) || (curX <= min && delta < 0);
+            }
+        } catch (ReflectiveOperationException ignored) {}
+        return false;
+    }
+
     FolderHooks(ClassLoader loader, Installer installer, BooleanSupplier paging, BooleanSupplier center) {
+        this(loader, installer, paging, center, ignored -> {});
+    }
+
+    FolderHooks(ClassLoader loader, Installer installer, BooleanSupplier paging, BooleanSupplier center,
+                Consumer<Method> deoptimize) {
         this.loader = loader;
         this.installer = installer;
         this.paging = paging;
         this.center = center;
+        this.deoptimize = deoptimize == null ? ignored -> {} : deoptimize;
     }
 
     void install() throws ReflectiveOperationException {
@@ -97,13 +156,144 @@ final class FolderHooks {
         for (String method : new String[]{"onTouchEvent", "onInterceptTouchEvent"}) {
             String gate = method.equals("onTouchEvent") ? "needOverOnTouchEvent" : "needOverOnInterceptTouchEvent";
             installer.hook("com.android.launcher3.PagedView", method, chain -> {
-                if (paging.getAsBoolean() && pagerType.isInstance(chain.getThisObject())) {
-                    setField(chain.getThisObject(), gate, false);
+                Object target = chain.getThisObject();
+                boolean isFolderPager = paging.getAsBoolean() && pagerType.isInstance(target);
+                if (isFolderPager) {
+                    setField(target, gate, false);
+                }
+                if (!isFolderPager) {
+                    return chain.proceed();
+                }
+                View pager = (View) target;
+                MotionEvent event = (MotionEvent) chain.getArg(0);
+                int action = event.getActionMasked();
+                if (!method.equals("onTouchEvent")) {
+                    if (action == MotionEvent.ACTION_DOWN) {
+                        ScrollRateState state = scrollRates.get(pager);
+                        if (state != null) state.reset(pager);
+                    }
+                    Object intercepted = chain.proceed();
+                    if (Boolean.TRUE.equals(intercepted)) {
+                        ScrollRateState state = scrollRates.computeIfAbsent(pager, ignored -> new ScrollRateState());
+                        state.snapToCurrent(pager);
+                    }
+                    return intercepted;
+                }
+                if (action == MotionEvent.ACTION_DOWN) {
+                    ScrollRateState state = scrollRates.computeIfAbsent(pager, ignored -> new ScrollRateState());
+                    state.snapToCurrent(pager);
+                    return chain.proceed();
+                }
+                if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+                    ScrollRateState state = scrollRates.get(pager);
+                    if (state != null) state.reset(pager);
+                    return chain.proceed();
+                }
+                if (action == MotionEvent.ACTION_MOVE) {
+                    Boolean prev = inFolderTouchMove.get();
+                    inFolderTouchMove.set(Boolean.TRUE);
+                    try {
+                        return chain.proceed();
+                    } finally {
+                        if (prev == null) inFolderTouchMove.remove();
+                        else inFolderTouchMove.set(prev);
+                    }
                 }
                 return chain.proceed();
             }, MotionEvent.class);
             installer.hook(FLYME + "MzFolderScrollView", method, chain ->
                     paging.getAsBoolean() ? false : chain.proceed(), MotionEvent.class);
+        }
+        installer.hook("com.android.launcher3.PagedView", "scrollTo", chain -> {
+            Object target = chain.getThisObject();
+            if (!paging.getAsBoolean() || !pagerType.isInstance(target)
+                    || Boolean.TRUE.equals(dispatchingSmoothedScroll.get())
+                    || !Boolean.TRUE.equals(inFolderTouchMove.get())) {
+                return chain.proceed();
+            }
+            View pager = (View) target;
+            if (!pager.isAttachedToWindow()) return chain.proceed();
+            int width = pager.getWidth();
+            if (width <= 0) return chain.proceed();
+            int requestedX = (Integer) chain.getArg(0);
+            int y = (Integer) chain.getArg(1);
+            ScrollRateState state = scrollRates.computeIfAbsent(pager, ignored -> new ScrollRateState());
+            int curX = pager.getScrollX();
+            // If native Scroller moved scrollX while our smoother was idle, re-sync from real scrollX
+            // so starting a drag from an icon on the last/first page never replays an old scroll.
+            if (!state.initialized
+                    || (!state.smoother.isSettling() && Math.abs(state.smoother.current() - curX) > 2f)) {
+                state.snapToCurrent(pager);
+            }
+            int delta = requestedX - curX;
+            if (!state.smoother.isSettling() && isOutwardAtBoundary(pager, curX, delta)) {
+                state.snapToCurrent(pager);
+                return chain.proceed();
+            }
+            float pendingDiff = state.targetX - curX;
+            // Reversing drag direction mid-flight pivots immediately from the current smoothed position.
+            float base = (delta != 0 && pendingDiff != 0f && Math.signum(delta) != Math.signum(pendingDiff))
+                    ? curX : state.targetX;
+            state.targetX = clampFolderScroll(pager, base + delta);
+            if (!state.smoother.isSettling() && Math.abs(state.targetX - curX) <= 1f) {
+                state.snapToCurrent(pager);
+                return chain.proceed();
+            }
+            float maxRatePx = width * MAX_DRAG_PAGES_PER_SEC;
+            WeakReference<View> ref = new WeakReference<>(pager);
+            float smoothed = state.smoother.update(pager, state.targetX, maxRatePx, () -> {
+                View host = ref.get();
+                if (host == null || !host.isAttachedToWindow() || !paging.getAsBoolean()) {
+                    state.smoother.cancel(host);
+                    return;
+                }
+                Boolean prev = dispatchingSmoothedScroll.get();
+                dispatchingSmoothedScroll.set(Boolean.TRUE);
+                try {
+                    host.scrollTo(Math.round(state.smoother.current()), host.getScrollY());
+                } finally {
+                    if (prev == null) dispatchingSmoothedScroll.remove();
+                    else dispatchingSmoothedScroll.set(prev);
+                }
+            });
+            return chain.proceed(new Object[]{Math.round(smoothed), y});
+        }, int.class, int.class);
+        installer.hook("com.android.launcher3.PagedView", "snapToPage", chain -> {
+            Object target = chain.getThisObject();
+            if (!paging.getAsBoolean() || !pagerType.isInstance(target)) {
+                return chain.proceed();
+            }
+            View pager = (View) target;
+            boolean immediate = (Boolean) chain.getArg(3);
+            ScrollRateState state = scrollRates.get(pager);
+            if (immediate) {
+                if (state != null) state.reset(pager);
+                return chain.proceed();
+            }
+            // Stop drag smoother and mark uninitialized so native Scroller owns scrollX cleanly
+            // without leaving a stale mid-flight coordinate for the next touch gesture.
+            if (state != null) state.reset(pager);
+            int delta = Math.abs((Integer) chain.getArg(1));
+            int duration = (Integer) chain.getArg(2);
+            int width = pager.getWidth();
+            if (width > 0 && delta > 0) {
+                int rateFloor = Math.round((delta / (width * MAX_SNAP_PAGES_PER_SEC)) * 1000f);
+                int minDuration = Math.max(MIN_REVERSAL_SNAP_MS, rateFloor);
+                int clamped = Math.min(MAX_SNAP_MS, Math.max(duration, minDuration));
+                if (clamped != duration) {
+                    Object[] args = chain.getArgs().toArray();
+                    args[2] = clamped;
+                    return chain.proceed(args);
+                }
+            }
+            return chain.proceed();
+        }, int.class, int.class, int.class, boolean.class);
+        for (Method m : type("com.android.launcher3.PagedView").getDeclaredMethods()) {
+            String mn = m.getName();
+            if (mn.equals("scrollTo") || mn.equals("snapToPage") || mn.equals("snapToDestination")
+                    || mn.equals("onTouchEvent") || mn.contains("onTouchEvent")) {
+                deoptimize.accept(m);
+            }
         }
         installer.hook("com.android.launcher3.PagedView", "requestDisallowInterceptTouchEvent", chain -> {
             if (paging.getAsBoolean() && pagerType.isInstance(chain.getThisObject())) {
@@ -289,6 +479,8 @@ final class FolderHooks {
         }, Rect.class, Rect.class, int.class);
 
         installer.hook(FOLDER + "FolderPagedView", "arrangeChildren", chain -> {
+            ScrollRateState state = scrollRates.get(chain.getThisObject());
+            if (state != null) state.reset((View) chain.getThisObject());
             Object result = chain.proceed();
             if (paging.getAsBoolean()) updateIndicator((ViewGroup) chain.getThisObject());
             return result;
@@ -307,6 +499,8 @@ final class FolderHooks {
             Animator animator = (Animator) chain.proceed();
             if (!paging.getAsBoolean()) return animator;
             ViewGroup pager = (ViewGroup) field(chain.getThisObject(), "mContent");
+            ScrollRateState rateState = scrollRates.get(pager);
+            if (rateState != null) rateState.reset(pager);
             // Hide before Flyme seeks to the first animation frame, not just at start.
             HiddenPages old = animationPages.remove(pager);
             if (old != null) old.restore();

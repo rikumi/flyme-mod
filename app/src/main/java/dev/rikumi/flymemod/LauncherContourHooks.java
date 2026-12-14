@@ -49,6 +49,7 @@ final class LauncherContourHooks {
     private final RectF scratchRectF = new RectF();
     private final Matrix scratchTransform = new Matrix();
     private final Matrix scratchInverse = new Matrix();
+    private LauncherMenuPillHooks menuPillHooks;
     private ContentObserver observer;
 
     LauncherContourHooks(ClassLoader loader, Consumer<Context> settings, BooleanSupplier folder,
@@ -150,6 +151,12 @@ final class LauncherContourHooks {
         installer.hook(WIDGET, "updateAppWidget", chain -> {
             masks.remove((View) chain.getThisObject()); return chain.proceed();
         }, android.widget.RemoteViews.class);
+        try {
+            menuPillHooks = new LauncherMenuPillHooks(loader, menu, menuRadius, log);
+            menuPillHooks.install(loader, installer, deoptimize);
+        } catch (ReflectiveOperationException | RuntimeException error) {
+            log.accept("Cannot initialize launcher menu pill hooks", error);
+        }
         installer.hook(POPUP, "onLayout", chain -> {
             Object result = chain.proceed();
             View host = (View) chain.getThisObject();
@@ -160,6 +167,7 @@ final class LauncherContourHooks {
             contour.setBounds(0, 0, host.getWidth(), host.getHeight());
             track(host);
             suppressArrow(host, false);
+            if (menuPillHooks != null) menuPillHooks.syncPopup(host);
             if (alignment.getAsBoolean()) alignFolderMenu(host);
             return result;
         }, boolean.class, int.class, int.class, int.class, int.class);
@@ -172,6 +180,7 @@ final class LauncherContourHooks {
             Object result = chain.proceed();
             View popup = (View) springPopup.get(chain.getThisObject());
             track(popup); suppressArrow(popup, true);
+            if (menuPillHooks != null) menuPillHooks.syncPopup(popup);
             return result;
         });
         installer.hook(POPUP, "addArrow", chain -> {
@@ -279,7 +288,11 @@ final class LauncherContourHooks {
                 settings.accept(ctx); masks.clear(); nextMaskScan.clear(); iconMasks.clear();
                 for (View view : new ArrayList<>(hosts)) if (view != null) {
                     if (arrow.getDeclaringClass().isInstance(view)) {
-                        try { suppressArrow(view, false); if (view.isAttachedToWindow()) reorient.invoke(view); }
+                        try {
+                            suppressArrow(view, false);
+                            if (menuPillHooks != null) menuPillHooks.syncPopup(view);
+                            if (view.isAttachedToWindow()) reorient.invoke(view);
+                        }
                         catch (ReflectiveOperationException e) { report(view, e); }
                     }
                     view.invalidate();

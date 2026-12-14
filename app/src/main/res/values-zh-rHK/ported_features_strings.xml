@@ -28,6 +28,8 @@
     <string name="hidden_notifications_fallback_flashlight">手電筒</string>
     <string name="hidden_notifications_fallback_xposed_running">LSPosed 狀態</string>
     <string name="hidden_notifications_fallback_xposed_updated">模組更新完成</string>
+    <string name="hidden_notifications_fallback_select_ime">選擇輸入法</string>
+    <string name="hidden_notifications_channel_virtual_keyboard">虛擬鍵盤</string>
     <string name="hidden_notifications_channel">%1$s（%2$s）</string>
     <string name="hidden_notifications_unknown_channel">未知頻道</string>
     <string name="ui_font_emoji_noto_3d">Noto 3D</string>
