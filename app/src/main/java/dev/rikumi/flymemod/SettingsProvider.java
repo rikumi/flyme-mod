@@ -222,6 +222,7 @@ public final class SettingsProvider extends ContentProvider {
         columns.add(ModuleSettings.COMBINED_NOTIFICATION_WIDTH);
         columns.add(ModuleSettings.NETWORK_CARD_FOLD_MODE);
         columns.add(ModuleSettings.FIX_MEDIA_SWIPE);
+        columns.add(ModuleSettings.BRIGHTNESS_ICON_AUTO_TOGGLE);
         columns.add(ModuleSettings.EARPHONE_NOISE_CONTROL);
         columns.add(ModuleSettings.HEYMELODY_NOISE_CONTROL);
         columns.add(ModuleSettings.NOTIFICATION_SWIPE_SEGMENTS);
@@ -414,6 +415,7 @@ public final class SettingsProvider extends ContentProvider {
         values.add(prefs.getBoolean(ModuleSettings.COMBINED_NOTIFICATION_WIDTH, false) ? 1 : 0);
         values.add(ModuleSettings.networkCardFoldMode(prefs));
         values.add(prefs.getBoolean(ModuleSettings.FIX_MEDIA_SWIPE, false) ? 1 : 0);
+        values.add(prefs.getBoolean(ModuleSettings.BRIGHTNESS_ICON_AUTO_TOGGLE, false) ? 1 : 0);
         values.add(prefs.getBoolean(ModuleSettings.EARPHONE_NOISE_CONTROL, false) ? 1 : 0);
         values.add(prefs.getBoolean(ModuleSettings.HEYMELODY_NOISE_CONTROL, false) ? 1 : 0);
         values.add(prefs.getBoolean(ModuleSettings.NOTIFICATION_SWIPE_SEGMENTS, false) ? 1 : 0);

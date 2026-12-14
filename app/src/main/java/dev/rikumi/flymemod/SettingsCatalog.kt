@@ -168,6 +168,9 @@ internal val SETTINGS_GROUPS: Map<String, List<SettingsGroup>> = mapOf(
             SwitchItem(ModuleSettings.COMBINED_COLLAPSE_FIX, "修复合并控制中心上拉动画起始位置"),
             SwitchItem(ModuleSettings.COMBINED_EMPTY_SHADE_KEEP_OPEN, "合并控制中心清空通知后保持开启"),
         )),
+        SettingsGroup("亮度调节设置", listOf(
+            SwitchItem(ModuleSettings.BRIGHTNESS_ICON_AUTO_TOGGLE, "允许亮度图标点击切换自动亮度"),
+        )),
         SettingsGroup("音量调节设置", listOf(
             SwitchItem(ModuleSettings.EARPHONE_NOISE_CONTROL, "音量条显示切换降噪模式图标"),
             SwitchItem(ModuleSettings.HEYMELODY_NOISE_CONTROL, "支持 OPPO/一加耳机降噪控制",

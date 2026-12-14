@@ -119,6 +119,8 @@ public final class XposedInit extends XposedModule {
     private volatile boolean earphoneNoiseControlEnabled;
     private volatile boolean heyMelodyNoiseControlEnabled;
     private EarphoneNoiseHooks activeEarphoneNoiseHooks;
+    private volatile boolean brightnessIconAutoToggleEnabled;
+    private BrightnessAutoToggleHooks activeBrightnessAutoToggleHooks;
     private boolean monochromeNotificationActionsEnabled;
     private volatile boolean disableGoogleNotificationSuggestionsEnabled;
     private volatile boolean limitAodMovementEnabled;
@@ -1619,6 +1621,7 @@ public final class XposedInit extends XposedModule {
                     Object result = chain.proceed();
                     View view = (View) chain.getThisObject();
                     loadSettings(view.getContext());
+                    if (activeBrightnessAutoToggleHooks != null) activeBrightnessAutoToggleHooks.observeOwner(view);
                     if (lightEnabled || whiteActiveEnabled) {
                         Object slider = view.getClass().getField("mSlider").get(view);
                         if (slider != null) tintSliderDrawable((Drawable) slider.getClass()
@@ -1651,7 +1654,9 @@ public final class XposedInit extends XposedModule {
             }
             Object result = chain.proceed();
             if (activeTileBackdropHooks != null && isToggleSlider(slider)) activeTileBackdropHooks.observe(slider);
-            if (whiteActiveEnabled && isToggleSlider(slider)) updateSliderIcon(slider, false);
+            if ((whiteActiveEnabled || brightnessIconAutoToggleEnabled) && isToggleSlider(slider)) {
+                updateSliderIcon(slider, false);
+            }
             return result;
         }, Drawable.class);
         installWhiteActive(loader);
@@ -1662,6 +1667,22 @@ public final class XposedInit extends XposedModule {
                     install(loader, className, methodName, interceptor, parameterTypes),loader,this::deoptimize);
         } catch (ReflectiveOperationException | RuntimeException error) {
             log(Log.ERROR,"FlymeMod","Cannot hook earphone noise controls",error);
+        }
+        try {
+            activeBrightnessAutoToggleHooks = new BrightnessAutoToggleHooks(
+                    loader,
+                    () -> brightnessIconAutoToggleEnabled,
+                    volumeSliderIcons::contains,
+                    slider -> {
+                        try {
+                            updateSliderIcon(slider, true);
+                        } catch (ReflectiveOperationException | RuntimeException ignored) {}
+                    },
+                    (message, error) -> log(error == null ? Log.INFO : Log.ERROR, "FlymeMod", message, error));
+            activeBrightnessAutoToggleHooks.install((className, methodName, interceptor, parameterTypes) ->
+                    install(loader, className, methodName, interceptor, parameterTypes), this::deoptimize);
+        } catch (ReflectiveOperationException | RuntimeException error) {
+            log(Log.ERROR, "FlymeMod", "Cannot hook brightness auto toggle", error);
         }
     }
 
@@ -1990,17 +2011,34 @@ public final class XposedInit extends XposedModule {
     private void updateSliderIcon(View slider, boolean force) throws ReflectiveOperationException {
         View owner = sliderOwner(slider);
         if (owner == null) return;
+        if (activeBrightnessAutoToggleHooks != null) activeBrightnessAutoToggleHooks.observeOwner(owner);
         ImageView icon = (ImageView) (fldSliderIconView != null ? fldSliderIconView.get(owner) : owner.getClass().getField("mIconView").get(owner));
         if (icon == null) return;
+        boolean isVolume = volumeSliderIcons.contains(icon);
+        if (!isVolume && !whiteActiveEnabled && !brightnessIconAutoToggleEnabled) {
+            if (sliderIconColors.remove(icon) != null) {
+                clearLottieTint(icon);
+                icon.setImageTintList(null);
+                icon.setLayerType(View.LAYER_TYPE_NONE, null);
+                icon.setAlpha(1f);
+                icon.invalidate();
+            }
+            return;
+        }
         int value = (Integer) (mthSeekBarProgress != null ? mthSeekBarProgress.invoke(slider) : slider.getClass().getMethod("getProgress").invoke(slider));
         int max = (Integer) (mthSeekBarMax != null ? mthSeekBarMax.invoke(slider) : slider.getClass().getMethod("getMax").invoke(slider));
         // Low-volume contrast follows the actual theme, independently of shade dimming.
-        int color = volumeSliderIcons.contains(icon)
-                ? volumeSliderIconColor(whiteActiveEnabled,
+        int color;
+        if (isVolume) {
+            color = volumeSliderIconColor(whiteActiveEnabled,
                     (icon.getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK)
-                        == Configuration.UI_MODE_NIGHT_YES, value, max)
-                : (max > 0 && (long) value * 100 > (long) max * 15
-                    ? activeTileIconColor("brightness") : Color.WHITE);
+                            == Configuration.UI_MODE_NIGHT_YES, value, max);
+        } else if (brightnessIconAutoToggleEnabled && activeBrightnessAutoToggleHooks != null) {
+            color = activeBrightnessAutoToggleHooks.iconColor(icon, whiteActiveEnabled, lightEnabled);
+        } else {
+            color = max > 0 && (long) value * 100 > (long) max * 15
+                    ? activeTileIconColor("brightness") : Color.WHITE;
+        }
         if (!force && Integer.valueOf(color).equals(sliderIconColors.get(icon))) return;
 
         applyIconColor(icon, color | 0xFF000000);
@@ -2064,7 +2102,12 @@ public final class XposedInit extends XposedModule {
         install(loader,"com.flyme.systemui.volume.QSVolumeControllerImpl","changeIconResource",chain -> {
             Object result=chain.proceed();
             ImageView icon=(ImageView)(fVolumeIcon != null ? fVolumeIcon.get(chain.getThisObject()) : chain.getThisObject().getClass().getField("mIcon").get(chain.getThisObject()));
-            if(icon!=null) { volumeSliderIcons.add(icon); hasVolumeSliderIcons = true; sliderIconColors.remove(icon); }
+            if(icon!=null) {
+                volumeSliderIcons.add(icon);
+                hasVolumeSliderIcons = true;
+                sliderIconColors.remove(icon);
+                if (activeBrightnessAutoToggleHooks != null) activeBrightnessAutoToggleHooks.onVolumeIconMarked(icon);
+            }
             return result;
         },int.class);
         install(loader, "android.widget.ImageView", "onDraw", chain -> {
@@ -2148,7 +2191,7 @@ public final class XposedInit extends XposedModule {
             View slider = (View) chain.getThisObject();
             if (isToggleSlider(slider)) {
                 loadSettings(slider.getContext());
-                if (whiteActiveEnabled) updateSliderIcon(slider, false);
+                if (whiteActiveEnabled || brightnessIconAutoToggleEnabled) updateSliderIcon(slider, false);
             }
             return result;
         }, float.class, boolean.class);
@@ -2156,7 +2199,8 @@ public final class XposedInit extends XposedModule {
             Object result = chain.proceed();
             View owner = (View) chain.getThisObject();
             loadSettings(owner.getContext());
-            if (whiteActiveEnabled) {
+            if (activeBrightnessAutoToggleHooks != null) activeBrightnessAutoToggleHooks.observeOwner(owner);
+            if (whiteActiveEnabled || brightnessIconAutoToggleEnabled) {
                 View slider = (View) owner.getClass().getField("mSlider").get(owner);
                 if (slider != null) updateSliderIcon(slider, true);
             }
@@ -2170,7 +2214,7 @@ public final class XposedInit extends XposedModule {
                 View owner = sliderOwner(icon);
                 if (owner != null) {
                     loadSettings(icon.getContext());
-                    if (whiteActiveEnabled || volumeSliderIcons.contains(icon)) {
+                    if (whiteActiveEnabled || brightnessIconAutoToggleEnabled || volumeSliderIcons.contains(icon)) {
                         View slider = (View) owner.getClass().getField("mSlider").get(owner);
                         if (slider != null) updateSliderIcon(slider, true);
                     }
@@ -2185,6 +2229,7 @@ public final class XposedInit extends XposedModule {
                     volumeSliderIcons.add(icon);
                     hasVolumeSliderIcons = true;
                     sliderIconColors.remove(icon);
+                    if (activeBrightnessAutoToggleHooks != null) activeBrightnessAutoToggleHooks.onVolumeIconMarked(icon);
                     loadSettings(icon.getContext());
                     if (whiteActiveEnabled) {
                         int color = ACTIVE_FOREGROUND;
@@ -2260,14 +2305,25 @@ public final class XposedInit extends XposedModule {
         return FocusModeSupport.radiantColor(kind != null ? kind : FocusModeSupport.FocusKind.DND);
     }
 
+    private static boolean isMobileOrDataSimSpec(String spec) {
+        if (spec == null) return false;
+        String normalized = spec.toLowerCase(java.util.Locale.ROOT);
+        if (normalized.equals("mobile") || normalized.equals("mobile_data")
+                || normalized.equals("cellular") || normalized.equals("cell")) {
+            return true;
+        }
+        return normalized.contains("networktileservice$mobile")
+                || normalized.contains("networktileservice$datasim");
+    }
+
     private int activeTileIconColor(String spec) {
         if (controlCenterStyle == 2 && !("brightness".equals(spec) || "volume".equals(spec) || "sound".equals(spec)))
             return Color.WHITE;
         if (spec == null) return ACTIVE_BLUE_COLOR;
-        String normalized = spec.toLowerCase(java.util.Locale.ROOT);
-        if (normalized.equals("mobile") || normalized.equals("mobile_data") || normalized.equals("cellular")) {
+        if (isMobileOrDataSimSpec(spec)) {
             return ACTIVE_MOBILE_COLOR;
         }
+        String normalized = spec.toLowerCase(java.util.Locale.ROOT);
         if (normalized.equals("brightness") || normalized.equals("battery")
                 || normalized.equals("battery_saver") || normalized.equals("flashlight")) {
             return ACTIVE_YELLOW_COLOR;
@@ -3467,6 +3523,7 @@ public final class XposedInit extends XposedModule {
         if (activeCombinedNotificationWidthHooks != null) activeCombinedNotificationWidthHooks.refresh();
         for (View stack : new ArrayList<>(notificationWidthStacks)) if (stack != null) stack.requestLayout();
         if (activeEarphoneNoiseHooks != null) activeEarphoneNoiseHooks.refresh();
+        if (activeBrightnessAutoToggleHooks != null) activeBrightnessAutoToggleHooks.refresh();
         if (activeSplitNetworkCardHooks != null) activeSplitNetworkCardHooks.refresh();
         if (activeCardIconLayoutHooks != null) activeCardIconLayoutHooks.refresh();
         if (activeMuteSlashHooks != null) activeMuteSlashHooks.refresh();
@@ -3694,6 +3751,8 @@ public final class XposedInit extends XposedModule {
                 earphoneNoiseControlEnabled=noiseColumn>=0&&cursor.getInt(noiseColumn)!=0;
                 int melodyColumn=cursor.getColumnIndex(ModuleSettings.HEYMELODY_NOISE_CONTROL);
                 heyMelodyNoiseControlEnabled=melodyColumn>=0&&cursor.getInt(melodyColumn)!=0;
+                int brightnessAutoToggleColumn = cursor.getColumnIndex(ModuleSettings.BRIGHTNESS_ICON_AUTO_TOGGLE);
+                brightnessIconAutoToggleEnabled = brightnessAutoToggleColumn >= 0 && cursor.getInt(brightnessAutoToggleColumn) != 0;
                 int volumeStepsColumn = cursor.getColumnIndex(ModuleSettings.VOLUME_FIRST_FOUR);
                 volumeFirstFourMode = volumeStepsColumn < 0 ? 0 : Math.max(0, Math.min(2, cursor.getInt(volumeStepsColumn)));
                 int aodMovementColumn = cursor.getColumnIndex(ModuleSettings.LIMIT_AOD_MOVEMENT);
@@ -3881,6 +3940,7 @@ public final class XposedInit extends XposedModule {
                         + ", volumeFirstFour=" + volumeFirstFourMode
                         + ", earphoneNoiseControl=" + earphoneNoiseControlEnabled
                         + ", heyMelodyNoiseControl=" + heyMelodyNoiseControlEnabled
+                        + ", brightnessIconAutoToggle=" + brightnessIconAutoToggleEnabled
                         + ", limitAodMovement=" + limitAodMovementEnabled
                         + ", combinedCollapseFix=" + combinedCollapseFixEnabled
                         + ", combinedPullAnimation=" + combinedPullAnimationEnabled

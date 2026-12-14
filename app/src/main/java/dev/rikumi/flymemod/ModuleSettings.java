@@ -202,6 +202,7 @@ public final class ModuleSettings {
             {"Ringtones", "media_folder_block_ringtones"},
     };
     public static final String FILE = "control_center";
+    public static final String BRIGHTNESS_ICON_AUTO_TOGGLE = "brightness_icon_auto_toggle";
     public static final String EARPHONE_NOISE_CONTROL = "earphone_noise_control";
     public static final String HEYMELODY_NOISE_CONTROL = "heymelody_noise_control";
     public static final String VOLUME_FIRST_FOUR = "volume_first_four_steps";
