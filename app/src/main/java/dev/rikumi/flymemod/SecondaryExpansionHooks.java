@@ -20,9 +20,10 @@ final class SecondaryExpansionHooks {
     private static final String QS = "com.android.systemui.shade.QuickSettingsControllerImpl";
     private static final String IMPL = "com.flyme.systemui.qs.MzQSImpl";
     private static final String GRID = "com.flyme.systemui.controlcenter.qs.UnifiedTileLayout";
-    private static final float MAX_FRACTION_RATE = 2.8f;
-    private static final long MIN_FLING_DURATION_MS = 200L;
-    private static final long MAX_FLING_DURATION_MS = 460L;
+    private static final float MAX_FRACTION_RATE = 4.8f;
+    private static final float SMOOTHER_EASE_TIME_SEC = 0.036f;
+    private static final long MIN_FLING_DURATION_MS = 160L;
+    private static final long MAX_FLING_DURATION_MS = 300L;
     private static final int SAME_BOUNDS_TOLERANCE_PX = 4;
     private final Consumer<Context> settings;
     private final BooleanSupplier enabled;
@@ -161,7 +162,7 @@ final class SecondaryExpansionHooks {
                         float target = type == 0 ? maxH : minH;
                         float dist = Math.abs(target - start);
                         if (dist > 4f) {
-                            long rateFloor = Math.round((dist / (range * MAX_FRACTION_RATE)) * 1250f);
+                            long rateFloor = Math.round((dist / (range * MAX_FRACTION_RATE)) * 1050f);
                             long minDuration = Math.min(MAX_FLING_DURATION_MS, Math.max(MIN_FLING_DURATION_MS, rateFloor));
                             if (anim.getDuration() < minDuration) {
                                 anim.setDuration(minDuration);
@@ -206,7 +207,7 @@ final class SecondaryExpansionHooks {
                 return chain.proceed();
             }
             if (smoother == null) {
-                smoother = new RateLimitedSmoother(0.5f);
+                smoother = new RateLimitedSmoother(0.5f, SMOOTHER_EASE_TIME_SEC);
                 heightSmoothers.put(qs, smoother);
             }
             // ValueAnimator.start() synchronously emits the initial frame at current height before

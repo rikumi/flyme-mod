@@ -22,8 +22,15 @@ final class ShadeExpansionRateHooks {
     private static final String PANEL = "com.android.systemui.shade.NotificationPanelViewController";
     private static final float CRITICAL_RATE_DP_PER_SEC = 240f;
     private static final float FULL_HEIGHT_RATE_PER_SEC = 2.4f;
-    private static final float CENTER_CRITICAL_FRACTION = 0.14f;
-    private static final float PANEL_CRITICAL_FRACTION = 0.12f;
+    // Native collapse starts right at 0.10f (CenterController) and 0.07f (merged NPVC), while
+    // native overscroll translation triggers strictly above those thresholds. Trigger the
+    // dead-zone jump with a small tolerance above the native threshold, and snap slightly below it
+    // so the very first collapse frame never stays near 1.0f and fires a downward overscroll jump.
+    private static final float CENTER_NATIVE_CRITICAL_FRACTION = 0.10f;
+    private static final float CENTER_CRITICAL_FRACTION = 0.0995f;
+    private static final float PANEL_NATIVE_CRITICAL_FRACTION = 0.07f;
+    private static final float PANEL_CRITICAL_FRACTION = 0.0695f;
+    private static final float CRITICAL_ENTRY_TOLERANCE_PX = 2f;
 
     private final Consumer<Context> settings;
     private final BooleanSupplier enabled;
@@ -34,7 +41,7 @@ final class ShadeExpansionRateHooks {
 
     private final Field panelView, panelBarState, panelFilter, panelHeadsUpPinned;
     private final Field panelFlinging, panelHeightAnim, panelMzHeightAnim, panelInteractor, panelExpandedHeight;
-    private final Method panelTracking, panelMaxDistance, panelSetHeight;
+    private final Method panelTracking, panelMaxDistance, panelMaxHeight, panelSetHeight;
     private final Method expandToQsEnabled, flowValue;
 
     private final Map<Object, RateLimitedSmoother> centerSmoothers = new WeakHashMap<>();
@@ -71,6 +78,7 @@ final class ShadeExpansionRateHooks {
         panelExpandedHeight = optionalField(panel, "mExpandedHeight");
         panelTracking = method(panel, "isTracking");
         panelMaxDistance = method(panel, "getMaxPanelTransitionDistance");
+        panelMaxHeight = optionalMethod(panel, "getMaxPanelHeight");
         panelSetHeight = method(panel, "setExpandedHeightInternal", float.class);
         expandToQsEnabled = loader.loadClass("com.android.systemui.shade.domain.interactor.ShadeInteractor")
                 .getMethod("isExpandToQsEnabled");
@@ -184,11 +192,18 @@ final class ShadeExpansionRateHooks {
             if (Boolean.TRUE.equals(inFling.get()) && Math.abs(requested - smoother.current()) <= 1f) {
                 return chain.proceed(new Object[]{smoother.current()});
             }
+            float nativeStartPx = maxHeight * CENTER_NATIVE_CRITICAL_FRACTION;
             float criticalPx = maxHeight * CENTER_CRITICAL_FRACTION;
-            // Skip the invisible dead zone above criticalPx when collapsing from fully expanded height
-            // so mExpandedHeight always reaches 0 before native onFlingEnd releases window input.
-            if (smoother.current() > criticalPx && requested <= criticalPx) {
-                smoother.snap(host, criticalPx);
+            // Skip the invisible dead zone above nativeStartPx when collapsing from fully expanded
+            // height (including the first frame at exact 0.10f) so native updateHeightAnimation
+            // never sees mExpandedFraction > 0.10f and applies a downward overscroll translation.
+            if (smoother.current() > nativeStartPx + CRITICAL_ENTRY_TOLERANCE_PX
+                    && requested <= nativeStartPx + CRITICAL_ENTRY_TOLERANCE_PX) {
+                float snapped = Math.min(requested, criticalPx);
+                smoother.snap(host, snapped);
+                if (requested >= criticalPx) {
+                    return chain.proceed(new Object[]{snapped});
+                }
             }
             float ratePx = computeRatePx(host, maxHeight, smoother, requested, CENTER_CRITICAL_FRACTION);
             RateLimitedSmoother active = smoother;
@@ -240,9 +255,22 @@ final class ShadeExpansionRateHooks {
             if (Boolean.TRUE.equals(inFling.get()) && Math.abs(requested - smoother.current()) <= 1f) {
                 return chain.proceed(new Object[]{smoother.current()});
             }
-            float criticalPx = maxHeight * PANEL_CRITICAL_FRACTION;
-            if (smoother.current() > criticalPx && requested <= criticalPx) {
-                smoother.snap(host, criticalPx);
+            float maxPanelPx = maxHeight;
+            if (panelMaxHeight != null) {
+                float candidate = ((Number) panelMaxHeight.invoke(panel)).floatValue();
+                if (Float.isFinite(candidate) && candidate > 1f) {
+                    maxPanelPx = candidate;
+                }
+            }
+            float nativeStartPx = Math.max(maxHeight, maxPanelPx) * PANEL_NATIVE_CRITICAL_FRACTION;
+            float criticalPx = Math.min(maxHeight, maxPanelPx) * PANEL_CRITICAL_FRACTION;
+            if (smoother.current() > nativeStartPx + CRITICAL_ENTRY_TOLERANCE_PX
+                    && requested <= nativeStartPx + CRITICAL_ENTRY_TOLERANCE_PX) {
+                float snapped = Math.min(requested, criticalPx);
+                smoother.snap(host, snapped);
+                if (requested >= criticalPx) {
+                    return chain.proceed(new Object[]{snapped});
+                }
             }
             float ratePx = computeRatePx(host, maxHeight, smoother, requested, PANEL_CRITICAL_FRACTION);
             RateLimitedSmoother active = smoother;

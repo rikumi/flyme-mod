@@ -38,7 +38,7 @@ final class CombinedShadeAnimationHooks {
     private final ThreadLocal<Boolean> writingTranslation = new ThreadLocal<>();
     private final MergedShadeTranslation fastTranslation;
     private final Field view, qs, interactor, fraction, closedOnDown, filter, expand, collapse;
-    private final Field initialY, pointer, touchSlop, flinging;
+    private final Field initialY, pointer, touchSlop, flinging, legacyImpl;
     private final Method tracking, closing, maxHeight, alpha, getQs, getContainer, translation;
     private final Method expandEnabled, flowValue, damping;
     private final Method instantCollapse, cancelSpring;
@@ -73,6 +73,11 @@ final class CombinedShadeAnimationHooks {
         pointer = field(panel, "mTrackingPointer");
         touchSlop = field(panel, "mTouchSlop");
         flinging = optionalField(panel, "mIsFlinging");
+        Field legImpl = null;
+        try {
+            legImpl = field(loader.loadClass("com.flyme.systemui.qs.MzQSFragmentLegacy"), "mQsImpl");
+        } catch (ReflectiveOperationException ignored) {}
+        legacyImpl = legImpl;
         eventTouchSlop = method(panel, "getTouchSlop", MotionEvent.class);
         tracking = method(panel, "isTracking");
         closing = method(panel, "isClosing");
@@ -158,7 +163,7 @@ final class CombinedShadeAnimationHooks {
             }
             if (!gestures.isEmpty()) {
                 for (Object key : gestures.keySet()) {
-                    if (getQs.invoke(key) == target) return null;
+                    if (unwrapImpl(getQs.invoke(key)) == target) return null;
                 }
             }
             // Route native calls (e.g. finishInputFocusTransfer, spring back) through the same
@@ -407,8 +412,10 @@ final class CombinedShadeAnimationHooks {
                 if (gesture.settling && !gesture.originFixed && !gesture.minimumDuration) updateDismissal(panel, quickSettings, gesture);
                 return null;
             }
-            if (!isTracking || ((Boolean) closing.invoke(panel)
-                    && (gesture == null || !gesture.dismissal))) return chain.proceed();
+            if (!isTracking) return chain.proceed();
+            if ((Boolean) closing.invoke(panel) && (gesture == null || !gesture.dismissal)) {
+                return null;
+            }
             // ACTION_UP starts the spring before handleTouch clears tracking. Do not overwrite it.
             if (gesture != null && gesture.released) return null;
             if (gesture == null) {
@@ -778,6 +785,14 @@ final class CombinedShadeAnimationHooks {
 
     private boolean isFlinging(Object panel) throws IllegalAccessException {
         return flinging != null && flinging.getBoolean(panel);
+    }
+
+    private Object unwrapImpl(Object candidate) throws IllegalAccessException {
+        if (candidate != null && legacyImpl != null && legacyImpl.getDeclaringClass().isInstance(candidate)) {
+            Object inner = legacyImpl.get(candidate);
+            if (inner != null) return inner;
+        }
+        return candidate;
     }
 
     private static Field optionalField(Class<?> type, String name) {

@@ -54,6 +54,23 @@ final class StatusBarSignalDrawable extends Drawable implements Drawable.Callbac
         }
         return false;
     }
+    boolean wraps(Drawable original, int targetStyle) {
+        return liveCellular && source == original && style == targetStyle;
+    }
+    void syncLiveCellular() {
+        if (!liveCellular) return;
+        int level = source.getLevel();
+        if (level != lastCellularLevel) {
+            signal = StatusBarIconStyle.cellular(level);
+            lastCellularLevel = level;
+        }
+        invalidateSelf();
+    }
+    void syncTint(ColorStateList colors) {
+        if (colors != null && colors != tint) {
+            tint = colors;
+        }
+    }
     void connect() { if (liveCellular) source.setCallback(this); }
     int nativeHeight() { return source.getIntrinsicHeight(); }
     static boolean unavailable(Drawable drawable) {
@@ -65,7 +82,16 @@ final class StatusBarSignalDrawable extends Drawable implements Drawable.Callbac
         return isCellular(drawable) && StatusBarIconStyle.cellular(drawable.getLevel()).unavailable();
     }
     boolean colorOs() { return style == StatusBarIconStyle.COLOR_OS || style == StatusBarIconStyle.COLOR_OS_VERTICAL; }
-    @Override public void invalidateDrawable(Drawable who) { invalidateSelf(); }
+    @Override public void invalidateDrawable(Drawable who) {
+        if (liveCellular && who == source) {
+            int level = source.getLevel();
+            if (level != lastCellularLevel) {
+                signal = StatusBarIconStyle.cellular(level);
+                lastCellularLevel = level;
+            }
+        }
+        invalidateSelf();
+    }
     @Override public void scheduleDrawable(Drawable who, Runnable what, long when) { scheduleSelf(what, when); }
     @Override public void unscheduleDrawable(Drawable who, Runnable what) { unscheduleSelf(what); }
     @Override public void draw(Canvas canvas) {

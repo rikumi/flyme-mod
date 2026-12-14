@@ -114,15 +114,32 @@ final class StatusBarIconHooks {
             return result;
         }, int.class);
         installer.hook("android.widget.ImageView", "setImageDrawable", chain -> {
-            Object result = chain.proceed();
-            if (Boolean.TRUE.equals(writing.get())) return result;
+            if (Boolean.TRUE.equals(writing.get())) return chain.proceed();
             ImageView image = (ImageView) chain.getThisObject();
             Drawable drawable = (Drawable) chain.getArg(0);
             if (StatusBarSignalDrawable.isCellular(drawable) && isSignalView(image)) {
                 settings.accept(image.getContext());
+                int currentMode = mode(image.getContext());
+                if (currentMode != 0 && image.getDrawable() instanceof StatusBarSignalDrawable existing
+                        && existing.wraps(drawable, currentMode)) {
+                    Entry entry = images.get(image);
+                    if (entry != null) {
+                        entry.original = drawable;
+                        entry.signal = StatusBarIconStyle.cellular(drawable.getLevel());
+                        entry.applied = currentMode;
+                    }
+                    existing.syncTint(image.getImageTintList());
+                    existing.connect();
+                    existing.syncLiveCellular();
+                    return null;
+                }
+                Object result = chain.proceed();
                 Entry entry = new Entry(drawable, StatusBarIconStyle.cellular(drawable.getLevel()));
                 images.put(image, entry); apply(image, entry);
-            } else if (!images.isEmpty()) {
+                return result;
+            }
+            Object result = chain.proceed();
+            if (!images.isEmpty()) {
                 Entry entry = images.get(image);
                 if (entry != null && !(drawable instanceof StatusBarSignalDrawable)) {
                     if (StatusBarSignalDrawable.isCellular(entry.original)) images.remove(image);
@@ -415,7 +432,13 @@ final class StatusBarIconHooks {
     }
     private void write(ImageView image, Drawable drawable) {
         Boolean previous = writing.get(); writing.set(true);
-        try { image.setImageDrawable(drawable); if (drawable instanceof StatusBarSignalDrawable signal) signal.connect(); }
+        try {
+            image.setImageDrawable(drawable);
+            if (drawable instanceof StatusBarSignalDrawable signal) {
+                signal.syncTint(image.getImageTintList());
+                signal.connect();
+            }
+        }
         finally { if (previous == null) writing.remove(); else writing.set(previous); }
     }
     void refresh() {

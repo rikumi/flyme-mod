@@ -194,6 +194,10 @@ final class SignalHooks {
                 requestUpdate(combined);
                 return chain.proceed();
             }
+            if (image.getDrawable() instanceof StatusBarSignalDrawable upperStyled) {
+                upperStyled.syncTint(image.getImageTintList());
+                upperStyled.connect();
+            }
             Canvas canvas = (Canvas) chain.getArg(0);
             int save = canvas.save();
             Object result;
@@ -533,21 +537,47 @@ final class SignalHooks {
     private static void drawLowerSignal(Canvas canvas, ImageView upper, ImageView lower) {
         Drawable drawable = lower.getDrawable();
         int width = upper.getWidth(), height = upper.getHeight();
-        if (drawable == null || drawable.getBounds().isEmpty() || width <= 0 || height <= 0
-                || lower.getWidth() <= 0 || lower.getHeight() <= 0) return;
+        if (drawable == null || width <= 0 || height <= 0) return;
+        ColorStateList upperTint = upper.getImageTintList();
+        if (drawable instanceof StatusBarSignalDrawable styled) {
+            styled.connect();
+            if (upperTint != null) styled.syncTint(upperTint);
+        } else if (upperTint != null) {
+            drawable.setTintList(upperTint);
+        }
+        boolean useLowerLayout = !drawable.getBounds().isEmpty() && lower.getWidth() > 0 && lower.getHeight() > 0;
+        android.graphics.Rect savedBounds = null;
+        if (!useLowerLayout) {
+            savedBounds = new android.graphics.Rect(drawable.getBounds());
+            Drawable upperDrawable = upper.getDrawable();
+            if (upperDrawable != null && !upperDrawable.getBounds().isEmpty()) {
+                drawable.setBounds(upperDrawable.getBounds());
+            } else {
+                drawable.setBounds(0, 0,
+                        Math.max(1, width - upper.getPaddingLeft() - upper.getPaddingRight()),
+                        Math.max(1, height - upper.getPaddingTop() - upper.getPaddingBottom()));
+            }
+        }
         int save = canvas.save();
         try {
-
-            float inset = drawable instanceof StatusBarSignalDrawable styled && styled.colorOs()
-                    ? lower.getResources().getDisplayMetrics().density : 0f;
-            float bottom = Math.max(0f, height - inset);
-            canvas.clipRect(0, Math.min(bottom, height * 0.65f + inset), width, bottom);
-            canvas.scale((float) width / lower.getWidth(), (float) height / lower.getHeight());
-            canvas.translate(lower.getPaddingLeft(), lower.getPaddingTop());
-            canvas.concat(lower.getImageMatrix());
+            boolean colorOs = drawable instanceof StatusBarSignalDrawable styled && styled.colorOs();
+            float density = lower.getResources().getDisplayMetrics().density;
+            float topInset = colorOs ? 1.5f * density : 0f;
+            float bottomInset = colorOs ? density : 0f;
+            float bottom = Math.max(0f, height - bottomInset);
+            canvas.clipRect(0, Math.min(bottom, height * 0.65f + topInset), width, bottom);
+            if (useLowerLayout) {
+                canvas.scale((float) width / lower.getWidth(), (float) height / lower.getHeight());
+                canvas.translate(lower.getPaddingLeft(), lower.getPaddingTop());
+                canvas.concat(lower.getImageMatrix());
+            } else {
+                canvas.translate(upper.getPaddingLeft(), upper.getPaddingTop());
+                canvas.concat(upper.getImageMatrix());
+            }
             drawable.draw(canvas);
         } finally {
             canvas.restoreToCount(save);
+            if (savedBounds != null) drawable.setBounds(savedBounds);
         }
     }
 }
