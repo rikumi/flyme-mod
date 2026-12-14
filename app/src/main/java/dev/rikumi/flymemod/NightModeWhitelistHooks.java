@@ -42,7 +42,7 @@ final class NightModeWhitelistHooks {
                     if (whitelist) {
                         updateSetting(ctx, NightModeWhitelistPolicy.KEY, targetPkg, enabled);
                     }
-                    syncNativeLists(ctx, targetPkg, enabled, special);
+                    syncNativeLists(ctx, targetPkg, enabled, special, whitelist);
                 }
             }
             return result;
@@ -72,7 +72,7 @@ final class NightModeWhitelistHooks {
                     for (Object row : rows) {
                         String packageName = (String) pkg.invoke(row);
                         nextBlack = NightModeWhitelistPolicy.update(nextBlack, packageName, !enabled);
-                        if (needsIgnoreListSync(ctx, packageName, special)) {
+                        if (needsIgnoreListSync(ctx, packageName, special, whitelist)) {
                             nextIgnore = NightModeWhitelistPolicy.update(nextIgnore, packageName, !enabled);
                         }
                     }
@@ -116,7 +116,7 @@ final class NightModeWhitelistHooks {
             for (Object row : rows) {
                 String packageName = (String) pkgMethod.invoke(row);
                 boolean enabled = (boolean) read.invoke(manager, packageName);
-                boolean syncIgnore = needsIgnoreListSync(ctx, packageName, special);
+                boolean syncIgnore = needsIgnoreListSync(ctx, packageName, special, whitelist);
                 if (syncIgnore || (whitelist && HookSafety.isProtected(packageName))) {
                     nextBlack = NightModeWhitelistPolicy.update(nextBlack, packageName, !enabled);
                 }
@@ -124,8 +124,9 @@ final class NightModeWhitelistHooks {
                     nextIgnore = NightModeWhitelistPolicy.update(nextIgnore, packageName, !enabled);
                 }
             }
-            if (special) {
+            if (special || whitelist) {
                 for (String explicit : EXPLICIT_SPECIAL_PACKAGES) {
+                    if (!special && !HookSafety.isProtected(explicit)) continue;
                     boolean enabled = (boolean) read.invoke(manager, explicit);
                     nextBlack = NightModeWhitelistPolicy.update(nextBlack, explicit, !enabled);
                     nextIgnore = NightModeWhitelistPolicy.update(nextIgnore, explicit, !enabled);
@@ -140,9 +141,9 @@ final class NightModeWhitelistHooks {
         }
     }
 
-    private static void syncNativeLists(Context ctx, String pkg, boolean enabled, boolean special) {
+    private static void syncNativeLists(Context ctx, String pkg, boolean enabled, boolean special, boolean whitelist) {
         updateSetting(ctx, NightModeWhitelistPolicy.BLACKLIST_KEY, pkg, !enabled);
-        if (needsIgnoreListSync(ctx, pkg, special)) {
+        if (needsIgnoreListSync(ctx, pkg, special, whitelist)) {
             updateSetting(ctx, NightModeWhitelistPolicy.IGNORE_LIST_KEY, pkg, !enabled);
         }
     }
@@ -164,8 +165,10 @@ final class NightModeWhitelistHooks {
      * so mirroring their disabled state into flyme_night_mode_dark_theme_pkg_list triggers live
      * native onBlackListChanged() without hiding them from the settings list.
      */
-    static boolean needsIgnoreListSync(Context ctx, String pkg, boolean specialEnabled) {
-        if (!specialEnabled || pkg == null || pkg.isEmpty()) return false;
+    static boolean needsIgnoreListSync(Context ctx, String pkg, boolean specialEnabled, boolean whitelistEnabled) {
+        if (pkg == null || pkg.isEmpty()) return false;
+        if (whitelistEnabled && HookSafety.isProtected(pkg)) return true;
+        if (!specialEnabled) return false;
         for (String explicit : EXPLICIT_SPECIAL_PACKAGES) {
             if (explicit.equals(pkg)) return true;
         }

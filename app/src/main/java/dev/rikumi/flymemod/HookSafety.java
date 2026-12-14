@@ -15,7 +15,9 @@ final class HookSafety {
             "org.lsposed.manager",
             "de.robv.android.xposed.installer",
             "me.weishu.kernelsu",
-            "com.topjohnwu.magisk"
+            "com.topjohnwu.magisk",
+            // Injecting Google Play Services risks Play Integrity degradation; dark mode still works via Settings.Global.
+            "com.google.android.gms"
     );
 
     static boolean isProtected(String packageName) {
