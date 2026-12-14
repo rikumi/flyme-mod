@@ -26,14 +26,14 @@ final class HeyMelodyNoiseController {
             data.writeString(address);
             data.writeInt(target);
             if (!activity.transact(HeyMelodyNoiseBridge.TRANSACTION, data, reply, 0)) {
-                retryAt = SystemClock.elapsedRealtime() + 30000;
+                retryAt = SystemClock.elapsedRealtime() + 3000;
                 return 0;
             }
             reply.readException();
             return reply.readInt();
         } catch (Exception error) {
             activity = null;
-            retryAt = SystemClock.elapsedRealtime() + 30000;
+            retryAt = SystemClock.elapsedRealtime() + 3000;
             log.accept("HeyMelody system bridge unavailable", error);
             return 0;
         } finally { data.recycle(); reply.recycle(); }

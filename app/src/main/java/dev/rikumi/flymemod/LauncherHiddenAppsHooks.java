@@ -5,10 +5,14 @@ import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.content.res.ColorStateList;
+import android.graphics.Rect;
 import android.graphics.drawable.Drawable;
+import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.UserHandle;
+import android.provider.Settings;
 import android.view.LayoutInflater;
 import android.view.MotionEvent;
 import android.view.View;
@@ -16,6 +20,7 @@ import android.view.ViewGroup;
 import android.widget.ImageView;
 import android.widget.TextView;
 import android.widget.Toast;
+import java.lang.ref.WeakReference;
 import java.lang.reflect.Array;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
@@ -44,6 +49,7 @@ final class LauncherHiddenAppsHooks {
     private final ThreadLocal<Boolean> menuUnhide = new ThreadLocal<>();
     private final Set<Object> opened = Collections.newSetFromMap(new WeakHashMap<>());
     private final Map<Activity, Boolean> pendingOpen = new WeakHashMap<>();
+    private volatile WeakReference<Context> activeLauncherRef;
 
     LauncherHiddenAppsHooks(Consumer<Context> settings, BooleanSupplier menuEnabled,
             BooleanSupplier spreadEnabled, BiConsumer<String, Throwable> log) {
@@ -76,6 +82,7 @@ final class LauncherHiddenAppsHooks {
             Object result = chain.proceed();
             Activity activity = (Activity) chain.getThisObject();
             if (flymeLauncher.isInstance(activity)) {
+                activeLauncherRef = new WeakReference<>(activity);
                 boolean fromIntent = consumeOpenHiddenRequest(activity.getIntent());
                 boolean migrateIntent = fromIntent && consumeMigrateHiddenRequest(activity.getIntent());
                 if (fromIntent) {
@@ -126,6 +133,7 @@ final class LauncherHiddenAppsHooks {
             return chain.proceed();
         }, View.class, Intent.class, item);
         deoptimize.accept(launcher.getDeclaredMethod("startActivitySafely", View.class, Intent.class, item));
+        installAppDetailsUnhideHooks(loader, installer, deoptimize, flymeLauncher, item, hiddenFolder);
         Class<?> itemArray = Array.newInstance(item, 0).getClass();
         Class<?> dragObjectClass = loader.loadClass("com.android.launcher3.DropTarget$DragObject");
         Class<?> dragOptionsClass = loader.loadClass("com.android.launcher3.dragndrop.DragOptions");
@@ -422,6 +430,141 @@ final class LauncherHiddenAppsHooks {
         }
         try { return LauncherIconEditor.flymeDrawable(context, "mc_ic_password_invisible"); }
         catch (RuntimeException ignored) { return null; }
+    }
+
+    private void installAppDetailsUnhideHooks(ClassLoader loader, SignalHooks.Installer installer,
+            Consumer<Method> deoptimize, Class<?> flymeLauncher, Class<?> itemClass,
+            LauncherHiddenAppsFolder hiddenFolder) {
+        Method getTargetComponent = null;
+        try {
+            getTargetComponent = itemClass.getMethod("getTargetComponent");
+        } catch (NoSuchMethodException ignored) {}
+        Method fGetTargetComponent = getTargetComponent;
+
+        // 1. Standard Launcher3 AppInfo path: LauncherApps#startAppDetailsActivity
+        Field launcherAppsCtx = null;
+        try {
+            launcherAppsCtx = android.content.pm.LauncherApps.class.getDeclaredField("mContext");
+            launcherAppsCtx.setAccessible(true);
+        } catch (NoSuchFieldException ignored) {}
+        Field fLauncherAppsCtx = launcherAppsCtx;
+        try {
+            installer.hook("android.content.pm.LauncherApps", "startAppDetailsActivity", chain -> {
+                ComponentName cn = (ComponentName) chain.getArg(0);
+                if (cn != null) {
+                    Context ctx = null;
+                    if (fLauncherAppsCtx != null) {
+                        try { ctx = (Context) fLauncherAppsCtx.get(chain.getThisObject()); }
+                        catch (IllegalAccessException ignored) {}
+                    }
+                    if (ctx == null) {
+                        WeakReference<Context> ref = activeLauncherRef;
+                        ctx = ref == null ? null : ref.get();
+                    }
+                    if (ctx != null) {
+                        PrivacySpaceStore.unhideInPackageManagerIfNeeded(ctx, cn.getPackageName());
+                    }
+                }
+                return chain.proceed();
+            }, ComponentName.class, UserHandle.class, Rect.class, Bundle.class);
+        } catch (RuntimeException error) {
+            log.accept("Cannot hook LauncherApps#startAppDetailsActivity", error);
+        }
+
+        // 2. Direct Settings ACTION_APPLICATION_DETAILS_SETTINGS intents from launcher
+        try {
+            installer.hook("android.app.Activity", "startActivityForResult", chain -> {
+                Activity activity = (Activity) chain.getThisObject();
+                Intent intent = (Intent) chain.getArg(0);
+                if (flymeLauncher.isInstance(activity) && intent != null
+                        && Settings.ACTION_APPLICATION_DETAILS_SETTINGS.equals(intent.getAction())) {
+                    Uri data = intent.getData();
+                    if (data != null && "package".equals(data.getScheme())) {
+                        String pkg = data.getSchemeSpecificPart();
+                        if (pkg != null && !pkg.isEmpty()) {
+                            PrivacySpaceStore.unhideInPackageManagerIfNeeded(activity, pkg);
+                        }
+                    }
+                }
+                return chain.proceed();
+            }, Intent.class, int.class, Bundle.class);
+        } catch (RuntimeException error) {
+            log.accept("Cannot hook Activity#startActivityForResult for app details", error);
+        }
+
+        // 3. Early unhide in SystemShortcut$AppInfo#onClick before any pre-check on PackageManager
+        if (fGetTargetComponent != null) {
+            try {
+                Class<?> shortcutClass = loader.loadClass("com.android.launcher3.popup.SystemShortcut");
+                Class<?> appInfoClass = loader.loadClass("com.android.launcher3.popup.SystemShortcut$AppInfo");
+                Field itemInfoField = findFieldHierarchy(shortcutClass, "mItemInfo");
+                Field targetField = findFieldHierarchy(shortcutClass, "mTarget");
+                if (itemInfoField != null) {
+                    Method onClick = appInfoClass.getDeclaredMethod("onClick", View.class);
+                    installer.hook(appInfoClass.getName(), "onClick", chain -> {
+                        try {
+                            Object shortcut = chain.getThisObject();
+                            Object info = itemInfoField.get(shortcut);
+                            if (info != null && hiddenFolder.isHiddenFolderItem(info)) {
+                                ComponentName cn = (ComponentName) fGetTargetComponent.invoke(info);
+                                Context ctx = null;
+                                if (targetField != null && targetField.get(shortcut) instanceof Context c) {
+                                    ctx = c;
+                                } else if (chain.getArg(0) instanceof View v) {
+                                    ctx = v.getContext();
+                                }
+                                if (cn != null && ctx != null) {
+                                    PrivacySpaceStore.unhideInPackageManagerIfNeeded(ctx, cn.getPackageName());
+                                }
+                            }
+                        } catch (ReflectiveOperationException | RuntimeException ignored) {}
+                        return chain.proceed();
+                    }, View.class);
+                    deoptimize.accept(onClick);
+                }
+            } catch (ReflectiveOperationException | RuntimeException ignored) {}
+
+            // 4. Early unhide in PackageManagerHelper#startDetailsActivityForInfo if present
+            try {
+                Class<?> pmHelper = loader.loadClass("com.android.launcher3.util.PackageManagerHelper");
+                Field ctxField = findFieldHierarchy(pmHelper, "mContext");
+                for (Method m : pmHelper.getDeclaredMethods()) {
+                    if (!"startDetailsActivityForInfo".equals(m.getName())) continue;
+                    Class<?>[] params = m.getParameterTypes();
+                    if (params.length >= 1 && params[0].isAssignableFrom(itemClass)) {
+                        installer.hook(pmHelper.getName(), m.getName(), chain -> {
+                            try {
+                                Object info = chain.getArg(0);
+                                if (info != null && itemClass.isInstance(info)) {
+                                    ComponentName cn = (ComponentName) fGetTargetComponent.invoke(info);
+                                    Context ctx = ctxField != null ? (Context) ctxField.get(chain.getThisObject()) : null;
+                                    if (ctx == null) {
+                                        WeakReference<Context> ref = activeLauncherRef;
+                                        ctx = ref == null ? null : ref.get();
+                                    }
+                                    if (cn != null && ctx != null) {
+                                        PrivacySpaceStore.unhideInPackageManagerIfNeeded(ctx, cn.getPackageName());
+                                    }
+                                }
+                            } catch (ReflectiveOperationException | RuntimeException ignored) {}
+                            return chain.proceed();
+                        }, params);
+                        deoptimize.accept(m);
+                    }
+                }
+            } catch (ReflectiveOperationException | RuntimeException ignored) {}
+        }
+    }
+
+    private static Field findFieldHierarchy(Class<?> type, String name) {
+        for (Class<?> cur = type; cur != null && cur != Object.class; cur = cur.getSuperclass()) {
+            try {
+                Field f = cur.getDeclaredField(name);
+                f.setAccessible(true);
+                return f;
+            } catch (NoSuchFieldException ignored) {}
+        }
+        return null;
     }
 
     private static Field field(Class<?> type, String name) throws NoSuchFieldException {

@@ -252,7 +252,7 @@ final class EarphoneNoiseHooks {
         if(audio!=null&&!audioCallbackRegistered){
             audio.registerAudioDeviceCallback(new AudioDeviceCallback(){
                 @Override public void onAudioDevicesRemoved(AudioDeviceInfo[] removed){
-                    for(AudioDeviceInfo output:removed)if(bluetoothOutput(output))preview.disconnected(output.getAddress());
+                    for(AudioDeviceInfo output:removed)if(bluetoothOutput(output)&&!hasBluetoothOutput(audio,output.getAddress()))preview.disconnected(output.getAddress());
                     if(deviceId!=null&&cachedOutput()==null){deviceId=null;mode=0;apply(0);}
                 }
             },main);
@@ -367,6 +367,13 @@ final class EarphoneNoiseHooks {
     private static boolean bluetoothOutput(AudioDeviceInfo output){
         return output.isSink()&&(output.getType()==AudioDeviceInfo.TYPE_BLUETOOTH_A2DP
                 ||output.getType()==AudioDeviceInfo.TYPE_BLE_HEADSET);
+    }
+    private static boolean hasBluetoothOutput(AudioManager audio,String address){
+        if(audio==null||address==null)return false;
+        for(AudioDeviceInfo output:audio.getDevices(AudioManager.GET_DEVICES_OUTPUTS)){
+            if(bluetoothOutput(output)&&address.equalsIgnoreCase(output.getAddress()))return true;
+        }
+        return false;
     }
     private EarphoneNoisePreview.State cachedOutput(){
         if(!enabled.getAsBoolean())return null;
