@@ -346,6 +346,15 @@ final class CameraColorPipelineHooks {
         if (Build.VERSION.SDK_INT < 34) {
             return;
         }
+        Method isVideoModeMethod = null;
+        try {
+            Class<?> modeTypeHelper = loader.loadClass("com.meizu.media.camera.mode.CameraModeType");
+            isVideoModeMethod = modeTypeHelper.getDeclaredMethod("D");
+            isVideoModeMethod.setAccessible(true);
+        } catch (ReflectiveOperationException ignored) {
+        }
+        final Method videoModeCheck = isVideoModeMethod;
+
         Class<?> deviceImpl = loader.loadClass("android.hardware.camera2.impl.CameraDeviceImpl");
         deviceImpl.getDeclaredMethod("createCaptureSession", SessionConfiguration.class);
         installer.hook(deviceImpl.getName(), "createCaptureSession", chain -> {
@@ -358,6 +367,12 @@ final class CameraColorPipelineHooks {
                 target = ColorSpace.Named.DISPLAY_P3;
             }
             if (config == null || target == null || !isStandardDynamicRangeSession(config)) {
+                return chain.proceed();
+            }
+            if (config.getSessionType() == SessionConfiguration.SESSION_HIGH_SPEED
+                    || isVideoMode(videoModeCheck)) {
+                log.accept("Camera session color space skipped for video/high-speed session: sessionType="
+                        + config.getSessionType(), null);
                 return chain.proceed();
             }
             boolean applied = false;
@@ -385,6 +400,15 @@ final class CameraColorPipelineHooks {
             }
         }, SessionConfiguration.class);
         log.accept("Camera session color space hooks registered", null);
+    }
+
+    private static boolean isVideoMode(Method isVideoModeMethod) {
+        if (isVideoModeMethod == null) return false;
+        try {
+            return Boolean.TRUE.equals(isVideoModeMethod.invoke(null));
+        } catch (Throwable ignored) {
+            return false;
+        }
     }
 
     private static boolean isStandardDynamicRangeSession(SessionConfiguration config) {
@@ -419,6 +443,11 @@ final class CameraColorPipelineHooks {
         ltmDynamicContrastKey = createKey(LTM_DYNAMIC_CONTRAST_TAG, Float.class);
         ltmBrightSuppressKey = createKey(LTM_BRIGHT_SUPPRESS_TAG, Float.class);
         qcomSaturationKey = createKey(QCOM_SATURATION_TAG, Integer.class);
+        if (ltmDarkBoostKey == null || ltmDynamicContrastKey == null || ltmBrightSuppressKey == null) {
+            log.accept("Cannot construct Qualcomm LTM CaptureRequest keys: dark="
+                    + (ltmDarkBoostKey != null) + ", contrast=" + (ltmDynamicContrastKey != null)
+                    + ", bright=" + (ltmBrightSuppressKey != null), null);
+        }
 
         try {
             Class<?> srTypeKt = loader.loadClass("com.meizu.media.camera.util.SuperZoomTypeKt");
@@ -584,20 +613,23 @@ final class CameraColorPipelineHooks {
         boolean contrastOn = ltmDynamicContrastEnabled();
         boolean brightOn = ltmBrightSuppressEnabled();
         if (darkOn || contrastOn || brightOn) {
-            if (darkOn && ltmDarkBoostKey != null) {
-                setVendorTag(builder, ltmDarkBoostKey, (float) ltmDarkBoostValue());
-            }
-            if (contrastOn && ltmDynamicContrastKey != null) {
-                setVendorTag(builder, ltmDynamicContrastKey, (float) ltmDynamicContrastValue());
-            }
-            if (brightOn && ltmBrightSuppressKey != null) {
-                setVendorTag(builder, ltmBrightSuppressKey, (float) ltmBrightSuppressValue());
-            }
+            // Qualcomm CamX IPE/OPE pipelines require all three LTM vendor tags to be present simultaneously;
+            // if any of the three pointers is NULL, HAL skips applying all of them.
+            // Passing 0.0f for disabled sliders leaves their tuned strength unchanged.
+            float darkVal = darkOn ? (float) ltmDarkBoostValue() : 0.0f;
+            float contrastVal = contrastOn ? (float) ltmDynamicContrastValue() : 0.0f;
+            float brightVal = brightOn ? (float) ltmBrightSuppressValue() : 0.0f;
+            setVendorTag(builder, ltmDarkBoostKey, darkVal);
+            setVendorTag(builder, ltmDynamicContrastKey, contrastVal);
+            setVendorTag(builder, ltmBrightSuppressKey, brightVal);
             if (!ltmLogged) {
                 ltmLogged = true;
-                log.accept("Camera LTM overrides applied: dark=" + (darkOn ? ltmDarkBoostValue() : "off")
-                        + ", contrast=" + (contrastOn ? ltmDynamicContrastValue() : "off")
-                        + ", bright=" + (brightOn ? ltmBrightSuppressValue() : "off"), null);
+                Float rbDark = readFloatTag(builder, ltmDarkBoostKey);
+                Float rbContrast = readFloatTag(builder, ltmDynamicContrastKey);
+                Float rbBright = readFloatTag(builder, ltmBrightSuppressKey);
+                log.accept("Camera LTM overrides applied: dark=" + darkVal + " (rb=" + rbDark + ")"
+                        + ", contrast=" + contrastVal + " (rb=" + rbContrast + ")"
+                        + ", bright=" + brightVal + " (rb=" + rbBright + ")", null);
             }
         }
 
@@ -616,6 +648,16 @@ final class CameraColorPipelineHooks {
         try {
             Object val = getTag != null ? getTag.invoke(null, builder, key) : builder.get(key);
             return val instanceof Integer ? (Integer) val : null;
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private Float readFloatTag(CaptureRequest.Builder builder, CaptureRequest.Key<Float> key) {
+        if (key == null) return null;
+        try {
+            Object val = getTag != null ? getTag.invoke(null, builder, key) : builder.get(key);
+            return val instanceof Float ? (Float) val : null;
         } catch (Throwable ignored) {
             return null;
         }

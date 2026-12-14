@@ -82,6 +82,7 @@ public final class XposedInit extends XposedModule {
     private boolean tileForegroundBrightnessEnabled;
     private int tileForegroundBrightnessPercent = ModuleSettings.TILE_FOREGROUND_BRIGHTNESS_DEFAULT;
     private final Map<Object,Integer> nativeHeaderColors = new WeakHashMap<>();
+    private final Map<View,boolean[]> nativePrivacyChips = new WeakHashMap<>();
     private final Set<View> controlCenterDialogRoots = Collections.newSetFromMap(new WeakHashMap<>());
     private final ThreadLocal<Object> blurDimOwner = new ThreadLocal<>();
     private boolean surfaceDarkBackground;
@@ -2524,6 +2525,43 @@ public final class XposedInit extends XposedModule {
             return shouldDarken(view.getContext())
                     ? chain.proceed(new Object[]{Color.WHITE}) : chain.proceed();
         }, int.class);
+        try {
+            Class<?> privacyChip = loader.loadClass("com.flyme.systemui.privacy.FlymeOngoingPrivacyChip");
+            for (Method m : privacyChip.getDeclaredMethods()) {
+                String mName = m.getName();
+                if ("updateColors".equals(mName) || "updateColors$default".equals(mName)
+                        || "onShadeModeChanged".equals(mName) || "onDarkChanged".equals(mName)) {
+                    deoptimize(m);
+                }
+            }
+            Field privacyTextField = privacyChip.getDeclaredField("text");
+            privacyTextField.setAccessible(true);
+            install(loader, privacyChip.getName(), "onFinishInflate", chain -> {
+                Object result = chain.proceed();
+                View chip = (View) chain.getThisObject();
+                nativePrivacyChips.putIfAbsent(chip, new boolean[]{false, false});
+                if (shouldDarken(chip.getContext())) {
+                    Object tv = privacyTextField.get(chip);
+                    if (tv instanceof TextView) ((TextView) tv).setTextColor(Color.WHITE);
+                }
+                return result;
+            });
+            install(loader, privacyChip.getName(), "updateColors", chain -> {
+                View chip = (View) chain.getThisObject();
+                boolean z = Boolean.TRUE.equals(chain.getArg(0));
+                boolean z2 = Boolean.TRUE.equals(chain.getArg(1));
+                nativePrivacyChips.put(chip, new boolean[]{z, z2});
+                if (shouldDarken(chip.getContext())) {
+                    Object result = chain.proceed(new Object[]{true, false});
+                    Object tv = privacyTextField.get(chip);
+                    if (tv instanceof TextView) ((TextView) tv).setTextColor(Color.WHITE);
+                    return result;
+                }
+                return chain.proceed();
+            }, boolean.class, boolean.class);
+        } catch (ReflectiveOperationException | RuntimeException error) {
+            log(Log.ERROR, "FlymeMod", "Cannot hook dark control center privacy chip color", error);
+        }
 
         ThreadLocal<Boolean> nightForeground = new ThreadLocal<>();
         install(loader,"com.flyme.systemui.utils.SystemUICommonUtils","isNightModel",chain ->
@@ -3465,6 +3503,17 @@ public final class XposedInit extends XposedModule {
                     update.invoke(entry.getKey(),entry.getValue());
                 } catch (ReflectiveOperationException error) {
                     log(Log.ERROR,"FlymeMod","Cannot refresh control center header foreground",error);
+                }
+            }
+            for (Map.Entry<View,boolean[]> entry : new ArrayList<>(nativePrivacyChips.entrySet())) {
+                try {
+                    View chip = entry.getKey();
+                    boolean[] args = entry.getValue();
+                    Method update = chip.getClass().getDeclaredMethod("updateColors", boolean.class, boolean.class);
+                    update.setAccessible(true);
+                    update.invoke(chip, args[0], args[1]);
+                } catch (ReflectiveOperationException error) {
+                    log(Log.ERROR, "FlymeMod", "Cannot refresh control center privacy chip foreground", error);
                 }
             }
         }

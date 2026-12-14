@@ -406,6 +406,9 @@ final class StatusBarIconHooks {
     private void apply(ImageView image, Entry entry) {
         int mode = mode(image.getContext());
         if (entry.original == null) return;
+        if (StatusBarSignalDrawable.isCellular(entry.original)) {
+            entry.signal = StatusBarIconStyle.cellular(entry.original.getLevel());
+        }
         boolean details = entry.signal.wifi() && (wifiActivity.getAsBoolean() || wifiVersion.getAsBoolean());
         if (mode == 0 && !details) {
             if (image.getDrawable() instanceof StatusBarSignalDrawable) write(image, entry.original);

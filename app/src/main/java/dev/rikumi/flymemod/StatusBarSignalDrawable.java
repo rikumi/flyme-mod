@@ -30,6 +30,10 @@ final class StatusBarSignalDrawable extends Drawable implements Drawable.Callbac
         wifiDetails = details; this.density = density; invalidateSelf();
     }
     void updateSignal(StatusBarIconStyle.Signal next) {
+        if (liveCellular) {
+            syncLiveCellular();
+            return;
+        }
         if (next != null && !next.equals(signal)) {
             signal = next;
             invalidateSelf();
@@ -60,9 +64,10 @@ final class StatusBarSignalDrawable extends Drawable implements Drawable.Callbac
     void syncLiveCellular() {
         if (!liveCellular) return;
         int level = source.getLevel();
-        if (level != lastCellularLevel) {
-            signal = StatusBarIconStyle.cellular(level);
-            lastCellularLevel = level;
+        StatusBarIconStyle.Signal current = StatusBarIconStyle.cellular(level);
+        lastCellularLevel = level;
+        if (!current.equals(signal)) {
+            signal = current;
         }
         invalidateSelf();
     }
