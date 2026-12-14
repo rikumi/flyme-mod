@@ -50,6 +50,7 @@ import top.yukonga.miuix.kmp.theme.lightColorScheme
 
 private const val PAGE_TRANSITION_MS = 240
 private const val DISABLED_APPS_ID = "disabled_apps"
+private const val CAMERA_ADVANCED_PIPELINE_PAGE = "camera_advanced_pipeline"
 
 private data class Category(
     val id: String,
@@ -204,7 +205,8 @@ private fun SettingsScreen(
     var openCategoryId by remember {
         mutableStateOf(
             requestedCategory?.takeIf { page ->
-                page != "hidden_apps" && (page == ABOUT_PAGE || page == LICENSES_PAGE || CATEGORIES.any { it.id == page })
+                page != "hidden_apps" && (page == ABOUT_PAGE || page == LICENSES_PAGE
+                    || page == CAMERA_ADVANCED_PIPELINE_PAGE || CATEGORIES.any { it.id == page })
             },
         )
     }
@@ -231,14 +233,25 @@ private fun SettingsScreen(
         }
     }
     val onPageBack: () -> Unit = {
-        openCategoryId = if (openCategoryId == LICENSES_PAGE) ABOUT_PAGE else null
+        openCategoryId = when (openCategoryId) {
+            LICENSES_PAGE -> ABOUT_PAGE
+            CAMERA_ADVANCED_PIPELINE_PAGE -> "storage"
+            else -> null
+        }
     }
     BackHandler(enabled = openCategoryId != null, onBack = onPageBack)
 
     AnimatedContent(
         targetState = openCategoryId,
         transitionSpec = {
-            val direction = if (targetState != null) 1 else -1
+            val depth: (String?) -> Int = { page ->
+                when (page) {
+                    null -> 0
+                    LICENSES_PAGE, CAMERA_ADVANCED_PIPELINE_PAGE -> 2
+                    else -> 1
+                }
+            }
+            val direction = if (depth(targetState) >= depth(initialState)) 1 else -1
             val spec = tween<IntOffset>(durationMillis = PAGE_TRANSITION_MS)
             (fadeIn(animationSpec = tween(PAGE_TRANSITION_MS)) +
                 slideInHorizontally(animationSpec = spec) { direction * it / 5 })
@@ -258,6 +271,18 @@ private fun SettingsScreen(
             )
         } else if (pageId == LICENSES_PAGE) {
             OpenSourceScreen(onBack = { openCategoryId = ABOUT_PAGE })
+        } else if (pageId == CAMERA_ADVANCED_PIPELINE_PAGE) {
+            CategoryScreen(
+                category = Category(
+                    CAMERA_ADVANCED_PIPELINE_PAGE,
+                    "高级管线设置",
+                    R.drawable.ic_coloros_category_settings,
+                    SettingsHomeColors.redForeground,
+                    true,
+                ),
+                onBack = { openCategoryId = "storage" },
+                onOpenSubPage = { openCategoryId = it },
+            )
         } else if (category == null) {
             HomeScreen(resumeRequest + importRefreshKey, onOpenCategory = { id ->
                 if (id == "hidden_apps") {
@@ -277,7 +302,11 @@ private fun SettingsScreen(
         } else if (category.id == DISABLED_APPS_ID) {
             DisabledAppsScreen(context, onBack = { openCategoryId = null })
         } else {
-            CategoryScreen(category, onBack = { openCategoryId = null })
+            CategoryScreen(
+                category = category,
+                onBack = { openCategoryId = null },
+                onOpenSubPage = { openCategoryId = it },
+            )
         }
     }
 
@@ -366,7 +395,11 @@ private fun HomeScreen(resumeRequest: Int, onOpenCategory: (String) -> Unit) {
 }
 
 @Composable
-private fun CategoryScreen(category: Category, onBack: () -> Unit) {
+private fun CategoryScreen(
+    category: Category,
+    onBack: () -> Unit,
+    onOpenSubPage: (String) -> Unit = {},
+) {
     var pickingFontApplications by remember { mutableStateOf(false) }
     if (pickingFontApplications) {
         BackHandler { pickingFontApplications = false }
@@ -427,6 +460,7 @@ private fun CategoryScreen(category: Category, onBack: () -> Unit) {
                             onSelectNavigationApplications = { pickingNavigationApplications = true },
                             onSelectFontApplications = { pickingFontApplications = true },
                             onSelectGameApplications = { pickingGameApplications = true },
+                            onOpenCameraAdvancedPipeline = { onOpenSubPage(CAMERA_ADVANCED_PIPELINE_PAGE) },
                         ))
                     }
                 }

@@ -50,6 +50,60 @@ public final class ModuleSettings {
         return Math.round(Math.max(0, Math.min(1000, value)) / 100f) * 100;
     }
     public static final String CAMERA_KEEP_FILTER = "camera_keep_filter";
+    public static final String CAMERA_COLOR_SPACE_MODE = "camera_color_space_mode";
+    public static final int CAMERA_COLOR_SPACE_DEFAULT = 0;
+    public static final int CAMERA_COLOR_SPACE_NATIVE_SRGB = 1;
+    public static final int CAMERA_COLOR_SPACE_DISABLE_P3 = 2;
+    public static final int CAMERA_COLOR_SPACE_NATIVE_P3 = 3;
+    public static final String CAMERA_DISABLE_HDR_FUSION = "camera_disable_hdr_fusion";
+    public static final String CAMERA_DISABLE_RAW_MFNR = "camera_disable_raw_mfnr";
+    public static final String CAMERA_DISABLE_ACTION_SHOT = "camera_disable_action_shot";
+    public static final String CAMERA_DISABLE_QCOM_MFNR = "camera_disable_qcom_mfnr";
+    public static final String CAMERA_DISABLE_SUPER_ZOOM = "camera_disable_super_zoom";
+    public static final String CAMERA_NOISE_REDUCTION_MODE = "camera_noise_reduction_mode";
+    public static final int CAMERA_MODE_DEFAULT = 0;
+    public static final String CAMERA_EDGE_MODE = "camera_edge_mode";
+    public static final String CAMERA_LTM_DARK_BOOST_ENABLED = "camera_ltm_dark_boost_enabled";
+    public static final String CAMERA_LTM_DARK_BOOST = "camera_ltm_dark_boost";
+    public static final int CAMERA_LTM_DARK_BOOST_DEFAULT = 30;
+    public static final String CAMERA_LTM_DYNAMIC_CONTRAST_ENABLED = "camera_ltm_dynamic_contrast_enabled";
+    public static final String CAMERA_LTM_DYNAMIC_CONTRAST = "camera_ltm_dynamic_contrast";
+    public static final int CAMERA_LTM_DYNAMIC_CONTRAST_DEFAULT = -30;
+    public static final String CAMERA_LTM_BRIGHT_SUPPRESS_ENABLED = "camera_ltm_bright_suppress_enabled";
+    public static final String CAMERA_LTM_BRIGHT_SUPPRESS = "camera_ltm_bright_suppress";
+    public static final int CAMERA_LTM_BRIGHT_SUPPRESS_DEFAULT = 0;
+    public static final int CAMERA_LTM_STRENGTH_MIN = -100;
+    public static final int CAMERA_LTM_STRENGTH_MAX = 100;
+    public static int cameraLtmStrength(int value) {
+        int clamped = Math.max(CAMERA_LTM_STRENGTH_MIN, Math.min(CAMERA_LTM_STRENGTH_MAX, value));
+        return Math.round(clamped / 5f) * 5;
+    }
+    public static final String CAMERA_JPEG_QUALITY_ENABLED = "camera_jpeg_quality_enabled";
+    public static final String CAMERA_JPEG_QUALITY = "camera_jpeg_quality";
+    public static final int CAMERA_JPEG_QUALITY_DEFAULT = 98;
+    public static final int CAMERA_JPEG_QUALITY_MIN = 85;
+    public static final int CAMERA_JPEG_QUALITY_MAX = 100;
+    public static int cameraJpegQuality(int value) {
+        return Math.max(CAMERA_JPEG_QUALITY_MIN, Math.min(CAMERA_JPEG_QUALITY_MAX, value));
+    }
+    public static final String CAMERA_SHADOW_DESATURATE_ENABLED = "camera_shadow_desaturate_enabled";
+    public static final String CAMERA_SHADOW_DESATURATE = "camera_shadow_desaturate";
+    public static final int CAMERA_SHADOW_DESATURATE_DEFAULT = 35;
+    public static final int CAMERA_SHADOW_DESATURATE_MIN = 5;
+    public static final int CAMERA_SHADOW_DESATURATE_MAX = 100;
+    public static int cameraShadowDesaturate(int value) {
+        int clamped = Math.max(CAMERA_SHADOW_DESATURATE_MIN, Math.min(CAMERA_SHADOW_DESATURATE_MAX, value));
+        return Math.round(clamped / 5f) * 5;
+    }
+    public static final String CAMERA_QCOM_SATURATION_ENABLED = "camera_qcom_saturation_enabled";
+    public static final String CAMERA_QCOM_SATURATION = "camera_qcom_saturation";
+    public static final int CAMERA_QCOM_SATURATION_DEFAULT = 4;
+    public static final int CAMERA_QCOM_SATURATION_MIN = 0;
+    public static final int CAMERA_QCOM_SATURATION_MAX = 10;
+    public static int cameraQcomSaturation(int value) {
+        return Math.max(CAMERA_QCOM_SATURATION_MIN, Math.min(CAMERA_QCOM_SATURATION_MAX, value));
+    }
+    public static final String CAMERA_ZERO_SHUTTER_LAG = "camera_zero_shutter_lag";
     public static final String APP_IMMERSIVE_NAVIGATION = "wechat_immersive_navigation";
     public static final String APP_IMMERSIVE_NAVIGATION_PACKAGES = "app_immersive_navigation_packages";
     public static final String LANDSCAPE_GAME_PACKAGES = "landscape_game_packages";

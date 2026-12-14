@@ -372,6 +372,33 @@ internal val SETTINGS_GROUPS: Map<String, List<SettingsGroup>> = mapOf(
                     ModuleSettings.CAMERA_NIGHT_EXPOSURE_MIN, ModuleSettings.CAMERA_NIGHT_EXPOSURE_MAX,
                     unit = "秒", step = 100, format = { "%.1f 秒".format(java.util.Locale.ROOT, it / 1000.0) },
                 )),
+            SwitchItem(
+                ModuleSettings.CAMERA_DISABLE_HDR_FUSION,
+                "关闭极感 HDR 多帧融合",
+                subtitle = "防止照片暗部被压黑，一键去安卓味",
+            ),
+            SwitchItem(
+                ModuleSettings.CAMERA_DISABLE_RAW_MFNR,
+                "关闭极感 RAW 多帧融合",
+                subtitle = "防止照片拍摄后被缩小",
+            ),
+            SwitchItem(
+                ModuleSettings.CAMERA_SHADOW_DESATURATE_ENABLED,
+                "暗部降饱和",
+                slider = SliderSpec(
+                    ModuleSettings.CAMERA_SHADOW_DESATURATE,
+                    ModuleSettings.CAMERA_SHADOW_DESATURATE_DEFAULT,
+                    ModuleSettings.CAMERA_SHADOW_DESATURATE_MIN,
+                    ModuleSettings.CAMERA_SHADOW_DESATURATE_MAX,
+                    unit = "%",
+                    step = 5,
+                ),
+            ),
+            SwitchItem(
+                ModuleSettings.CAMERA_ZERO_SHUTTER_LAG,
+                "修复预览照片错帧",
+            ),
+            ActionItem("camera_advanced_pipeline", "高级管线设置") { it.onOpenCameraAdvancedPipeline() },
         )),
         SettingsGroup("系统设置", listOf(
             SwitchItem(ModuleSettings.ANDROID_VERSION_KERNEL, "Android 版本信息显示内核版本"),
@@ -386,6 +413,112 @@ internal val SETTINGS_GROUPS: Map<String, List<SettingsGroup>> = mapOf(
             SwitchItem(ModuleSettings.FIX_ZYGOTE_RESTART_UNLOCK, "修复重启系统服务后解锁卡顿"),
             SwitchItem(ModuleSettings.DARK_SYSTEM_APP_BLACK_BACKGROUND, "深色模式系统应用背景纯黑"),
             ActionItem("landscape_games", "横屏游戏宽度适配") { it.onSelectGameApplications() },
+        )),
+    ),
+    "camera_advanced_pipeline" to listOf(
+        SettingsGroup("色彩空间与编码", listOf(
+            SelectItem(
+                ModuleSettings.CAMERA_COLOR_SPACE_MODE,
+                "色彩空间模式",
+                listOf("默认", "高通原生 sRGB", "仅关闭 P3 标定与透传", "高通原生 Display P3"),
+                listOf(
+                    ModuleSettings.CAMERA_COLOR_SPACE_DEFAULT,
+                    ModuleSettings.CAMERA_COLOR_SPACE_NATIVE_SRGB,
+                    ModuleSettings.CAMERA_COLOR_SPACE_DISABLE_P3,
+                    ModuleSettings.CAMERA_COLOR_SPACE_NATIVE_P3,
+                ),
+            ),
+            SwitchItem(
+                ModuleSettings.CAMERA_JPEG_QUALITY_ENABLED,
+                "自定义 JPEG 压缩质量",
+                slider = SliderSpec(
+                    ModuleSettings.CAMERA_JPEG_QUALITY,
+                    ModuleSettings.CAMERA_JPEG_QUALITY_DEFAULT,
+                    ModuleSettings.CAMERA_JPEG_QUALITY_MIN,
+                    ModuleSettings.CAMERA_JPEG_QUALITY_MAX,
+                    unit = "%",
+                ),
+            ),
+        )),
+        SettingsGroup("多帧算子与降噪锐化", listOf(
+            SwitchItem(
+                ModuleSettings.CAMERA_DISABLE_ACTION_SHOT,
+                "关闭极感运动抓拍（ActionShot）",
+            ),
+            SwitchItem(
+                ModuleSettings.CAMERA_DISABLE_QCOM_MFNR,
+                "关闭高通 MFNR 多帧降噪",
+            ),
+            SwitchItem(
+                ModuleSettings.CAMERA_DISABLE_SUPER_ZOOM,
+                "关闭极感高倍超分（SuperZoom）",
+            ),
+            SelectItem(
+                ModuleSettings.CAMERA_NOISE_REDUCTION_MODE,
+                "拍照降噪模式",
+                listOf("默认", "关闭（OFF）", "快速单帧（FAST）", "高质量多帧（HIGH_QUALITY）", "极简（MINIMAL）", "零快门延迟（ZSL）"),
+            ),
+            SelectItem(
+                ModuleSettings.CAMERA_EDGE_MODE,
+                "拍照锐化模式",
+                listOf("默认", "关闭（OFF）", "快速（FAST）", "高质量（HIGH_QUALITY）", "零快门延迟（ZSL）"),
+            ),
+        )),
+        SettingsGroup("高通原生画质调节", listOf(
+            SwitchItem(
+                ModuleSettings.CAMERA_QCOM_SATURATION_ENABLED,
+                "高通原生饱和度",
+                subtitle = "全局饱和度档位（原厂默认 5，预览与成片同步生效）",
+                slider = SliderSpec(
+                    ModuleSettings.CAMERA_QCOM_SATURATION,
+                    ModuleSettings.CAMERA_QCOM_SATURATION_DEFAULT,
+                    ModuleSettings.CAMERA_QCOM_SATURATION_MIN,
+                    ModuleSettings.CAMERA_QCOM_SATURATION_MAX,
+                    unit = "",
+                ),
+            ),
+            SwitchItem(
+                ModuleSettings.CAMERA_LTM_DARK_BOOST_ENABLED,
+                "高通原生暗部提亮",
+                subtitle = "通过高通 LTM 提升暗部细节（预览与成片同步生效）",
+                slider = SliderSpec(
+                    ModuleSettings.CAMERA_LTM_DARK_BOOST,
+                    ModuleSettings.CAMERA_LTM_DARK_BOOST_DEFAULT,
+                    ModuleSettings.CAMERA_LTM_STRENGTH_MIN,
+                    ModuleSettings.CAMERA_LTM_STRENGTH_MAX,
+                    unit = "",
+                    step = 5,
+                    format = { if (it > 0) "+$it" else "$it" },
+                ),
+            ),
+            SwitchItem(
+                ModuleSettings.CAMERA_LTM_DYNAMIC_CONTRAST_ENABLED,
+                "高通原生动态对比度",
+                subtitle = "负值降低全局对比度与暗部压黑（预览与成片同步生效）",
+                slider = SliderSpec(
+                    ModuleSettings.CAMERA_LTM_DYNAMIC_CONTRAST,
+                    ModuleSettings.CAMERA_LTM_DYNAMIC_CONTRAST_DEFAULT,
+                    ModuleSettings.CAMERA_LTM_STRENGTH_MIN,
+                    ModuleSettings.CAMERA_LTM_STRENGTH_MAX,
+                    unit = "",
+                    step = 5,
+                    format = { if (it > 0) "+$it" else "$it" },
+                ),
+            ),
+            SwitchItem(
+                ModuleSettings.CAMERA_LTM_BRIGHT_SUPPRESS_ENABLED,
+                "高通原生高光压制",
+                subtitle = "通过高通 LTM 调整高光压制强度（预览与成片同步生效）",
+                slider = SliderSpec(
+                    ModuleSettings.CAMERA_LTM_BRIGHT_SUPPRESS,
+                    ModuleSettings.CAMERA_LTM_BRIGHT_SUPPRESS_DEFAULT,
+                    ModuleSettings.CAMERA_LTM_STRENGTH_MIN,
+                    ModuleSettings.CAMERA_LTM_STRENGTH_MAX,
+                    unit = "",
+                    step = 5,
+                    format = { if (it > 0) "+$it" else "$it" },
+                ),
+            ),
         )),
     ),
 )

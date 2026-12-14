@@ -21,7 +21,31 @@ internal object OneClickPreset {
 
         ModuleSettings.CONTROL_CENTER_BUTTONS_UP,
         ModuleSettings.MOBILE_SIGNAL_LEFT,
+
+        // Keep all switches in "高级管线设置" disabled by default on one-click enable.
+        ModuleSettings.CAMERA_JPEG_QUALITY_ENABLED,
+        ModuleSettings.CAMERA_DISABLE_ACTION_SHOT,
+        ModuleSettings.CAMERA_DISABLE_QCOM_MFNR,
+        ModuleSettings.CAMERA_DISABLE_SUPER_ZOOM,
+        ModuleSettings.CAMERA_QCOM_SATURATION_ENABLED,
+        ModuleSettings.CAMERA_LTM_DARK_BOOST_ENABLED,
+        ModuleSettings.CAMERA_LTM_DYNAMIC_CONTRAST_ENABLED,
+        ModuleSettings.CAMERA_LTM_BRIGHT_SUPPRESS_ENABLED,
     )
+
+    private val advancedCameraPipelineSwitches: Set<String> by lazy {
+        buildSet {
+            fun collect(items: List<SettingsItem>) {
+                items.forEach { item ->
+                    if (item is SwitchItem) {
+                        add(item.key)
+                        collect(item.children)
+                    }
+                }
+            }
+            SETTINGS_GROUPS["camera_advanced_pipeline"].orEmpty().forEach { collect(it.items) }
+        }
+    }
 
     // Legacy and custom controls have no SwitchItem in the settings catalog.
     private val additionalSwitches = setOf(
@@ -66,7 +90,8 @@ internal object OneClickPreset {
             addAll(additionalSwitches)
             addAll(applicationSwitches)
             addAll(disabledSwitches)
-        }.associateWith { it !in disabledSwitches }
+            addAll(advancedCameraPipelineSwitches)
+        }.associateWith { it !in disabledSwitches && it !in advancedCameraPipelineSwitches }
     }
     val values = mapOf(
         ModuleSettings.STATUS_BAR_CHARGING_INFO to 1,
@@ -78,6 +103,8 @@ internal object OneClickPreset {
         ModuleSettings.BACKGROUND_SCALE to ModuleSettings.BACKGROUND_SCALE_DEFAULT,
         ModuleSettings.CAMERA_NIGHT_EXPOSURE_MS to 1000,
         ModuleSettings.CAMERA_LIVE_PREROLL_MS to ModuleSettings.CAMERA_LIVE_PREROLL_DEFAULT,
+        ModuleSettings.CAMERA_JPEG_QUALITY to ModuleSettings.CAMERA_JPEG_QUALITY_DEFAULT,
+        ModuleSettings.CAMERA_SHADOW_DESATURATE to ModuleSettings.CAMERA_SHADOW_DESATURATE_DEFAULT,
         ModuleSettings.SMALL_WINDOW_LIMIT to ModuleSettings.SMALL_WINDOW_LIMIT_DEFAULT,
         ModuleSettings.CLOCK_FONT_WEIGHT to 300,
         ModuleSettings.CONTROL_CENTER_ACTIVE_COLOR to -2132348161,
@@ -115,6 +142,9 @@ internal object OneClickPreset {
         ModuleSettings.STATUS_BAR_CLOCK_FONT, ModuleSettings.CONTROL_CENTER_CLOCK_FONT,
         ModuleSettings.CLOCK_FONT_WEIGHT, ModuleSettings.STATUS_BAR_CLOCK_WEIGHT,
         ModuleSettings.CONTROL_CENTER_CLOCK_WEIGHT,
+        ModuleSettings.CAMERA_COLOR_SPACE_MODE,
+        ModuleSettings.CAMERA_NOISE_REDUCTION_MODE,
+        ModuleSettings.CAMERA_EDGE_MODE,
     )
     private val listBackedSwitches = setOf(
         ModuleSettings.HIDDEN_LAUNCHER_APPS_ENABLED,
@@ -137,8 +167,11 @@ internal object OneClickPreset {
     fun apply(editor: SharedPreferences.Editor, enabled: Boolean) {
         if (enabled) {
             switches.forEach { (key, value) -> editor.putBoolean(key, value) }
-            // Presentation override stays at the native policy in the developer preset.
+            // Presentation override and advanced camera pipeline modes stay at default in the developer preset.
             editor.putInt(ModuleSettings.TICKER_DISPLAY_MODE, 0)
+            editor.putInt(ModuleSettings.CAMERA_COLOR_SPACE_MODE, ModuleSettings.CAMERA_COLOR_SPACE_DEFAULT)
+            editor.putInt(ModuleSettings.CAMERA_NOISE_REDUCTION_MODE, ModuleSettings.CAMERA_MODE_DEFAULT)
+            editor.putInt(ModuleSettings.CAMERA_EDGE_MODE, ModuleSettings.CAMERA_MODE_DEFAULT)
             values.forEach { (key, value) ->
                 if (key !in modeKeys || value != 0) editor.putInt(key, value)
             }

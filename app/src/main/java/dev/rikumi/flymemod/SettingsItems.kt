@@ -91,6 +91,7 @@ internal data class SettingsActions(
     val onSelectFontApplications: () -> Unit = {},
     val onSelectNavigationApplications: () -> Unit = {},
     val onSelectGameApplications: () -> Unit = {},
+    val onOpenCameraAdvancedPipeline: () -> Unit = {},
 )
 
 internal data class ActionItem(

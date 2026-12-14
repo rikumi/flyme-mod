@@ -49,6 +49,27 @@ public final class CameraSettingsBridge extends Application {
                 || ModuleSettings.CAMERA_LIVE_PREROLL_ENABLED.equals(key)
                 || ModuleSettings.CAMERA_LIVE_PREROLL_MS.equals(key)
                 || ModuleSettings.CAMERA_KEEP_FILTER.equals(key)
+                || ModuleSettings.CAMERA_COLOR_SPACE_MODE.equals(key)
+                || ModuleSettings.CAMERA_DISABLE_HDR_FUSION.equals(key)
+                || ModuleSettings.CAMERA_DISABLE_RAW_MFNR.equals(key)
+                || ModuleSettings.CAMERA_DISABLE_ACTION_SHOT.equals(key)
+                || ModuleSettings.CAMERA_DISABLE_QCOM_MFNR.equals(key)
+                || ModuleSettings.CAMERA_DISABLE_SUPER_ZOOM.equals(key)
+                || ModuleSettings.CAMERA_NOISE_REDUCTION_MODE.equals(key)
+                || ModuleSettings.CAMERA_EDGE_MODE.equals(key)
+                || ModuleSettings.CAMERA_LTM_DARK_BOOST_ENABLED.equals(key)
+                || ModuleSettings.CAMERA_LTM_DARK_BOOST.equals(key)
+                || ModuleSettings.CAMERA_LTM_DYNAMIC_CONTRAST_ENABLED.equals(key)
+                || ModuleSettings.CAMERA_LTM_DYNAMIC_CONTRAST.equals(key)
+                || ModuleSettings.CAMERA_LTM_BRIGHT_SUPPRESS_ENABLED.equals(key)
+                || ModuleSettings.CAMERA_LTM_BRIGHT_SUPPRESS.equals(key)
+                || ModuleSettings.CAMERA_JPEG_QUALITY_ENABLED.equals(key)
+                || ModuleSettings.CAMERA_JPEG_QUALITY.equals(key)
+                || ModuleSettings.CAMERA_SHADOW_DESATURATE_ENABLED.equals(key)
+                || ModuleSettings.CAMERA_SHADOW_DESATURATE.equals(key)
+                || ModuleSettings.CAMERA_QCOM_SATURATION_ENABLED.equals(key)
+                || ModuleSettings.CAMERA_QCOM_SATURATION.equals(key)
+                || ModuleSettings.CAMERA_ZERO_SHUTTER_LAG.equals(key)
                 || ModuleSettings.LAUNCHER_EXTRA_ROW.equals(key)
                 || ModuleSettings.APP_IMMERSIVE_NAVIGATION.equals(key)
                 || ModuleSettings.APP_IMMERSIVE_NAVIGATION_PACKAGES.equals(key)
@@ -156,6 +177,53 @@ public final class CameraSettingsBridge extends Application {
                                 local.getInt(ModuleSettings.CAMERA_LIVE_PREROLL_MS, ModuleSettings.CAMERA_LIVE_PREROLL_DEFAULT))
                         .putBoolean(ModuleSettings.CAMERA_KEEP_FILTER,
                                 local.getBoolean(ModuleSettings.CAMERA_KEEP_FILTER, false))
+                        .putInt(ModuleSettings.CAMERA_COLOR_SPACE_MODE,
+                                local.getInt(ModuleSettings.CAMERA_COLOR_SPACE_MODE, ModuleSettings.CAMERA_COLOR_SPACE_DEFAULT))
+                        .putBoolean(ModuleSettings.CAMERA_DISABLE_HDR_FUSION,
+                                local.getBoolean(ModuleSettings.CAMERA_DISABLE_HDR_FUSION, false))
+                        .putBoolean(ModuleSettings.CAMERA_DISABLE_RAW_MFNR,
+                                local.getBoolean(ModuleSettings.CAMERA_DISABLE_RAW_MFNR, false))
+                        .putBoolean(ModuleSettings.CAMERA_DISABLE_ACTION_SHOT,
+                                local.getBoolean(ModuleSettings.CAMERA_DISABLE_ACTION_SHOT, false))
+                        .putBoolean(ModuleSettings.CAMERA_DISABLE_QCOM_MFNR,
+                                local.getBoolean(ModuleSettings.CAMERA_DISABLE_QCOM_MFNR, false))
+                        .putBoolean(ModuleSettings.CAMERA_DISABLE_SUPER_ZOOM,
+                                local.getBoolean(ModuleSettings.CAMERA_DISABLE_SUPER_ZOOM, false))
+                        .putInt(ModuleSettings.CAMERA_NOISE_REDUCTION_MODE,
+                                local.getInt(ModuleSettings.CAMERA_NOISE_REDUCTION_MODE, ModuleSettings.CAMERA_MODE_DEFAULT))
+                        .putInt(ModuleSettings.CAMERA_EDGE_MODE,
+                                local.getInt(ModuleSettings.CAMERA_EDGE_MODE, ModuleSettings.CAMERA_MODE_DEFAULT))
+                        .putBoolean(ModuleSettings.CAMERA_LTM_DARK_BOOST_ENABLED,
+                                local.getBoolean(ModuleSettings.CAMERA_LTM_DARK_BOOST_ENABLED, false))
+                        .putInt(ModuleSettings.CAMERA_LTM_DARK_BOOST,
+                                local.getInt(ModuleSettings.CAMERA_LTM_DARK_BOOST, ModuleSettings.CAMERA_LTM_DARK_BOOST_DEFAULT))
+                        .putBoolean(ModuleSettings.CAMERA_LTM_DYNAMIC_CONTRAST_ENABLED,
+                                local.getBoolean(ModuleSettings.CAMERA_LTM_DYNAMIC_CONTRAST_ENABLED, false))
+                        .putInt(ModuleSettings.CAMERA_LTM_DYNAMIC_CONTRAST,
+                                local.getInt(ModuleSettings.CAMERA_LTM_DYNAMIC_CONTRAST, ModuleSettings.CAMERA_LTM_DYNAMIC_CONTRAST_DEFAULT))
+                        .putBoolean(ModuleSettings.CAMERA_LTM_BRIGHT_SUPPRESS_ENABLED,
+                                local.getBoolean(ModuleSettings.CAMERA_LTM_BRIGHT_SUPPRESS_ENABLED, false))
+                        .putInt(ModuleSettings.CAMERA_LTM_BRIGHT_SUPPRESS,
+                                local.getInt(ModuleSettings.CAMERA_LTM_BRIGHT_SUPPRESS, ModuleSettings.CAMERA_LTM_BRIGHT_SUPPRESS_DEFAULT))
+                        .putBoolean(ModuleSettings.CAMERA_JPEG_QUALITY_ENABLED,
+                                local.getBoolean(ModuleSettings.CAMERA_JPEG_QUALITY_ENABLED, false))
+                        .putInt(ModuleSettings.CAMERA_JPEG_QUALITY,
+                                local.getInt(ModuleSettings.CAMERA_JPEG_QUALITY, ModuleSettings.CAMERA_JPEG_QUALITY_DEFAULT))
+                        .putBoolean(ModuleSettings.CAMERA_SHADOW_DESATURATE_ENABLED,
+                                local.getBoolean(ModuleSettings.CAMERA_SHADOW_DESATURATE_ENABLED, false))
+                        .putInt(ModuleSettings.CAMERA_SHADOW_DESATURATE,
+                                local.getInt(ModuleSettings.CAMERA_SHADOW_DESATURATE, ModuleSettings.CAMERA_SHADOW_DESATURATE_DEFAULT))
+                        .putBoolean(ModuleSettings.CAMERA_QCOM_SATURATION_ENABLED,
+                                local.getBoolean(ModuleSettings.CAMERA_QCOM_SATURATION_ENABLED, false))
+                        .putInt(ModuleSettings.CAMERA_QCOM_SATURATION,
+                                local.getInt(ModuleSettings.CAMERA_QCOM_SATURATION, ModuleSettings.CAMERA_QCOM_SATURATION_DEFAULT))
+                        .putBoolean(ModuleSettings.CAMERA_ZERO_SHUTTER_LAG,
+                                local.getBoolean(ModuleSettings.CAMERA_ZERO_SHUTTER_LAG, false))
+                        .remove("camera_native_qcom_pipeline")
+                        .remove("camera_disable_super_portrait")
+                        .remove("camera_disable_ai_moon")
+                        .remove("camera_disable_depurple")
+                        .remove("camera_disable_face_undistort")
                         .putBoolean(ModuleSettings.APP_IMMERSIVE_NAVIGATION,
                                 local.getBoolean(ModuleSettings.APP_IMMERSIVE_NAVIGATION, false))
                         .putStringSet(ModuleSettings.APP_IMMERSIVE_NAVIGATION_PACKAGES,
