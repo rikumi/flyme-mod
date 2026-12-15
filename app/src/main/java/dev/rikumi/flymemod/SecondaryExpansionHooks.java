@@ -1,5 +1,7 @@
 package dev.rikumi.flymemod;
 
+import android.animation.Animator;
+import android.animation.AnimatorListenerAdapter;
 import android.animation.ValueAnimator;
 import android.content.Context;
 import android.graphics.Rect;
@@ -104,16 +106,21 @@ final class SecondaryExpansionHooks {
         try {
             if (!enabled.getAsBoolean() || qs == null || (Boolean) customizing.invoke(qs)
                     || !Boolean.TRUE.equals(flow.invoke(mode.invoke(shade.get(qs))))
-                    || !(Boolean) notifications.invoke(qs) || shadeFraction.getFloat(qs) <= .07f) {
+                    || shadeFraction.getFloat(qs) <= .07f) {
                 transitions.remove(qs); return false;
             }
             float f = ((Number) expansionFraction.invoke(qs)).floatValue();
+            boolean hasNotif = (Boolean) notifications.invoke(qs);
+            boolean settling = isSettlingForQs(qs);
+            boolean hasAnimator = expansionAnimator.get(qs) != null;
+            if (!hasNotif && f >= .999f && !hasAnimator && !settling) {
+                transitions.remove(qs); return false;
+            }
             // A DOWN can set native tracking while QS is still collapsed. Only a real
             // intermediate expansion or native QS animator can own the secondary visuals.
             boolean nativeTracking = (Boolean) tracking.invoke(qs);
-            boolean settling = isSettlingForQs(qs);
             boolean active = nativeTracking && (f > 0f && f < 1f || transitions.containsKey(qs))
-                    || expansionAnimator.get(qs) != null || settling;
+                    || hasAnimator || settling;
             if (active) transitions.put(qs, true); else transitions.remove(qs);
             return active;
         } catch (ReflectiveOperationException error) { return false; }
@@ -151,7 +158,8 @@ final class SecondaryExpansionHooks {
                         && anim.isRunning()
                         && !(Boolean) customizing.invoke(qs)
                         && Boolean.TRUE.equals(flow.invoke(mode.invoke(shade.get(qs))))
-                        && (Boolean) notifications.invoke(qs)
+                        && ((Boolean) notifications.invoke(qs)
+                            || ((Number) expansionFraction.invoke(qs)).floatValue() < .999f)
                         && shadeFraction.getFloat(qs) > .07f) {
                     int minH = qsMinHeight.getInt(qs);
                     int maxH = qsMaxHeight.getInt(qs);
@@ -169,6 +177,12 @@ final class SecondaryExpansionHooks {
                             }
                         }
                     }
+                    WeakReference<Object> qsRef = new WeakReference<>(qs);
+                    anim.addListener(new AnimatorListenerAdapter() {
+                        @Override public void onAnimationEnd(Animator animation) {
+                            finishEmptyExpansionIfSettled(qsRef.get(), animation);
+                        }
+                    });
                 }
             } catch (ReflectiveOperationException | RuntimeException ignored) {}
             return result;
@@ -186,17 +200,21 @@ final class SecondaryExpansionHooks {
             }
             View host = (View) qsPanelView.get(qs);
             if (host != null) settings.accept(host.getContext());
+            boolean hasNotif = (Boolean) notifications.invoke(qs);
+            RateLimitedSmoother smoother = heightSmoothers.get(qs);
+            boolean emptyExpandTransition = !hasNotif && (Boolean.TRUE.equals(inFlingQs.get())
+                    || expansionAnimator.get(qs) != null
+                    || (smoother != null && smoother.isSettling()));
             boolean canRateLimit = enabled.getAsBoolean()
                     && !Boolean.TRUE.equals(snappingHeight.get())
                     && host != null && host.isAttachedToWindow()
                     && !(Boolean) customizing.invoke(qs)
                     && Boolean.TRUE.equals(flow.invoke(mode.invoke(shade.get(qs))))
-                    && (Boolean) notifications.invoke(qs)
+                    && (hasNotif || emptyExpandTransition)
                     && shadeFraction.getFloat(qs) > .07f;
             int minH = qsMinHeight.getInt(qs);
             int maxH = qsMaxHeight.getInt(qs);
             float range = maxH - minH;
-            RateLimitedSmoother smoother = heightSmoothers.get(qs);
             boolean interactive = canRateLimit && range > 1f
                     && ((Boolean) tracking.invoke(qs)
                     || Boolean.TRUE.equals(inFlingQs.get())
@@ -233,6 +251,9 @@ final class SecondaryExpansionHooks {
                         return;
                     }
                     dispatchSmoothedHeight(currentQs, currentSmoother.current());
+                    if (!currentSmoother.isSettling()) {
+                        finishEmptyExpansionIfSettled(currentQs, null);
+                    }
                 } catch (ReflectiveOperationException ignored) {
                     currentSmoother.cancel(host);
                 }
@@ -269,9 +290,15 @@ final class SecondaryExpansionHooks {
             refreshCollapsed(state);
             if (active) alignMini(state);
             state.fraction = clamp(f);
-            // No notifications means there is no second expansion. Leave that native
-            // fully expanded panel alone, including native touch springs and visibility.
-            boolean visual = active && qs != null && (Boolean) notifications.invoke(qs) && !(Boolean) customizing.invoke(qs);
+            // Leave the native fully expanded panel alone when there are no notifications AND
+            // we are already resting at full expansion; keep owning the collapsed -> expanded
+            // transition after the last notification is dismissed until expansion finishes at 1.0.
+            boolean hasNotif = qs != null && (Boolean) notifications.invoke(qs);
+            boolean animating = qs != null && (expansionAnimator.get(qs) != null || isSettlingForQs(qs));
+            boolean keepTransition = hasNotif
+                    || (state.active && (state.fraction < .999f || animating))
+                    || (state.fraction > 0f && state.fraction < .999f);
+            boolean visual = active && qs != null && !(Boolean) customizing.invoke(qs) && keepTransition;
             boolean wasActive = state.active; state.active = visual;
             if (visual || wasActive) render(state);
             if (!active) {
@@ -356,6 +383,27 @@ final class SecondaryExpansionHooks {
             if (v.getVisibility() == View.VISIBLE) return v;
         }
         return cell.getChildAt(0);
+    }
+
+    private void finishEmptyExpansionIfSettled(Object qs, Animator ended) {
+        if (qs == null || !enabled.getAsBoolean()) return;
+        try {
+            Object currentAnim = expansionAnimator.get(qs);
+            if ((Boolean) notifications.invoke(qs)
+                    || (currentAnim != null && currentAnim != ended)
+                    || isSettlingForQs(qs)) {
+                return;
+            }
+            Object impl = unwrapImpl(plugin.invoke(qs));
+            Panels state = impl == null ? null : panels.get(impl);
+            if (state == null || !state.active) return;
+            float f = clamp(((Number) expansionFraction.invoke(qs)).floatValue());
+            if (f >= .999f) {
+                state.fraction = 1f;
+                state.active = false;
+                render(state);
+            }
+        } catch (ReflectiveOperationException | RuntimeException ignored) {}
     }
 
     private boolean isSettlingForQs(Object qs) {
@@ -464,6 +512,12 @@ final class SecondaryExpansionHooks {
     private void render(Panels state) throws ReflectiveOperationException {
         Object layout = tileLayout.get(state.full);
         if (layout == null) return;
+        if (state.full.getScaleX() != 1f) state.full.setScaleX(1f);
+        if (state.full.getScaleY() != 1f) state.full.setScaleY(1f);
+        if (layout instanceof View layoutView) {
+            if (layoutView.getScaleX() != 1f) layoutView.setScaleX(1f);
+            if (layoutView.getScaleY() != 1f) layoutView.setScaleY(1f);
+        }
         float fullFade = clamp((state.fraction - .43f) / .57f);
         float miniFade = clamp(1f - state.fraction / .43f);
         boolean transitioning = state.active && state.fraction > 0f && state.fraction < 1f;
@@ -482,6 +536,8 @@ final class SecondaryExpansionHooks {
         for (int page = 0; page < count; page++) {
             ViewGroup group = (ViewGroup) pageAt.invoke(layout, page);
             if (group == null) continue;
+            if (group.getScaleX() != 1f) group.setScaleX(1f);
+            if (group.getScaleY() != 1f) group.setScaleY(1f);
             for (int i = 0; i < group.getChildCount(); i++) {
                 View child = group.getChildAt(i);
                 Object params = child.getLayoutParams();
@@ -513,7 +569,8 @@ final class SecondaryExpansionHooks {
                         child.setAlpha(tileAlpha);
                     }
                 } else child.setAlpha(tileAlpha);
-                setTileScale(child, state.active && fixed ? 1f : .85f + .15f * fullFade);
+                float tileScale = state.active ? (fixed ? 1f : .85f + .15f * fullFade) : 1f;
+                setTileScale(child, tileScale);
             }
         }
         if (state.active) {
@@ -739,8 +796,18 @@ final class SecondaryExpansionHooks {
 
     private static void setTileScale(View child, float scale) {
         if (child instanceof ViewGroup group && group.getChildCount() > 0) {
-            View tile = primaryTileView(group);
-            if (tile != null) { tile.setScaleX(scale); tile.setScaleY(scale); }
+            if (group.getScaleX() != 1f) group.setScaleX(1f);
+            if (group.getScaleY() != 1f) group.setScaleY(1f);
+            if (scale == 1f) {
+                for (int i = 0; i < group.getChildCount(); i++) {
+                    View tile = group.getChildAt(i);
+                    if (tile.getScaleX() != 1f) tile.setScaleX(1f);
+                    if (tile.getScaleY() != 1f) tile.setScaleY(1f);
+                }
+            } else {
+                View tile = primaryTileView(group);
+                if (tile != null) { tile.setScaleX(scale); tile.setScaleY(scale); }
+            }
         }
     }
     private static View find(View root, String name) {
