@@ -43,7 +43,6 @@ internal val SETTINGS_GROUPS: Map<String, List<SettingsGroup>> = mapOf(
             SwitchItem(ModuleSettings.FIX_ICON_PACK_PREVIEW, "修复选择图标包图标显示"),
             SwitchItem(ModuleSettings.EDIT_APP_ICON_NAME, "允许长按编辑图标和名称"),
             SwitchItem(ModuleSettings.LAUNCHER_HIDE_APP_MENU, "允许长按隐藏应用"),
-            SwitchItem(ModuleSettings.LAUNCHER_SPREAD_HIDDEN_APPS, "桌面双指张开查看隐藏应用"),
         )),
         SettingsGroup("桌面文件夹设置", listOf(
             SwitchItem(ModuleSettings.FOLDER_PAGING, "桌面文件夹水平分页", notifyChange = false),
@@ -63,6 +62,24 @@ internal val SETTINGS_GROUPS: Map<String, List<SettingsGroup>> = mapOf(
         SettingsGroup("桌面动画设置", listOf(
             SwitchItem(ModuleSettings.FOLDER_CLOSE_TARGET, "恢复关闭到文件夹动画目标"),
             SwitchItem(ModuleSettings.LOCK_WIDGET_STARTUP_FIX, "修复启动时锁屏小组件异常显示"),
+        )),
+    ),
+    "hidden_apps" to listOf(
+        SettingsGroup("隐藏应用", listOf(
+            ActionItem("open_launcher_hidden_apps", "查看隐藏应用") { it.onOpenHiddenAppsFolder() },
+            SwitchItem(ModuleSettings.LAUNCHER_SPREAD_HIDDEN_APPS, "桌面双指张开打开隐藏应用"),
+        )),
+        SettingsGroup("彻底隐藏应用", listOf(
+            SwitchItem(ModuleSettings.FULLY_HIDDEN_APPS_ENABLED, "彻底隐藏所选应用图标"),
+            ActionItem(ModuleSettings.FULLY_HIDDEN_APP_COMPONENTS, "彻底隐藏应用列表") {
+                it.onSelectFullyHiddenApplications()
+            },
+        )),
+        SettingsGroup("隐藏 Root 环境", listOf(
+            SwitchItem(ModuleSettings.HIDE_ROOT_ENV_APPS_ENABLED, "对其它应用隐藏 Root 环境应用"),
+            ActionItem(ModuleSettings.HIDE_ROOT_ENV_APP_PACKAGES, "隐藏的 Root 环境应用列表") {
+                it.onSelectRootEnvApplications()
+            },
         )),
     ),
     "quick_settings" to listOf(
@@ -354,6 +371,16 @@ internal val SETTINGS_GROUPS: Map<String, List<SettingsGroup>> = mapOf(
         SettingsGroup("应用安装器", listOf(
             SwitchItem(ModuleSettings.INSTALLER_SKIP_WARNINGS, "跳过安装警告"),
         )),
+        SettingsGroup("核心破解 - 相对安全的基础版本", listOf(
+            SwitchItem(ModuleSettings.COREPATCH_BYPASS_DOWNGRADE, "允许降级安装应用"),
+            SwitchItem(ModuleSettings.COREPATCH_BYPASS_SIGNATURE, "禁用安装/覆盖/共享用户签名验证"),
+            SwitchItem(ModuleSettings.COREPATCH_DISABLE_VERIFICATION_AGENT, "禁用 Play 保护机制扫描与开发者验证"),
+        )),
+        SettingsGroup("设备权利", listOf(
+            SwitchItem(ModuleSettings.DISABLE_FLAG_SECURE, "反禁用截屏录屏"),
+            SwitchItem(ModuleSettings.BLOCK_SCREENSHOT_EVENTS, "禁止应用获取截屏事件"),
+            SwitchItem(ModuleSettings.HIDE_DEV_USB_DEBUG, "隐藏开发者及有线/无线调试状态"),
+        )),
     ),
     "storage" to listOf(
         SettingsGroup("不自动创建以下文件夹", ModuleSettings.MEDIA_FOLDERS.map { (folder, key) ->
@@ -428,6 +455,7 @@ internal val SETTINGS_GROUPS: Map<String, List<SettingsGroup>> = mapOf(
         )),
         SettingsGroup("系统杂项", listOf(
             SwitchItem(ModuleSettings.FIX_ZYGOTE_RESTART_UNLOCK, "修复重启系统服务后解锁卡顿"),
+            SwitchItem(ModuleSettings.FIX_ZYGOTE_RESTART_PASSWORD, "修复重启系统服务后强制输入密码"),
             SwitchItem(ModuleSettings.DARK_SYSTEM_APP_BLACK_BACKGROUND, "深色模式系统应用背景纯黑"),
             ActionItem("landscape_games", "横屏游戏宽度适配") { it.onSelectGameApplications() },
         )),

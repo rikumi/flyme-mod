@@ -1,0 +1,139 @@
+package dev.rikumi.flymemod;
+
+import android.content.ComponentName;
+import android.content.Context;
+import android.content.Intent;
+import android.content.pm.ActivityInfo;
+import android.content.pm.ApplicationInfo;
+import android.content.pm.PackageManager;
+import android.content.pm.ResolveInfo;
+import android.content.res.AssetManager;
+import android.content.res.Resources;
+import android.graphics.Bitmap;
+import android.graphics.Canvas;
+import android.graphics.drawable.Drawable;
+import android.os.Looper;
+import android.util.Base64;
+import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+/** Executed via su/app_process to list all launcher activities including Privacy Space hidden apps. */
+public final class HiddenAppsQueryCommand {
+    public static void main(String[] args) {
+        try {
+            int user = args.length > 0 ? Integer.parseInt(args[0]) : 0;
+            Set<String> privacyHidden = new HashSet<>();
+            if (args.length > 1 && args[1] != null && !args[1].isEmpty()) {
+                for (String token : args[1].split(",")) {
+                    String trimmed = token.trim();
+                    if (!trimmed.isEmpty() && !trimmed.contains(":")) {
+                        privacyHidden.add(trimmed);
+                    }
+                }
+            }
+            if (Looper.getMainLooper() == null) Looper.prepareMainLooper();
+            Class<?> threadClass = Class.forName("android.app.ActivityThread");
+            Object thread = threadClass.getMethod("systemMain").invoke(null);
+            Context context = (Context) threadClass.getMethod("getSystemContext").invoke(thread);
+
+            PackageManager pm = context.getPackageManager();
+            Intent intent = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER);
+            int flags = PackageManager.MATCH_DIRECT_BOOT_AWARE
+                    | PackageManager.MATCH_DIRECT_BOOT_UNAWARE
+                    | PackageManager.MATCH_UNINSTALLED_PACKAGES;
+            @SuppressWarnings("unchecked")
+            List<ResolveInfo> activities = (List<ResolveInfo>) pm.getClass().getMethod(
+                    "queryIntentActivitiesAsUser", Intent.class, int.class, int.class)
+                    .invoke(pm, intent, flags, user);
+
+            JSONArray results = new JSONArray();
+            Map<String, Resources> appResources = new HashMap<>();
+            if (activities != null) {
+                for (ResolveInfo info : activities) {
+                    ActivityInfo activity = info.activityInfo;
+                    if (activity == null || activity.applicationInfo == null) continue;
+                    boolean isPrivacyHidden = privacyHidden.contains(activity.packageName);
+                    boolean isInstalled = (activity.applicationInfo.flags & ApplicationInfo.FLAG_INSTALLED) != 0;
+                    if (!isInstalled) {
+                        if (!isPrivacyHidden) continue;
+                        String apkPath = activity.applicationInfo.publicSourceDir;
+                        if (apkPath == null || !new File(apkPath).isFile()) continue;
+                    }
+                    String component = new ComponentName(activity.packageName, activity.name).flattenToString();
+                    JSONObject entry = new JSONObject();
+                    entry.put("component", component);
+                    entry.put("privacyHidden", isPrivacyHidden);
+                    entry.put("name", component);
+                    try {
+                        Resources resources = appResources.get(activity.packageName);
+                        if (resources == null) {
+                            try {
+                                resources = pm.getResourcesForApplication(activity.applicationInfo);
+                            } catch (Throwable ignored) {
+                            }
+                            if (resources == null && activity.applicationInfo.publicSourceDir != null) {
+                                AssetManager assets = AssetManager.class.getConstructor().newInstance();
+                                java.lang.reflect.Method addPath = AssetManager.class.getMethod("addAssetPath", String.class);
+                                addPath.invoke(assets, activity.applicationInfo.publicSourceDir);
+                                if (activity.applicationInfo.splitPublicSourceDirs != null) {
+                                    for (String path : activity.applicationInfo.splitPublicSourceDirs) {
+                                        addPath.invoke(assets, path);
+                                    }
+                                }
+                                resources = new Resources(assets, context.getResources().getDisplayMetrics(),
+                                        context.getResources().getConfiguration());
+                            }
+                            if (resources != null) {
+                                appResources.put(activity.packageName, resources);
+                            }
+                        }
+                        CharSequence label = activity.nonLocalizedLabel;
+                        int labelId = activity.labelRes != 0 ? activity.labelRes : activity.applicationInfo.labelRes;
+                        if (label == null && labelId != 0 && resources != null) {
+                            try { label = resources.getText(labelId); } catch (Resources.NotFoundException ignored) {}
+                        }
+                        if (label == null) label = activity.applicationInfo.nonLocalizedLabel;
+                        entry.put("name", label != null ? label.toString() : activity.packageName);
+                        Drawable icon = null;
+                        int iconId = activity.icon != 0 ? activity.icon : activity.applicationInfo.icon;
+                        if (iconId != 0 && resources != null) {
+                            try { icon = resources.getDrawable(iconId, resources.newTheme()); } catch (Throwable ignored) {}
+                            if (icon == null) {
+                                try { icon = resources.getDrawable(iconId, null); } catch (Throwable ignored) {}
+                            }
+                        }
+                        if (icon == null) {
+                            try { icon = activity.loadIcon(pm); } catch (Throwable ignored) {}
+                        }
+                        if (icon != null) {
+                            Bitmap bitmap = Bitmap.createBitmap(96, 96, Bitmap.Config.ARGB_8888);
+                            try {
+                                icon.setBounds(0, 0, 96, 96);
+                                icon.draw(new Canvas(bitmap));
+                                ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+                                bitmap.compress(Bitmap.CompressFormat.PNG, 100, bytes);
+                                entry.put("icon", Base64.encodeToString(bytes.toByteArray(), Base64.NO_WRAP));
+                            } finally {
+                                bitmap.recycle();
+                            }
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                    results.put(entry);
+                }
+            }
+            System.out.println("HIDDEN_APPS_QUERY:" + results);
+            System.exit(0);
+        } catch (Throwable error) {
+            error.printStackTrace(System.err);
+            System.exit(1);
+        }
+    }
+}

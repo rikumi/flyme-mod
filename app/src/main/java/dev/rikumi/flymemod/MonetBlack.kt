@@ -21,9 +21,17 @@ internal object MonetBlack {
 
     @Synchronized
     fun apply(context: Context, enabled: Boolean) {
+        runCommand(context, if (enabled) "enable" else "disable", enabled)
+    }
+
+    @Synchronized
+    fun ensure(context: Context) {
+        if (enabled(context)) runCommand(context, "ensure", true)
+    }
+
+    private fun runCommand(context: Context, operation: String, saveEnabled: Boolean) {
         check(Build.VERSION.SDK_INT >= 34) { "Android 14 or newer required" }
         val apk = context.applicationInfo.sourceDir
-        val operation = if (enabled) "enable" else "disable"
         val command = "CLASSPATH=${quote(apk)} /system/bin/app_process /system/bin " +
             "dev.rikumi.flymemod.MonetBlackCommand $operation ${quote(apk)}"
         val process = ProcessBuilder("su", "-c", command).redirectErrorStream(true).start()
@@ -34,7 +42,7 @@ internal object MonetBlack {
                 output.lineSequence().firstOrNull { it.startsWith("MONET_BLACK_ERROR:") }
                     ?: output.trim().takeLast(400).ifBlank { "Root command failed" }
             }
-            check(preferences(context).edit().putBoolean(KEY, enabled).commit()) { "Cannot save Monet setting" }
+            check(preferences(context).edit().putBoolean(KEY, saveEnabled).commit()) { "Cannot save Monet setting" }
         } finally { process.destroy() }
     }
     fun resume(context: Context) {
@@ -45,11 +53,24 @@ internal object MonetBlack {
 class MonetBlackBootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action !in setOf(Intent.ACTION_BOOT_COMPLETED, Intent.ACTION_MY_PACKAGE_REPLACED)) return
-        if (!MonetBlack.enabled(context)) return
+        val monetEnabled = MonetBlack.enabled(context)
+        val usbEnhanceEnabled = ModuleSettings.preferences(context).getBoolean(ModuleSettings.HIDE_DEV_USB_DEBUG, false)
+        if (!monetEnabled && !usbEnhanceEnabled) return
         val result = goAsync()
         Thread {
-            try { MonetBlack.resume(context.applicationContext) }
-            catch (error: Exception) { android.util.Log.e("MonetBlack", "Cannot restore system Monet palette", error) }
+            try {
+                if (monetEnabled) {
+                    if (intent.action == Intent.ACTION_BOOT_COMPLETED) {
+                        MonetBlack.ensure(context.applicationContext)
+                    } else {
+                        MonetBlack.resume(context.applicationContext)
+                    }
+                }
+                if (usbEnhanceEnabled) {
+                    UsbDebugEnhanceManager.ensure(context.applicationContext)
+                }
+            }
+            catch (error: Exception) { android.util.Log.e("MonetBlack", "Cannot restore boot settings", error) }
             finally { result.finish() }
         }.start()
     }

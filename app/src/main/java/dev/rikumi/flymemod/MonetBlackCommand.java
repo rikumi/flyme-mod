@@ -5,7 +5,9 @@ import android.content.res.Resources;
 import android.os.Build;
 import android.os.Looper;
 import android.util.TypedValue;
+import java.io.File;
 import java.io.InputStreamReader;
+import java.lang.reflect.Constructor;
 import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -32,8 +34,10 @@ public final class MonetBlackCommand {
     }
 
     static void execute(String[] args) throws Exception {
-        if (args.length != 2 || !(args[0].equals("enable") || args[0].equals("disable")))
-            throw new IllegalArgumentException("Expected enable/disable and module APK");
+        if (args.length != 2 || !(args[0].equals("enable") || args[0].equals("ensure") || args[0].equals("disable")))
+            throw new IllegalArgumentException("Expected enable/ensure/disable and module APK");
+        boolean enable = args[0].equals("enable") || args[0].equals("ensure");
+        boolean ensureOnly = args[0].equals("ensure");
         if (Build.VERSION.SDK_INT < 34) throw new UnsupportedOperationException("Android 14 or newer required");
         if (Looper.getMainLooper() == null) Looper.prepareMainLooper();
         Class<?> thread = Class.forName("android.app.ActivityThread");
@@ -52,27 +56,42 @@ public final class MonetBlackCommand {
         Object service = Class.forName("android.content.om.IOverlayManager$Stub").getMethod("asInterface", binder).invoke(null, serviceBinder);
         if (service == null) throw new IllegalStateException("Overlay service unavailable");
         Class<?> identifierType = Class.forName("android.content.om.OverlayIdentifier");
+        Constructor<?> identifierCtor = identifierType.getConstructor(String.class, String.class);
         Class<?> transactionType = Class.forName("android.content.om.OverlayManagerTransaction");
         Class<?> transactionBuilderType = Class.forName("android.content.om.OverlayManagerTransaction$Builder");
-        Object transaction = transactionBuilderType.getConstructor().newInstance();
         Method getInfo = serviceType.getMethod("getOverlayInfoByIdentifier", identifierType, int.class);
+        if (ensureOnly) {
+            Object frameworkId = identifierCtor.newInstance(OWNER, PREFIX + "framework_u" + user);
+            Object systemUiId = identifierCtor.newInstance(OWNER, PREFIX + "systemui_u" + user);
+            if (isOverlayActiveForUsers(service, getInfo, frameworkId, users)
+                    && isOverlayActiveForUsers(service, getInfo, systemUiId, users)) {
+                return;
+            }
+        }
+        Object transaction = transactionBuilderType.getConstructor().newInstance();
         List<Object> identifiers = new ArrayList<>();
         List<MonetBlackPalette.Entry> palette = List.of();
-        if (args[0].equals("enable")) {
+        if (enable) {
             try (ZipFile apk = new ZipFile(args[1])) {
                 String asset = "assets/monet/tuned-oled-black-" + (Build.VERSION.SDK_INT >= 35 ? "35" : "34") + ".tsv";
                 if (apk.getEntry(asset) == null) throw new IllegalStateException("Built-in Monet palette missing");
                 palette = MonetBlackPalette.read(new InputStreamReader(apk.getInputStream(apk.getEntry(asset)), StandardCharsets.US_ASCII));
             }
         }
+        boolean hasOperations = false;
         for (String target : new String[]{"android", "com.android.systemui"}) {
             String name = PREFIX + (target.equals("android") ? "framework" : "systemui") + "_u" + user;
-            Object identifier = identifierType.getConstructor(String.class, String.class).newInstance(OWNER, name);
+            Object identifier = identifierCtor.newInstance(OWNER, name);
             identifiers.add(identifier);
-            if (args[0].equals("disable")) {
+            if (!enable) {
                 // Unregister only overlays owned by this module; other theme tools remain untouched.
-                if (getInfo.invoke(service, identifier, user) != null)
+                if (getInfo.invoke(service, identifier, user) != null) {
                     transactionBuilderType.getMethod("unregisterFabricatedOverlay", identifierType).invoke(transaction, identifier);
+                    hasOperations = true;
+                }
+                continue;
+            }
+            if (ensureOnly && isOverlayActiveForUsers(service, getInfo, identifier, users)) {
                 continue;
             }
             Resources resources = context.getPackageManager().getResourcesForApplication(target);
@@ -105,16 +124,48 @@ public final class MonetBlackCommand {
                     .invoke(transaction, fabricated);
             for (int profile : users)
                 transactionBuilderType.getMethod("setEnabled", identifierType, boolean.class, int.class).invoke(transaction, identifier, true, profile);
+            hasOperations = true;
         }
-        Object built = transactionBuilderType.getMethod("build").invoke(transaction);
-        serviceType.getMethod("commit", transactionType).invoke(service, built);
+        if (hasOperations) {
+            Object built = transactionBuilderType.getMethod("build").invoke(transaction);
+            serviceType.getMethod("commit", transactionType).invoke(service, built);
+        }
         for (Object identifier : identifiers) for (int profile : users) {
             Object info = getInfo.invoke(service, identifier, profile);
-            if (args[0].equals("enable")) {
+            if (enable) {
                 if (info == null || !Boolean.TRUE.equals(info.getClass().getMethod("isEnabled").invoke(info)))
                     throw new IllegalStateException("System rejected Monet overlay for user " + profile);
             } else if (info != null) throw new IllegalStateException("System did not remove Monet overlay for user " + profile);
         }
+    }
+
+    private static boolean isOverlayActiveForUsers(Object service, Method getInfo, Object identifier, Set<Integer> users)
+            throws Exception {
+        for (int profile : users) {
+            Object info = getInfo.invoke(service, identifier, profile);
+            if (info == null || !Boolean.TRUE.equals(info.getClass().getMethod("isEnabled").invoke(info))) {
+                return false;
+            }
+            String path = extractBaseCodePath(info);
+            if (path == null || !new File(path).isFile()) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static String extractBaseCodePath(Object overlayInfo) {
+        try {
+            Object value = overlayInfo.getClass().getMethod("getBaseCodePath").invoke(overlayInfo);
+            if (value instanceof String) return (String) value;
+        } catch (ReflectiveOperationException ignored) {
+        }
+        try {
+            Object value = overlayInfo.getClass().getField("baseCodePath").get(overlayInfo);
+            if (value instanceof String) return (String) value;
+        } catch (ReflectiveOperationException ignored) {
+        }
+        return null;
     }
     private MonetBlackCommand() {}
 }

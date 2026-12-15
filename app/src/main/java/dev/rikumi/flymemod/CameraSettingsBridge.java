@@ -35,6 +35,7 @@ public final class CameraSettingsBridge extends Application {
                 || ModuleSettings.DARK_SYSTEM_APP_BLACK_BACKGROUND.equals(key)
                 || ModuleSettings.WIRELESS_DEBUG_THEME_FIX.equals(key)
                 || ModuleSettings.FIX_ZYGOTE_RESTART_UNLOCK.equals(key)
+                || ModuleSettings.FIX_ZYGOTE_RESTART_PASSWORD.equals(key)
                 || ModuleSettings.FINGERPRINT_SUCCESS_HAPTIC.equals(key)
                 || ModuleSettings.REMOVE_FINGERPRINT_ANIMATION.equals(key)
                 || ModuleSettings.LOCK_CLOCK_FONT.equals(key)
@@ -89,7 +90,15 @@ public final class CameraSettingsBridge extends Application {
                 || ModuleSettings.SMALL_WINDOW_LIMIT_ENABLED.equals(key)
                 || ModuleSettings.SMALL_WINDOW_LIMIT.equals(key)
                 || ModuleSettings.DARK_APP_WHITELIST_MODE.equals(key)
-                || ModuleSettings.DARK_APP_SPECIAL_PACKAGES.equals(key)) publish();
+                || ModuleSettings.DARK_APP_SPECIAL_PACKAGES.equals(key)
+                || ModuleSettings.HIDE_ROOT_ENV_APPS_ENABLED.equals(key)
+                || ModuleSettings.HIDE_ROOT_ENV_APP_PACKAGES.equals(key)
+                || ModuleSettings.COREPATCH_BYPASS_DOWNGRADE.equals(key)
+                || ModuleSettings.COREPATCH_BYPASS_SIGNATURE.equals(key)
+                || ModuleSettings.COREPATCH_DISABLE_VERIFICATION_AGENT.equals(key)
+                || ModuleSettings.DISABLE_FLAG_SECURE.equals(key)
+                || ModuleSettings.BLOCK_SCREENSHOT_EVENTS.equals(key)
+                || ModuleSettings.HIDE_DEV_USB_DEBUG.equals(key)) publish();
     };
 
     @Override public void onCreate() {
@@ -151,6 +160,19 @@ public final class CameraSettingsBridge extends Application {
         desired.put(ModuleSettings.DARK_SYSTEM_APP_BLACK_BACKGROUND, local.getBoolean(ModuleSettings.DARK_SYSTEM_APP_BLACK_BACKGROUND, false));
         desired.put(ModuleSettings.WIRELESS_DEBUG_THEME_FIX, local.getBoolean(ModuleSettings.WIRELESS_DEBUG_THEME_FIX, false));
         desired.put(ModuleSettings.FIX_ZYGOTE_RESTART_UNLOCK, local.getBoolean(ModuleSettings.FIX_ZYGOTE_RESTART_UNLOCK, false));
+        desired.put(ModuleSettings.FIX_ZYGOTE_RESTART_PASSWORD, local.getBoolean(ModuleSettings.FIX_ZYGOTE_RESTART_PASSWORD, false));
+        boolean hideRootEnvEnabled = local.getBoolean(ModuleSettings.HIDE_ROOT_ENV_APPS_ENABLED, false);
+        desired.put(ModuleSettings.HIDE_ROOT_ENV_APPS_ENABLED, hideRootEnvEnabled);
+        Set<String> rootEnvPackages = hideRootEnvEnabled
+                ? new java.util.TreeSet<>(local.getStringSet(ModuleSettings.HIDE_ROOT_ENV_APP_PACKAGES, java.util.Collections.emptySet()))
+                : java.util.Collections.emptySet();
+        desired.put(ModuleSettings.HIDE_ROOT_ENV_APP_PACKAGES, String.join("\n", rootEnvPackages));
+        desired.put(ModuleSettings.COREPATCH_BYPASS_DOWNGRADE, local.getBoolean(ModuleSettings.COREPATCH_BYPASS_DOWNGRADE, false));
+        desired.put(ModuleSettings.COREPATCH_BYPASS_SIGNATURE, local.getBoolean(ModuleSettings.COREPATCH_BYPASS_SIGNATURE, false));
+        desired.put(ModuleSettings.COREPATCH_DISABLE_VERIFICATION_AGENT, local.getBoolean(ModuleSettings.COREPATCH_DISABLE_VERIFICATION_AGENT, false));
+        desired.put(ModuleSettings.DISABLE_FLAG_SECURE, local.getBoolean(ModuleSettings.DISABLE_FLAG_SECURE, false));
+        desired.put(ModuleSettings.BLOCK_SCREENSHOT_EVENTS, local.getBoolean(ModuleSettings.BLOCK_SCREENSHOT_EVENTS, false));
+        desired.put(ModuleSettings.HIDE_DEV_USB_DEBUG, local.getBoolean(ModuleSettings.HIDE_DEV_USB_DEBUG, false));
         desired.put(ModuleSettings.FINGERPRINT_SUCCESS_HAPTIC, local.getBoolean(ModuleSettings.FINGERPRINT_SUCCESS_HAPTIC, false));
         desired.put(ModuleSettings.REMOVE_FINGERPRINT_ANIMATION, local.getBoolean(ModuleSettings.REMOVE_FINGERPRINT_ANIMATION, false));
         desired.put(ModuleSettings.LOCK_CLOCK_FONT, local.getInt(ModuleSettings.LOCK_CLOCK_FONT, 0));

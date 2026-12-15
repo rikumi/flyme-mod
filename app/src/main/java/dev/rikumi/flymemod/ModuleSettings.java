@@ -17,6 +17,7 @@ public final class ModuleSettings {
     public static final String DARK_SYSTEM_APP_BLACK_BACKGROUND = "dark_system_app_black_background";
     public static final String WIRELESS_DEBUG_THEME_FIX = "wireless_debug_theme_fix";
     public static final String FIX_ZYGOTE_RESTART_UNLOCK = "fix_zygote_restart_unlock";
+    public static final String FIX_ZYGOTE_RESTART_PASSWORD = "fix_zygote_restart_password";
     public static final String FINGERPRINT_SUCCESS_HAPTIC = "fingerprint_success_haptic";
     public static final String REMOVE_FINGERPRINT_ANIMATION = "remove_fingerprint_animation";
     public static final String SETTINGS_HOME_FORCE_GOOGLE = "settings_home_force_google";
@@ -253,7 +254,7 @@ public final class ModuleSettings {
     public static final String TILES_CONTOUR = "coloros_control_center_contour";
     public static final String LIGHT = "light_tile_background";
     public static final String LIGHT_OPACITY = "light_tile_background_opacity";
-    public static final int LIGHT_OPACITY_DEFAULT = 12;
+    public static final int LIGHT_OPACITY_DEFAULT = 15;
     public static final int LIGHT_OPACITY_MAX = 40;
     public static final String TILE_CORNERS = "control_center_tile_corners";
     public static final String TILE_FOREGROUND_BRIGHTNESS_ENABLED = "tile_foreground_brightness_enabled";
@@ -322,6 +323,16 @@ public final class ModuleSettings {
     public static final String HIDDEN_LAUNCHER_APP_ORDER = "hidden_launcher_app_order";
     public static final String HIDDEN_LAUNCHER_APPS_ENABLED = "hidden_launcher_apps_enabled";
     public static final String HIDDEN_LAUNCHER_APPS_MIGRATED_TO_PRIVACY = "hidden_launcher_apps_migrated_to_privacy";
+    public static final String FULLY_HIDDEN_APPS_ENABLED = FullyHiddenApps.ENABLED;
+    public static final String FULLY_HIDDEN_APP_COMPONENTS = FullyHiddenApps.COMPONENTS;
+    public static final String HIDE_ROOT_ENV_APPS_ENABLED = RootEnvironmentApps.ENABLED;
+    public static final String HIDE_ROOT_ENV_APP_PACKAGES = RootEnvironmentApps.PACKAGES;
+    public static final String COREPATCH_BYPASS_DOWNGRADE = CorePatchHooks.KEY_BYPASS_DOWNGRADE;
+    public static final String COREPATCH_BYPASS_SIGNATURE = CorePatchHooks.KEY_BYPASS_SIGNATURE;
+    public static final String COREPATCH_DISABLE_VERIFICATION_AGENT = CorePatchHooks.KEY_DISABLE_VERIFICATION_AGENT;
+    public static final String DISABLE_FLAG_SECURE = DeviceRightsHooks.KEY_DISABLE_FLAG_SECURE;
+    public static final String BLOCK_SCREENSHOT_EVENTS = DeviceRightsHooks.KEY_BLOCK_SCREENSHOT_EVENTS;
+    public static final String HIDE_DEV_USB_DEBUG = DeviceRightsHooks.KEY_HIDE_DEV_USB_DEBUG;
 
     public static boolean hasPendingLegacyHiddenAppsMigration(SharedPreferences preferences) {
         if (preferences == null) return false;

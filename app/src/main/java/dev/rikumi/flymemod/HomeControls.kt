@@ -40,8 +40,20 @@ internal fun HomeModuleControls() {
                             val saved = preferences.edit().also {
                                 OneClickPreset.apply(it, enabled)
                             }.commit()
+                            if (saved && enabled && preferences.getBoolean(ModuleSettings.FULLY_HIDDEN_APPS_ENABLED, false)) {
+                                FullyHiddenApps.addDefaultComponents(context, preferences)
+                            }
+                            if (saved && enabled && preferences.getBoolean(ModuleSettings.HIDE_ROOT_ENV_APPS_ENABLED, false)) {
+                                RootEnvironmentApps.addDefaultPackages(context, preferences)
+                            }
                             if (saved) ModuleSettings.MEDIA_FOLDERS.forEach { (folder, key) ->
                                 updateMediaFolder(folder, preferences.getBoolean(key, false))
+                            }
+                            if (saved) {
+                                UsbDebugEnhanceManager.sync(
+                                    context.applicationContext,
+                                    preferences.getBoolean(ModuleSettings.HIDE_DEV_USB_DEBUG, false),
+                                )
                             }
                             saved
                         }

@@ -26,6 +26,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -51,6 +52,8 @@ import top.yukonga.miuix.kmp.theme.lightColorScheme
 private const val PAGE_TRANSITION_MS = 240
 private const val DISABLED_APPS_ID = "disabled_apps"
 private const val CAMERA_ADVANCED_PIPELINE_PAGE = "camera_advanced_pipeline"
+private const val FULLY_HIDDEN_APPS_PAGE = "fully_hidden_apps"
+private const val ROOT_ENV_APPS_PAGE = "root_env_apps"
 
 private data class Category(
     val id: String,
@@ -101,21 +104,6 @@ class MainActivity : ComponentActivity() {
 
     private fun readPageRequest() {
         val page = intent.getStringExtra(ModuleSettings.SETTINGS_PAGE_EXTRA)
-        if (page == "hidden_apps") {
-            intent.removeExtra(ModuleSettings.SETTINGS_PAGE_EXTRA)
-            val preferences = ModuleSettings.preferences(this)
-            if (ModuleSettings.hasPendingLegacyHiddenAppsMigration(preferences)) {
-                requestedPage = null
-                hiddenAppsMigrationPromptRequest++
-            } else if (!PrivacySpaceStore.isPrivacyModeOn(this)) {
-                PrivacySpaceStore.openPrivacySpaceSettings(this)
-                requestedPage = null
-            } else {
-                openLauncherHiddenApps(this, migrateLegacy = false)
-                requestedPage = null
-            }
-            return
-        }
         requestedPage = page
     }
 
@@ -205,8 +193,10 @@ private fun SettingsScreen(
     var openCategoryId by remember {
         mutableStateOf(
             requestedCategory?.takeIf { page ->
-                page != "hidden_apps" && (page == ABOUT_PAGE || page == LICENSES_PAGE
-                    || page == CAMERA_ADVANCED_PIPELINE_PAGE || CATEGORIES.any { it.id == page })
+                page == ABOUT_PAGE || page == LICENSES_PAGE
+                    || page == CAMERA_ADVANCED_PIPELINE_PAGE || page == FULLY_HIDDEN_APPS_PAGE
+                    || page == ROOT_ENV_APPS_PAGE
+                    || CATEGORIES.any { it.id == page }
             },
         )
     }
@@ -222,20 +212,29 @@ private fun SettingsScreen(
         }
     }
     LaunchedEffect(pageRequest) {
-        if (requestedCategory != null && requestedCategory != "hidden_apps" && CATEGORIES.any { it.id == requestedCategory }) {
+        if (requestedCategory != null && CATEGORIES.any { it.id == requestedCategory }) {
             openCategoryId = requestedCategory
         }
     }
     LaunchedEffect(hiddenAppsMigrationPromptRequest) {
         if (hiddenAppsMigrationPromptRequest > 0 && ModuleSettings.hasPendingLegacyHiddenAppsMigration(preferences)) {
-            openCategoryId = null
             showHiddenAppsMigrationDialog = true
+        }
+    }
+    val triggerOpenHiddenAppsFolder: () -> Unit = {
+        if (ModuleSettings.hasPendingLegacyHiddenAppsMigration(preferences)) {
+            showHiddenAppsMigrationDialog = true
+        } else if (!PrivacySpaceStore.isPrivacyModeOn(context)) {
+            PrivacySpaceStore.openPrivacySpaceSettings(context)
+        } else {
+            openLauncherHiddenApps(context, migrateLegacy = false)
         }
     }
     val onPageBack: () -> Unit = {
         openCategoryId = when (openCategoryId) {
             LICENSES_PAGE -> ABOUT_PAGE
             CAMERA_ADVANCED_PIPELINE_PAGE -> "storage"
+            FULLY_HIDDEN_APPS_PAGE, ROOT_ENV_APPS_PAGE -> "hidden_apps"
             else -> null
         }
     }
@@ -247,7 +246,7 @@ private fun SettingsScreen(
             val depth: (String?) -> Int = { page ->
                 when (page) {
                     null -> 0
-                    LICENSES_PAGE, CAMERA_ADVANCED_PIPELINE_PAGE -> 2
+                    LICENSES_PAGE, CAMERA_ADVANCED_PIPELINE_PAGE, FULLY_HIDDEN_APPS_PAGE, ROOT_ENV_APPS_PAGE -> 2
                     else -> 1
                 }
             }
@@ -283,19 +282,13 @@ private fun SettingsScreen(
                 onBack = { openCategoryId = "storage" },
                 onOpenSubPage = { openCategoryId = it },
             )
+        } else if (pageId == FULLY_HIDDEN_APPS_PAGE) {
+            HiddenAppsScreen(context, onBack = { openCategoryId = "hidden_apps" }, fullyHiddenApps = true)
+        } else if (pageId == ROOT_ENV_APPS_PAGE) {
+            HiddenAppsScreen(context, onBack = { openCategoryId = "hidden_apps" }, rootEnvApps = true)
         } else if (category == null) {
             HomeScreen(resumeRequest + importRefreshKey, onOpenCategory = { id ->
-                if (id == "hidden_apps") {
-                    if (ModuleSettings.hasPendingLegacyHiddenAppsMigration(preferences)) {
-                        showHiddenAppsMigrationDialog = true
-                    } else if (!PrivacySpaceStore.isPrivacyModeOn(context)) {
-                        PrivacySpaceStore.openPrivacySpaceSettings(context)
-                    } else {
-                        openLauncherHiddenApps(context, migrateLegacy = false)
-                    }
-                } else {
-                    openCategoryId = id
-                }
+                openCategoryId = id
             })
         } else if (category.id == "hidden_notifications") {
             HiddenNotificationsScreen(context, onBack = { openCategoryId = null })
@@ -306,6 +299,7 @@ private fun SettingsScreen(
                 category = category,
                 onBack = { openCategoryId = null },
                 onOpenSubPage = { openCategoryId = it },
+                onOpenHiddenAppsFolder = triggerOpenHiddenAppsFolder,
             )
         }
     }
@@ -399,6 +393,7 @@ private fun CategoryScreen(
     category: Category,
     onBack: () -> Unit,
     onOpenSubPage: (String) -> Unit = {},
+    onOpenHiddenAppsFolder: () -> Unit = {},
 ) {
     var pickingFontApplications by remember { mutableStateOf(false) }
     if (pickingFontApplications) {
@@ -418,6 +413,17 @@ private fun CategoryScreen(
         HiddenAppsScreen(LocalContext.current, onBack = { pickingNavigationApplications = false },
             navigationApplications = true)
         return
+    }
+    val preferences = LocalModulePreferences.current
+    var needsHiddenAppsMigration by remember(preferences) {
+        mutableStateOf(ModuleSettings.hasPendingLegacyHiddenAppsMigration(preferences))
+    }
+    DisposableEffect(preferences) {
+        val listener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { prefs, _ ->
+            needsHiddenAppsMigration = ModuleSettings.hasPendingLegacyHiddenAppsMigration(prefs)
+        }
+        preferences.registerOnSharedPreferenceChangeListener(listener)
+        onDispose { preferences.unregisterOnSharedPreferenceChangeListener(listener) }
     }
     val extraRowSupported = LauncherExtraRowDevice.isSupported(LocalContext.current)
     val listState = rememberScrollState()
@@ -448,9 +454,25 @@ private fun CategoryScreen(
                 .verticalScroll(listState),
         ) {
             SETTINGS_GROUPS[category.id].orEmpty().map { group ->
-                group.copy(items = group.items.filter {
+                val filtered = group.items.filter {
                     it.key != ModuleSettings.LAUNCHER_EXTRA_ROW || extraRowSupported
-                })
+                }
+                if (category.id == "hidden_apps" && !needsHiddenAppsMigration && group.title == "隐藏应用") {
+                    group.copy(
+                        title = "隐私空间",
+                        items = filtered.map { item ->
+                            when {
+                                item is ActionItem && item.key == "open_launcher_hidden_apps" ->
+                                    item.copy(title = "查看隐私空间")
+                                item is SwitchItem && item.key == ModuleSettings.LAUNCHER_SPREAD_HIDDEN_APPS ->
+                                    item.copy(title = "桌面双指张开打开隐私空间")
+                                else -> item
+                            }
+                        },
+                    )
+                } else {
+                    group.copy(items = filtered)
+                }
             }.filter { it.items.isNotEmpty() }.forEach { group ->
                 FluixSmallTitle(text = if (category.id == "system_fonts") "修改字体需重启 Zygote 生效" else group.title)
                 group.items.forEachIndexed { index, item ->
@@ -461,6 +483,9 @@ private fun CategoryScreen(
                             onSelectFontApplications = { pickingFontApplications = true },
                             onSelectGameApplications = { pickingGameApplications = true },
                             onOpenCameraAdvancedPipeline = { onOpenSubPage(CAMERA_ADVANCED_PIPELINE_PAGE) },
+                            onOpenHiddenAppsFolder = onOpenHiddenAppsFolder,
+                            onSelectFullyHiddenApplications = { onOpenSubPage(FULLY_HIDDEN_APPS_PAGE) },
+                            onSelectRootEnvApplications = { onOpenSubPage(ROOT_ENV_APPS_PAGE) },
                         ))
                     }
                 }

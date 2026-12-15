@@ -59,7 +59,12 @@ final class LauncherHiddenAppsFolder {
     static final int HIDDEN_FOLDER_ID = -9001;
     static final int REQUEST_CODE_MIGRATE_AUTH = 0x464D;
     static final String TITLE = "隐藏应用";
+    static final String PRIVACY_SPACE_TITLE = "隐私空间";
     static final ThreadLocal<Boolean> BYPASS_HIDDEN_FILTER = new ThreadLocal<>();
+
+    private static String folderTitle(boolean privacySpace) {
+        return privacySpace ? PRIVACY_SPACE_TITLE : TITLE;
+    }
 
     private final ClassLoader loader;
     private final BiConsumer<String, Throwable> log;
@@ -528,7 +533,7 @@ final class LauncherHiddenAppsFolder {
 
             AddButtonView addButton = new AddButtonView(launcher, folderName);
             addButton.setMainColor(mainColor);
-            addButton.setContentDescription("添加隐藏应用");
+            addButton.setContentDescription(privacySpace ? "添加隐私空间应用" : "添加隐藏应用");
             addButton.setOnClickListener(v -> showAddDialog(launcher, folder));
             FrameLayout.LayoutParams addLp = new FrameLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -567,7 +572,7 @@ final class LauncherHiddenAppsFolder {
     }
 
     private void lockTitle(TextView folderName, int mainColor, boolean privacySpace) {
-        folderName.setText(TITLE);
+        folderName.setText(folderTitle(privacySpace));
         folderName.setHint(null);
         folderName.setTextColor(mainColor);
         folderName.setFocusable(false);
@@ -840,7 +845,7 @@ final class LauncherHiddenAppsFolder {
         privacyModeByFolder.put(folder, privacySpace);
         Object folderInfo = folderInfoClass.getDeclaredConstructor().newInstance();
         setField(folderInfo, "id", HIDDEN_FOLDER_ID);
-        setField(folderInfo, "title", TITLE);
+        setField(folderInfo, "title", folderTitle(privacySpace));
         @SuppressWarnings("unchecked")
         List<Object> contents = (List<Object>) field(folderInfo, "contents");
         contents.clear();
@@ -857,7 +862,7 @@ final class LauncherHiddenAppsFolder {
         AddButtonView addButton = addButtons.get(folder);
         if (addButton != null) {
             addButton.setMainColor(mainColor);
-            addButton.setContentDescription("添加隐藏应用");
+            addButton.setContentDescription(privacySpace ? "添加隐私空间应用" : "添加隐藏应用");
         }
 
         ViewGroup content = (ViewGroup) call(folder, "getContent");
@@ -1032,8 +1037,9 @@ final class LauncherHiddenAppsFolder {
         List<AppOption> allOptions = new ArrayList<>();
         Map<String, Bitmap> iconBitmaps = new HashMap<>();
 
+        boolean privacySpace = Boolean.TRUE.equals(privacyModeByFolder.get(folder));
         AlertDialog dialog = new AlertDialog.Builder(launcher)
-                .setTitle("添加隐藏应用")
+                .setTitle(privacySpace ? "添加隐私空间应用" : "添加隐藏应用")
                 .setView(root)
                 .setNegativeButton("取消", null)
                 .setPositiveButton("添加", null)

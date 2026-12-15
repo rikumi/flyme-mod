@@ -294,6 +294,7 @@ public final class SettingsProvider extends ContentProvider {
         columns.add(ModuleSettings.DARK_SYSTEM_APP_BLACK_BACKGROUND);
         columns.add(ModuleSettings.WIRELESS_DEBUG_THEME_FIX);
         columns.add(ModuleSettings.FIX_ZYGOTE_RESTART_UNLOCK);
+        columns.add(ModuleSettings.FIX_ZYGOTE_RESTART_PASSWORD);
         columns.add(ModuleSettings.FINGERPRINT_SUCCESS_HAPTIC);
         columns.add(ModuleSettings.REMOVE_FINGERPRINT_ANIMATION);
         columns.add(ModuleSettings.DARK_APP_WHITELIST_MODE);
@@ -311,6 +312,10 @@ public final class SettingsProvider extends ContentProvider {
         columns.add(ModuleSettings.BACKGROUND_SCALE);
         columns.add(ModuleSettings.LAUNCHER_ICON_LABEL_GAP_ENABLED);
         columns.add(ModuleSettings.LAUNCHER_ICON_LABEL_GAP_DP);
+        columns.add(ModuleSettings.FULLY_HIDDEN_APPS_ENABLED);
+        columns.add(ModuleSettings.FULLY_HIDDEN_APP_COMPONENTS);
+        columns.add(ModuleSettings.HIDE_ROOT_ENV_APPS_ENABLED);
+        columns.add(ModuleSettings.HIDE_ROOT_ENV_APP_PACKAGES);
         MatrixCursor cursor = new MatrixCursor(columns.toArray(new String[0]));
         java.util.List<Object> values = new java.util.ArrayList<>(java.util.Arrays.asList(new Object[]{prefs.getBoolean(ModuleSettings.SCALE, false) ? 1 : 0,
                 prefs.getBoolean(ModuleSettings.LIGHT, false) ? 1 : 0,
@@ -499,6 +504,7 @@ public final class SettingsProvider extends ContentProvider {
         values.add(prefs.getBoolean(ModuleSettings.DARK_SYSTEM_APP_BLACK_BACKGROUND, false) ? 1 : 0);
         values.add(prefs.getBoolean(ModuleSettings.WIRELESS_DEBUG_THEME_FIX, false) ? 1 : 0);
         values.add(prefs.getBoolean(ModuleSettings.FIX_ZYGOTE_RESTART_UNLOCK, false) ? 1 : 0);
+        values.add(prefs.getBoolean(ModuleSettings.FIX_ZYGOTE_RESTART_PASSWORD, false) ? 1 : 0);
         values.add(prefs.getBoolean(ModuleSettings.FINGERPRINT_SUCCESS_HAPTIC, false) ? 1 : 0);
         values.add(prefs.getBoolean(ModuleSettings.REMOVE_FINGERPRINT_ANIMATION, false) ? 1 : 0);
         values.add(prefs.getBoolean(ModuleSettings.DARK_APP_WHITELIST_MODE, false) ? 1 : 0);
@@ -519,6 +525,16 @@ public final class SettingsProvider extends ContentProvider {
         values.add(ModuleSettings.launcherIconLabelGapDp(prefs.getInt(
                 ModuleSettings.LAUNCHER_ICON_LABEL_GAP_DP,
                 ModuleSettings.LAUNCHER_ICON_LABEL_GAP_DEFAULT)));
+        boolean fullyHiddenEnabled = prefs.getBoolean(ModuleSettings.FULLY_HIDDEN_APPS_ENABLED, false);
+        values.add(fullyHiddenEnabled ? 1 : 0);
+        values.add(fullyHiddenEnabled
+                ? String.join("\n", prefs.getStringSet(ModuleSettings.FULLY_HIDDEN_APP_COMPONENTS, java.util.Collections.emptySet()))
+                : "");
+        boolean hideRootEnvEnabled = prefs.getBoolean(ModuleSettings.HIDE_ROOT_ENV_APPS_ENABLED, false);
+        values.add(hideRootEnvEnabled ? 1 : 0);
+        values.add(hideRootEnvEnabled
+                ? String.join("\n", prefs.getStringSet(ModuleSettings.HIDE_ROOT_ENV_APP_PACKAGES, java.util.Collections.emptySet()))
+                : "");
         cursor.addRow(values);
         return cursor;
     }

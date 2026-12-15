@@ -24,6 +24,7 @@
         </intent>
         <package android:name="com.android.systemui" />
         <package android:name="com.flyme.systemuieditor" />
+        <package android:name="com.flyme.systemuiex" />
         <package android:name="com.android.settings" />
         <package android:name="com.meizu.mstore" />
         <package android:name="com.meizu.flyme.weather" />

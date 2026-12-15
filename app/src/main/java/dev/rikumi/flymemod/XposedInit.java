@@ -185,9 +185,11 @@ public final class XposedInit extends XposedModule {
     private boolean wallpaperStartupApplied;
     private boolean wallpaperStartupRetryPending;
     private volatile Set<String> hiddenLauncherPackages = Collections.emptySet();
+    private volatile Set<ComponentName> fullyHiddenLauncherComponents = Collections.emptySet();
     private volatile Set<String> privacySpacePackages = Collections.emptySet();
     private volatile boolean privacySpaceRunning;
     private Set<String> appliedLauncherHiddenPackages = Collections.emptySet();
+    private Set<ComponentName> appliedFullyHiddenComponents = Collections.emptySet();
     private volatile boolean stackedRecentsEnabled;
     private volatile boolean recentsScrollTapInterruptEnabled;
     private volatile boolean recentsCornerEnabled;
@@ -420,10 +422,35 @@ public final class XposedInit extends XposedModule {
                     (name, method, hooker, parameters) -> install(loader, name, method, hooker, parameters),
                     () -> getRemotePreferences(CameraSettingsBridge.REMOTE_FILE)
                             .getBoolean(ModuleSettings.FIX_ZYGOTE_RESTART_UNLOCK, false),
+                    () -> getRemotePreferences(CameraSettingsBridge.REMOTE_FILE)
+                            .getBoolean(ModuleSettings.FIX_ZYGOTE_RESTART_PASSWORD, false),
                     this::deoptimize,
                     (message, error) -> log(error == null ? Log.INFO : Log.ERROR, "FlymeMod", message, error));
         } catch (ReflectiveOperationException | RuntimeException | LinkageError error) {
-            log(Log.ERROR, "FlymeMod", "Cannot resolve Zygote restart APEX boot notification", error);
+            log(Log.ERROR, "FlymeMod", "Cannot resolve Zygote restart boot hooks", error);
+        }
+        try {
+            RootEnvironmentHideHooks.install(loader,
+                    (name, method, hooker, parameters) -> install(loader, name, method, hooker, parameters),
+                    () -> getRemotePreferences(CameraSettingsBridge.REMOTE_FILE),
+                    this::deoptimize,
+                    (message, error) -> log(error == null ? Log.INFO : Log.ERROR, "FlymeMod", message, error));
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError error) {
+            log(Log.ERROR, "FlymeMod", "Cannot resolve root environment package visibility filter", error);
+        }
+        try {
+            CorePatchHooks.install(this, loader,
+                    () -> getRemotePreferences(CameraSettingsBridge.REMOTE_FILE),
+                    (message, error) -> log(error == null ? Log.INFO : Log.ERROR, "FlymeMod", message, error));
+        } catch (RuntimeException | LinkageError error) {
+            log(Log.ERROR, "FlymeMod", "Cannot initialize CorePatch hooks", error);
+        }
+        try {
+            DeviceRightsHooks.installSystemServer(this, loader,
+                    () -> getRemotePreferences(CameraSettingsBridge.REMOTE_FILE),
+                    (message, error) -> log(error == null ? Log.INFO : Log.ERROR, "FlymeMod", message, error));
+        } catch (RuntimeException | LinkageError error) {
+            log(Log.ERROR, "FlymeMod", "Cannot initialize device rights hooks", error);
         }
         try {
             new AnrDialogHooks((message, error) -> log(error == null ? Log.INFO : Log.ERROR, "FlymeMod", message, error))
@@ -480,6 +507,16 @@ public final class XposedInit extends XposedModule {
     }
 
     private void installPackageHooks(String packageName, ClassLoader loader) {
+        if ("com.flyme.systemuiex".equals(packageName) || "com.android.systemui".equals(packageName)) {
+            try {
+                DeviceRightsHooks.installAppProcess(this, loader, packageName,
+                        () -> getRemotePreferences(CameraSettingsBridge.REMOTE_FILE),
+                        (message, error) -> log(error == null ? Log.INFO : Log.ERROR, "FlymeMod", message, error));
+            } catch (RuntimeException | LinkageError error) {
+                log(Log.ERROR, "FlymeMod", "Cannot initialize device rights app hooks for " + packageName, error);
+            }
+            if ("com.flyme.systemuiex".equals(packageName)) return;
+        }
         if ("com.flyme.systemuitools".equals(packageName)) {
             try {
                 new WeltWindowHandles(getRemotePreferences(CameraSettingsBridge.REMOTE_FILE),
@@ -2873,6 +2910,7 @@ public final class XposedInit extends XposedModule {
             refreshPrivacySpaceCache(launcherContext);
             if (launcherSettingsObserver == null) {
                 appliedLauncherHiddenPackages = effectiveHiddenLauncherPackages();
+                appliedFullyHiddenComponents = fullyHiddenLauncherComponents;
                 launcherSettingsObserver = new ContentObserver(mainHandler) {
                     @Override public void onChange(boolean selfChange) {
                         if (asyncSystemUiSettings) {
@@ -2906,36 +2944,48 @@ public final class XposedInit extends XposedModule {
             return chain.proceed();
         });
         install(loader, "android.content.pm.LauncherApps", "getActivityList", chain -> {
-            if (Boolean.TRUE.equals(LauncherHiddenAppsFolder.BYPASS_HIDDEN_FILTER.get())) return chain.proceed();
+            boolean bypassPrivacy = Boolean.TRUE.equals(LauncherHiddenAppsFolder.BYPASS_HIDDEN_FILTER.get());
             if (launcherContext != null) loadSettings(launcherContext);
             Object result = chain.proceed();
-            Set<String> effective = effectiveHiddenLauncherPackages();
-            if (effective.isEmpty() || !(result instanceof List<?> activities)) return result;
+            Set<ComponentName> fullyHidden = fullyHiddenLauncherComponents;
+            Set<String> effective = bypassPrivacy ? Collections.emptySet() : effectiveHiddenLauncherPackages();
+            if ((effective.isEmpty() && fullyHidden.isEmpty()) || !(result instanceof List<?> activities)) return result;
             List<Object> visible = new ArrayList<>(activities.size());
             for (Object activity : activities) {
-                if (!(activity instanceof LauncherActivityInfo info)
-                        || !effective.contains(info.getComponentName().getPackageName())) visible.add(activity);
+                if (!(activity instanceof LauncherActivityInfo info)) {
+                    visible.add(activity);
+                    continue;
+                }
+                ComponentName cn = info.getComponentName();
+                if (cn == null || (!effective.contains(cn.getPackageName()) && !fullyHidden.contains(cn))) {
+                    visible.add(activity);
+                }
             }
             return visible;
         }, String.class, UserHandle.class);
         install(loader, "com.android.launcher3.AppFilter", "shouldShowApp", chain -> {
             if (launcherContext != null) loadSettings(launcherContext);
             ComponentName component = (ComponentName) chain.getArg(0);
-            Set<String> effective = effectiveHiddenLauncherPackages();
-            return component != null && effective.contains(component.getPackageName()) ? false : chain.proceed();
+            if (component != null && (effectiveHiddenLauncherPackages().contains(component.getPackageName())
+                    || fullyHiddenLauncherComponents.contains(component))) {
+                return false;
+            }
+            return chain.proceed();
         }, ComponentName.class);
         install(loader, "com.android.launcher3.model.WorkspaceItemProcessor", "processItem", chain -> {
             if (launcherContext != null) loadSettings(launcherContext);
             Set<String> effective = effectiveHiddenLauncherPackages();
-            if (!effective.isEmpty()) {
+            Set<ComponentName> fullyHidden = fullyHiddenLauncherComponents;
+            if (!effective.isEmpty() || !fullyHidden.isEmpty()) {
                 var cursorField = chain.getThisObject().getClass().getDeclaredField("c");
                 cursorField.setAccessible(true);
                 Object cursor = cursorField.get(chain.getThisObject());
                 if (cursor.getClass().getField("itemType").getInt(cursor) == 0) {
                     Intent intent = (Intent) cursor.getClass().getMethod("parseIntent").invoke(cursor);
-
-                    if (intent != null && intent.getComponent() != null
-                            && effective.contains(intent.getComponent().getPackageName())) return null;
+                    ComponentName cn = intent == null ? null : intent.getComponent();
+                    if (cn != null && (effective.contains(cn.getPackageName()) || fullyHidden.contains(cn))) {
+                        return null;
+                    }
                 }
             }
             return chain.proceed();
@@ -3443,12 +3493,16 @@ public final class XposedInit extends XposedModule {
         ClassLoader loader = hookClassLoader;
         if (ctx == null || loader == null) return;
         Set<String> current = effectiveHiddenLauncherPackages();
+        Set<ComponentName> currentFully = fullyHiddenLauncherComponents;
         Set<String> previous;
+        Set<ComponentName> previousFully;
         synchronized (this) {
             previous = appliedLauncherHiddenPackages;
+            previousFully = appliedFullyHiddenComponents;
             appliedLauncherHiddenPackages = current;
+            appliedFullyHiddenComponents = currentFully;
         }
-        if (previous.equals(current)) return;
+        if (previous.equals(current) && previousFully.equals(currentFully)) return;
         try {
             Object appState = Class.forName("com.android.launcher3.LauncherAppState", false, loader)
                     .getMethod("getInstance", Context.class).invoke(null, ctx);
@@ -3891,6 +3945,18 @@ public final class XposedInit extends XposedModule {
                     }
                 }
                 hiddenLauncherPackages = Collections.unmodifiableSet(hidden);
+                int fullyHiddenEnabledCol = cursor.getColumnIndex(ModuleSettings.FULLY_HIDDEN_APPS_ENABLED);
+                int fullyHiddenCol = cursor.getColumnIndex(ModuleSettings.FULLY_HIDDEN_APP_COMPONENTS);
+                Set<ComponentName> fullyHidden = new java.util.HashSet<>();
+                if (fullyHiddenEnabledCol >= 0 && cursor.getInt(fullyHiddenEnabledCol) != 0
+                        && fullyHiddenCol >= 0 && cursor.getString(fullyHiddenCol) != null) {
+                    for (String line : cursor.getString(fullyHiddenCol).split("\n")) {
+                        if (line.isEmpty()) continue;
+                        ComponentName cn = ComponentName.unflattenFromString(line);
+                        if (cn != null) fullyHidden.add(cn);
+                    }
+                }
+                fullyHiddenLauncherComponents = Collections.unmodifiableSet(fullyHidden);
                 int folderPagingColumn = cursor.getColumnIndex(ModuleSettings.FOLDER_PAGING);
                 folderPagingEnabled = folderPagingColumn >= 0 && cursor.getInt(folderPagingColumn) != 0;
                 int folderCenterColumn = cursor.getColumnIndex(ModuleSettings.FOLDER_CENTER);

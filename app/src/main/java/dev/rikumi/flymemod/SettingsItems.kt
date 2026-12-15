@@ -92,6 +92,9 @@ internal data class SettingsActions(
     val onSelectNavigationApplications: () -> Unit = {},
     val onSelectGameApplications: () -> Unit = {},
     val onOpenCameraAdvancedPipeline: () -> Unit = {},
+    val onOpenHiddenAppsFolder: () -> Unit = {},
+    val onSelectFullyHiddenApplications: () -> Unit = {},
+    val onSelectRootEnvApplications: () -> Unit = {},
 )
 
 internal data class ActionItem(
@@ -154,6 +157,7 @@ private fun SwitchSettingRow(
 ) {
     val context = LocalContext.current
     val preferences = LocalModulePreferences.current
+    val scope = rememberCoroutineScope()
     var checked by remember(preferences, item.key) { mutableStateOf(preferences.getBoolean(item.key, item.defaultEnabled)) }
     var expanded by rememberSaveable(item.key) { mutableStateOf(false) }
     val slider = item.slider
@@ -171,6 +175,21 @@ private fun SwitchSettingRow(
             checked = it
             expanded = it
             preferences.edit().putBoolean(item.key, it).apply()
+            if (it && item.key == ModuleSettings.FULLY_HIDDEN_APPS_ENABLED) {
+                FullyHiddenApps.addDefaultComponents(context, preferences)
+            }
+            if (it && item.key == ModuleSettings.HIDE_ROOT_ENV_APPS_ENABLED
+                && !preferences.contains(RootEnvironmentApps.PACKAGES)) {
+                scope.launch(Dispatchers.IO) {
+                    RootEnvironmentApps.ensureInitialized(context, preferences)
+                    context.contentResolver.notifyChange(ModuleSettings.URI, null)
+                }
+            }
+            if (item.key == ModuleSettings.HIDE_DEV_USB_DEBUG) {
+                scope.launch(Dispatchers.IO) {
+                    UsbDebugEnhanceManager.sync(context.applicationContext, it)
+                }
+            }
             if (item.notifyChange) context.contentResolver.notifyChange(ModuleSettings.URI, null)
             if (item.key == ModuleSettings.LAUNCHER_EXTRA_ROW) {
                 android.widget.Toast.makeText(context, "重启桌面后生效，两套桌面布局分别保存", android.widget.Toast.LENGTH_LONG).show()
@@ -217,6 +236,7 @@ private fun SwitchSettingRow(
 private fun SelectSettingRow(item: SelectItem) {
     val context = LocalContext.current
     val preferences = LocalModulePreferences.current
+    val scope = rememberCoroutineScope()
     var selected by remember(preferences, item.key) {
         val value = preferences.getInt(item.key, item.defaultValue)
         // 顺序型选项沿用原来的边界截断；字重等非连续取值回退到首项。
