@@ -1027,8 +1027,8 @@ public final class XposedInit extends XposedModule {
                     message -> log(Log.INFO, "FlymeMod", message)).install(
                     (name, method, hooker, parameters) -> install(loader, name, method, hooker, parameters),
                     loader, this::deoptimize);
-        } catch (ReflectiveOperationException e) {
-            log(Log.ERROR, "FlymeMod", "Cannot resolve Flyme AOD movement classes", e);
+        } catch (RuntimeException | LinkageError e) {
+            log(Log.ERROR, "FlymeMod", "Cannot install Flyme AOD movement hooks", e);
         }
         try {
             new VolumeStepHooks(loader, this::loadSettings, () -> volumeFirstFourMode).install(
