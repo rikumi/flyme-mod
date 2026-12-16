@@ -16,6 +16,7 @@ import android.os.Looper;
 import android.os.UserHandle;
 import android.database.Cursor;
 import android.content.res.Configuration;
+import android.content.res.Resources;
 import android.graphics.Color;
 import android.graphics.Canvas;
 import android.graphics.Outline;
@@ -263,6 +264,7 @@ public final class XposedInit extends XposedModule {
     private final Set<ImageView> volumeSliderIcons = Collections.newSetFromMap(new WeakHashMap<>());
     private volatile boolean hasVolumeSliderIcons;
     private final Map<View, int[]> notificationContentInsets = new WeakHashMap<>();
+    private final Map<View, int[]> conversationExpandButtonMargins = new WeakHashMap<>();
     private final Set<View> notificationPaddingHeightChanges = Collections.newSetFromMap(new WeakHashMap<>());
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private int cachedCenterBehindId = -1;
@@ -1735,11 +1737,13 @@ public final class XposedInit extends XposedModule {
         }
     }
 
+    @android.annotation.SuppressLint("BlockedPrivateApi")
     private void installNotificationAppearanceLayout(ClassLoader loader) {
         String row = "com.android.systemui.statusbar.notification.row.";
         Class<?> contentClass = null;
+        Class<?> conversationLayoutClass = null, callLayoutClass = null, conversationWrapperClass = null;
         Field fContaining = null, fMaxHeight = null, fHeadsHeight = null, fExpanded = null, fContracted = null,
-                fMinContracted = null, fIsHeadsUp = null, fRootContainer = null, fWrapperView = null,
+                fHeadsUp = null, fMinContracted = null, fIsHeadsUp = null, fRootContainer = null, fWrapperView = null,
                 fActionsContainer = null, fContentHeight = null, fMinHeightHint = null, fMediaHolder = null;
         Method mNotifyHeight = null, mSetMeasured = null, mGetHeaderTrans = null, mGetViewMask = null;
         try {
@@ -1771,12 +1775,34 @@ public final class XposedInit extends XposedModule {
             fMediaHolder = panelCls.getField("mMediaViewHolder");
             mGetViewMask = fMediaHolder.getType().getMethod("getViewMask");
         } catch (ReflectiveOperationException ignored) {}
-        Class<?> cContent = contentClass;
+        Field fConversationCollapsed = null, fExpandButtonExpanded = null;
+        if (contentClass != null) {
+            try { fHeadsUp = contentClass.getField("mHeadsUpChild"); } catch (ReflectiveOperationException ignored) {}
+        }
+        try {
+            conversationLayoutClass = loader.loadClass("com.android.internal.widget.ConversationLayout");
+            fConversationCollapsed = conversationLayoutClass.getDeclaredField("mIsCollapsed");
+            fConversationCollapsed.setAccessible(true);
+        } catch (ReflectiveOperationException ignored) {}
+        try { callLayoutClass = loader.loadClass("com.android.internal.widget.CallLayout"); } catch (ReflectiveOperationException ignored) {}
+        try { conversationWrapperClass = loader.loadClass(row + "wrapper.NotificationConversationTemplateViewWrapper"); } catch (ReflectiveOperationException ignored) {}
+        try {
+            Class<?> expandButtonClass = loader.loadClass("com.android.internal.widget.NotificationExpandButton");
+            fExpandButtonExpanded = expandButtonClass.getDeclaredField("mExpanded");
+            fExpandButtonExpanded.setAccessible(true);
+        } catch (ReflectiveOperationException ignored) {}
+        Resources systemResources = Resources.getSystem();
+        int conversationIconContainerId = systemResources.getIdentifier("conversation_icon_container", "id", "android");
+        int expandButtonContainerId = systemResources.getIdentifier("expand_button_container", "id", "android");
+        int expandButtonId = systemResources.getIdentifier("expand_button", "id", "android");
+        Class<?> cContent = contentClass, cConversationLayout = conversationLayoutClass,
+                cCallLayout = callLayoutClass, cConversationWrapper = conversationWrapperClass;
         Field cContaining = fContaining, cMaxHeight = fMaxHeight, cHeadsHeight = fHeadsHeight,
-                cExpanded = fExpanded, cContracted = fContracted, cMinContracted = fMinContracted,
+                cExpanded = fExpanded, cContracted = fContracted, cHeadsUp = fHeadsUp, cMinContracted = fMinContracted,
                 cIsHeadsUp = fIsHeadsUp, cRootContainer = fRootContainer, cWrapperView = fWrapperView,
                 cActionsContainer = fActionsContainer, cContentHeight = fContentHeight,
-                cMinHeightHint = fMinHeightHint, cMediaHolder = fMediaHolder;
+                cMinHeightHint = fMinHeightHint, cMediaHolder = fMediaHolder,
+                cConversationCollapsed = fConversationCollapsed, cExpandButtonExpanded = fExpandButtonExpanded;
         Method cNotifyHeight = mNotifyHeight, cSetMeasured = mSetMeasured,
                 cGetHeaderTrans = mGetHeaderTrans, cGetViewMask = mGetViewMask;
 
@@ -1800,9 +1826,19 @@ public final class XposedInit extends XposedModule {
         install(loader, row + "NotificationContentView", "onMeasure", chain -> {
             View content = (View) chain.getThisObject();
             loadSettings(content.getContext());
-            if (!notificationCustomCornersEnabled && notificationContentInsets.isEmpty()) return chain.proceed();
-            int requestedPadding = notificationCustomCornersEnabled && activeNotificationAppearanceHooks != null
+            if (!notificationCustomCornersEnabled && notificationContentInsets.isEmpty()
+                    && conversationExpandButtonMargins.isEmpty()) return chain.proceed();
+            int cornerPadding = notificationCustomCornersEnabled && activeNotificationAppearanceHooks != null
                     ? Math.round(activeNotificationAppearanceHooks.radius(content) * .25f) : 0;
+            boolean conversation = (cornerPadding > 0 || !conversationExpandButtonMargins.isEmpty())
+                    && isConversationNotificationContent(content, cContracted, cExpanded, cHeadsUp,
+                            cConversationLayout, cCallLayout, cConversationWrapper, conversationIconContainerId);
+            if (conversation) {
+                applyConversationExpandButtonMargins(content, cornerPadding, cContracted, cExpanded, cHeadsUp,
+                        cConversationLayout, cCallLayout, conversationIconContainerId,
+                        expandButtonContainerId, expandButtonId, cConversationCollapsed, cExpandButtonExpanded);
+            }
+            int requestedPadding = conversation ? 0 : cornerPadding;
             int previousExtra = notificationAddedVerticalPadding(content);
             applyNotificationContentPadding(content, requestedPadding);
             int extra = notificationAddedVerticalPadding(content);
@@ -1879,6 +1915,7 @@ public final class XposedInit extends XposedModule {
             View content = (View) (cRootContainer != null ? cRootContainer.get(group) : group.getClass().getField("mRootContainer").get(group));
             if (content != null) {
                 int requestedPadding = notificationCustomCornersEnabled && activeNotificationAppearanceHooks != null
+                        && !isConversationNotificationView(content, cConversationLayout, cCallLayout, conversationIconContainerId)
                         ? Math.round(activeNotificationAppearanceHooks.radius(group) * .25f) : 0;
                 applyNotificationContentPadding(content, requestedPadding);
             }
@@ -3089,6 +3126,131 @@ public final class XposedInit extends XposedModule {
         }
     }
 
+    private boolean isConversationNotificationContent(View content, Field contractedField, Field expandedField,
+            Field headsUpField, Class<?> conversationLayoutClass, Class<?> callLayoutClass,
+            Class<?> conversationWrapperClass, int conversationIconContainerId) {
+        View contracted = readNotificationChild(content, contractedField, "mContractedChild");
+        if (isConversationNotificationView(contracted, conversationLayoutClass, callLayoutClass, conversationIconContainerId)) {
+            return true;
+        }
+        View expanded = readNotificationChild(content, expandedField, "mExpandedChild");
+        if (isConversationNotificationView(expanded, conversationLayoutClass, callLayoutClass, conversationIconContainerId)) {
+            return true;
+        }
+        View headsUp = readNotificationChild(content, headsUpField, "mHeadsUpChild");
+        if (isConversationNotificationView(headsUp, conversationLayoutClass, callLayoutClass, conversationIconContainerId)) {
+            return true;
+        }
+        if (conversationWrapperClass != null) {
+            try {
+                Object wrapper = mthNotificationWrapper != null
+                        ? mthNotificationWrapper.invoke(content)
+                        : content.getClass().getMethod("getNotificationViewWrapper").invoke(content);
+                if (conversationWrapperClass.isInstance(wrapper)) return true;
+            } catch (ReflectiveOperationException ignored) {}
+        }
+        return false;
+    }
+
+    private static View readNotificationChild(View content, Field field, String fieldName) {
+        try {
+            Object value = field != null ? field.get(content) : content.getClass().getField(fieldName).get(content);
+            return value instanceof View view ? view : null;
+        } catch (ReflectiveOperationException ignored) {
+            return null;
+        }
+    }
+
+    private static boolean isConversationNotificationView(View view, Class<?> conversationLayoutClass,
+            Class<?> callLayoutClass, int conversationIconContainerId) {
+        if (view == null) return false;
+        if (conversationLayoutClass != null && conversationLayoutClass.isInstance(view)) return true;
+        Object tag = view.getTag();
+        if ("conversation".equals(tag)) return true;
+        if ((callLayoutClass != null && callLayoutClass.isInstance(view)) || "call".equals(tag)) return false;
+        if (conversationIconContainerId > 0) {
+            View iconContainer = view.findViewById(conversationIconContainerId);
+            if (iconContainer != null && iconContainer.getVisibility() == View.VISIBLE) return true;
+        }
+        return false;
+    }
+
+    private void applyConversationExpandButtonMargins(View content, int offset, Field contractedField,
+            Field expandedField, Field headsUpField, Class<?> conversationLayoutClass,
+            Class<?> callLayoutClass, int conversationIconContainerId, int expandButtonContainerId,
+            int expandButtonId, Field conversationCollapsedField, Field expandButtonExpandedField) {
+        applyConversationExpandButtonMarginForView(readNotificationChild(content, contractedField, "mContractedChild"),
+                offset, Boolean.FALSE, conversationLayoutClass, callLayoutClass, conversationIconContainerId,
+                expandButtonContainerId, expandButtonId, conversationCollapsedField, expandButtonExpandedField);
+        applyConversationExpandButtonMarginForView(readNotificationChild(content, expandedField, "mExpandedChild"),
+                offset, Boolean.TRUE, conversationLayoutClass, callLayoutClass, conversationIconContainerId,
+                expandButtonContainerId, expandButtonId, conversationCollapsedField, expandButtonExpandedField);
+        applyConversationExpandButtonMarginForView(readNotificationChild(content, headsUpField, "mHeadsUpChild"),
+                offset, null, conversationLayoutClass, callLayoutClass, conversationIconContainerId,
+                expandButtonContainerId, expandButtonId, conversationCollapsedField, expandButtonExpandedField);
+    }
+
+    private void applyConversationExpandButtonMarginForView(View child, int offset, Boolean forcedExpanded,
+            Class<?> conversationLayoutClass, Class<?> callLayoutClass, int conversationIconContainerId,
+            int expandButtonContainerId, int expandButtonId, Field conversationCollapsedField,
+            Field expandButtonExpandedField) {
+        if (!isConversationNotificationView(child, conversationLayoutClass, callLayoutClass, conversationIconContainerId)) {
+            return;
+        }
+        View button = expandButtonId > 0 ? child.findViewById(expandButtonId) : null;
+        View container = expandButtonContainerId > 0 ? child.findViewById(expandButtonContainerId) : null;
+        View target = null;
+        if (container != null && container.getLayoutParams() instanceof ViewGroup.MarginLayoutParams lp
+                && lp.width != ViewGroup.LayoutParams.MATCH_PARENT) {
+            target = container;
+        } else if (button != null && button.getLayoutParams() instanceof ViewGroup.MarginLayoutParams) {
+            target = button;
+        }
+        if (target == null) return;
+        boolean expanded = forcedExpanded != null ? forcedExpanded
+                : isExpandedConversationView(child, button, conversationCollapsedField, expandButtonExpandedField);
+        applyConversationExpandButtonMargin(target, offset, expanded ? offset : 0);
+    }
+
+    private static boolean isExpandedConversationView(View child, View expandButton,
+            Field conversationCollapsedField, Field expandButtonExpandedField) {
+        if (expandButton != null && expandButtonExpandedField != null
+                && expandButtonExpandedField.getDeclaringClass().isInstance(expandButton)) {
+            try {
+                return expandButtonExpandedField.getBoolean(expandButton);
+            } catch (ReflectiveOperationException ignored) {}
+        }
+        if (child != null && conversationCollapsedField != null
+                && conversationCollapsedField.getDeclaringClass().isInstance(child)) {
+            try {
+                return !conversationCollapsedField.getBoolean(child);
+            } catch (ReflectiveOperationException ignored) {}
+        }
+        return false;
+    }
+
+    private void applyConversationExpandButtonMargin(View target, int requestedEnd, int requestedTop) {
+        if (!(target.getLayoutParams() instanceof ViewGroup.MarginLayoutParams lp)) return;
+        int[] last = conversationExpandButtonMargins.get(target);
+        if (requestedEnd <= 0 && requestedTop <= 0 && last == null) return;
+        int end = lp.getMarginEnd();
+        int top = lp.topMargin;
+        if (last != null && end == last[0]) end -= last[2];
+        if (last != null && top == last[1]) top -= last[3];
+        int nextEnd = end + requestedEnd;
+        int nextTop = top + requestedTop;
+        if (nextEnd != lp.getMarginEnd() || nextTop != lp.topMargin) {
+            lp.setMarginEnd(nextEnd);
+            lp.topMargin = nextTop;
+            lp.resolveLayoutDirection(target.getLayoutDirection());
+        }
+        if (requestedEnd <= 0 && requestedTop <= 0) {
+            conversationExpandButtonMargins.remove(target);
+        } else {
+            conversationExpandButtonMargins.put(target, new int[]{nextEnd, nextTop, requestedEnd, requestedTop});
+        }
+    }
+
     private void applyNotificationContentPadding(View content, int requestedPadding) {
         int[] last = notificationContentInsets.get(content);
         if (requestedPadding > 0 || last != null) {
@@ -3595,6 +3757,8 @@ public final class XposedInit extends XposedModule {
         if (activeNotificationRemovalLayerHooks != null) activeNotificationRemovalLayerHooks.refresh();
         for (View content : new ArrayList<>(notificationContentInsets.keySet()))
             if (content != null) content.requestLayout();
+        for (View button : new ArrayList<>(conversationExpandButtonMargins.keySet()))
+            if (button != null) button.requestLayout();
         if (activeColorOsMaterialHooks != null) activeColorOsMaterialHooks.refresh();
         boolean activeThemeChanged = previousWhiteActive != whiteActiveEnabled
                 || previousStyle != controlCenterStyle || previousActiveColor != customActiveColor
