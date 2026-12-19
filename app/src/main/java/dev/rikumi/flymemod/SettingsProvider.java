@@ -316,6 +316,19 @@ public final class SettingsProvider extends ContentProvider {
         columns.add(ModuleSettings.FULLY_HIDDEN_APP_COMPONENTS);
         columns.add(ModuleSettings.HIDE_ROOT_ENV_APPS_ENABLED);
         columns.add(ModuleSettings.HIDE_ROOT_ENV_APP_PACKAGES);
+        columns.add(ModuleSettings.LIMIT_AOD_MOVEMENT_RANGE_DP);
+        columns.add(ModuleSettings.COMBINED_EMPTY_SHADE_ALWAYS_COLLAPSED);
+        columns.add(ModuleSettings.LOCK_DATE_SINK_ENABLED);
+        columns.add(ModuleSettings.LOCK_DATE_SINK_DP);
+        columns.add(ModuleSettings.LOCK_DATE_TEXT_SIZE_ENABLED);
+        columns.add(ModuleSettings.LOCK_DATE_TEXT_SIZE_SP);
+        columns.add(ModuleSettings.LOCK_DATE_WEATHER);
+        columns.add(ModuleSettings.PSEUDO_TRUE_TONE);
+        columns.add(ModuleSettings.EMPTY_SHADE_SHRINK_FADE_ENABLED);
+        columns.add(ModuleSettings.EMPTY_SHADE_SHRINK_FADE_PERCENT);
+        columns.add(ModuleSettings.COMBINED_EXPAND_SINK_ENABLED);
+        columns.add(ModuleSettings.COMBINED_EXPAND_SINK_DP);
+        columns.add(ModuleSettings.WEATHER_COLOROS_BACKGROUND);
         MatrixCursor cursor = new MatrixCursor(columns.toArray(new String[0]));
         java.util.List<Object> values = new java.util.ArrayList<>(java.util.Arrays.asList(new Object[]{prefs.getBoolean(ModuleSettings.SCALE, false) ? 1 : 0,
                 prefs.getBoolean(ModuleSettings.LIGHT, false) ? 1 : 0,
@@ -535,6 +548,27 @@ public final class SettingsProvider extends ContentProvider {
         values.add(hideRootEnvEnabled
                 ? String.join("\n", prefs.getStringSet(ModuleSettings.HIDE_ROOT_ENV_APP_PACKAGES, java.util.Collections.emptySet()))
                 : "");
+        values.add(ModuleSettings.limitAodMovementRangeDp(prefs.getInt(
+                ModuleSettings.LIMIT_AOD_MOVEMENT_RANGE_DP,
+                ModuleSettings.LIMIT_AOD_MOVEMENT_RANGE_DEFAULT)));
+        values.add(prefs.getBoolean(ModuleSettings.COMBINED_EMPTY_SHADE_ALWAYS_COLLAPSED, false) ? 1 : 0);
+        values.add(prefs.getBoolean(ModuleSettings.LOCK_DATE_SINK_ENABLED, false) ? 1 : 0);
+        values.add(ModuleSettings.lockDateSinkDp(prefs.getInt(
+                ModuleSettings.LOCK_DATE_SINK_DP, ModuleSettings.LOCK_DATE_SINK_DEFAULT)));
+        values.add(prefs.getBoolean(ModuleSettings.LOCK_DATE_TEXT_SIZE_ENABLED, false) ? 1 : 0);
+        values.add(ModuleSettings.lockDateTextSizeSp(prefs.getInt(
+                ModuleSettings.LOCK_DATE_TEXT_SIZE_SP, ModuleSettings.LOCK_DATE_TEXT_SIZE_DEFAULT)));
+        values.add(prefs.getBoolean(ModuleSettings.LOCK_DATE_WEATHER, false) ? 1 : 0);
+        values.add(prefs.getBoolean(ModuleSettings.PSEUDO_TRUE_TONE, false) ? 1 : 0);
+        values.add(prefs.getBoolean(ModuleSettings.EMPTY_SHADE_SHRINK_FADE_ENABLED, false) ? 1 : 0);
+        values.add(ModuleSettings.emptyShadeShrinkFadePercent(prefs.getInt(
+                ModuleSettings.EMPTY_SHADE_SHRINK_FADE_PERCENT,
+                ModuleSettings.EMPTY_SHADE_SHRINK_FADE_DEFAULT)));
+        values.add(prefs.getBoolean(ModuleSettings.COMBINED_EXPAND_SINK_ENABLED, false) ? 1 : 0);
+        values.add(ModuleSettings.combinedExpandSinkDp(prefs.getInt(
+                ModuleSettings.COMBINED_EXPAND_SINK_DP,
+                ModuleSettings.COMBINED_EXPAND_SINK_DEFAULT)));
+        values.add(prefs.getBoolean(ModuleSettings.WEATHER_COLOROS_BACKGROUND, false) ? 1 : 0);
         cursor.addRow(values);
         return cursor;
     }

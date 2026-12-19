@@ -179,6 +179,15 @@ public final class ModuleSettings {
     public static final String SEPARATE_SHADE_SWIPE = "separate_shade_bidirectional_swipe";
     public static final String ADD_PANEL_NAMES = "add_panel_names";
     public static final String COMBINED_EMPTY_SHADE_KEEP_OPEN = "combined_empty_shade_keep_open";
+    public static final String COMBINED_EMPTY_SHADE_ALWAYS_COLLAPSED = "combined_empty_shade_always_collapsed";
+    public static final String COMBINED_EXPAND_SINK_ENABLED = "combined_expand_sink_enabled";
+    public static final String COMBINED_EXPAND_SINK_DP = "combined_expand_sink_dp";
+    public static final int COMBINED_EXPAND_SINK_DEFAULT = 24;
+    public static final int COMBINED_EXPAND_SINK_MIN = 0;
+    public static final int COMBINED_EXPAND_SINK_MAX = 48;
+    public static int combinedExpandSinkDp(int value) {
+        return Math.max(COMBINED_EXPAND_SINK_MIN, Math.min(COMBINED_EXPAND_SINK_MAX, value));
+    }
     public static final String COMBINED_FILTER_SETTINGS = "combined_filter_button_settings";
     public static final String COMBINED_NOTIFICATION_WIDTH = "combined_notification_width";
     public static final String HOME_ICON_MINIMUM_SIZE = "home_icon_minimum_size";
@@ -204,10 +213,35 @@ public final class ModuleSettings {
     };
     public static final String FILE = "control_center";
     public static final String BRIGHTNESS_ICON_AUTO_TOGGLE = "brightness_icon_auto_toggle";
+    public static final String PSEUDO_TRUE_TONE = "pseudo_true_tone";
     public static final String EARPHONE_NOISE_CONTROL = "earphone_noise_control";
     public static final String HEYMELODY_NOISE_CONTROL = "heymelody_noise_control";
     public static final String VOLUME_FIRST_FOUR = "volume_first_four_steps";
     public static final String LIMIT_AOD_MOVEMENT = "limit_aod_movement";
+    public static final String LIMIT_AOD_MOVEMENT_RANGE_DP = "limit_aod_movement_range_dp";
+    public static final int LIMIT_AOD_MOVEMENT_RANGE_DEFAULT = 30;
+    public static final int LIMIT_AOD_MOVEMENT_RANGE_MIN = 10;
+    public static final int LIMIT_AOD_MOVEMENT_RANGE_MAX = 50;
+    public static int limitAodMovementRangeDp(int value) {
+        return Math.max(LIMIT_AOD_MOVEMENT_RANGE_MIN, Math.min(LIMIT_AOD_MOVEMENT_RANGE_MAX, value));
+    }
+    public static final String LOCK_DATE_SINK_ENABLED = "lock_date_sink_enabled";
+    public static final String LOCK_DATE_SINK_DP = "lock_date_sink_dp";
+    public static final int LOCK_DATE_SINK_DEFAULT = 24;
+    public static final int LOCK_DATE_SINK_MIN = 0;
+    public static final int LOCK_DATE_SINK_MAX = 48;
+    public static int lockDateSinkDp(int value) {
+        return Math.max(LOCK_DATE_SINK_MIN, Math.min(LOCK_DATE_SINK_MAX, value));
+    }
+    public static final String LOCK_DATE_TEXT_SIZE_ENABLED = "lock_date_text_size_enabled";
+    public static final String LOCK_DATE_TEXT_SIZE_SP = "lock_date_text_size_sp";
+    public static final int LOCK_DATE_TEXT_SIZE_DEFAULT = 20;
+    public static final int LOCK_DATE_TEXT_SIZE_MIN = 10;
+    public static final int LOCK_DATE_TEXT_SIZE_MAX = 30;
+    public static int lockDateTextSizeSp(int value) {
+        return Math.max(LOCK_DATE_TEXT_SIZE_MIN, Math.min(LOCK_DATE_TEXT_SIZE_MAX, value));
+    }
+    public static final String LOCK_DATE_WEATHER = "lock_date_weather";
     public static final String BLOCK_LOCKSCREEN_LONG_PRESS_EDIT = "block_lockscreen_long_press_edit";
     public static final String LOCK_CLOCK_FONT = "lock_clock_font";
     public static final String AOD_CLOCK_FONT = "aod_clock_font";
@@ -259,9 +293,9 @@ public final class ModuleSettings {
     public static final String TILE_CORNERS = "control_center_tile_corners";
     public static final String TILE_FOREGROUND_BRIGHTNESS_ENABLED = "tile_foreground_brightness_enabled";
     public static final String TILE_FOREGROUND_BRIGHTNESS = "tile_foreground_brightness";
-    public static final int TILE_FOREGROUND_BRIGHTNESS_DEFAULT = 70;
+    public static final int TILE_FOREGROUND_BRIGHTNESS_DEFAULT = 100;
     public static int tileForegroundBrightness(int value) {
-        return Math.round(Math.max(50, Math.min(90, value)) / 5f) * 5;
+        return Math.round(Math.max(50, Math.min(100, value)) / 5f) * 5;
     }
     public static final String TILE_CORNER_PERCENT = "control_center_tile_corner_percent";
     public static final int TILE_CORNER_PERCENT_DEFAULT = 30;
@@ -304,6 +338,14 @@ public final class ModuleSettings {
     public static final String NOTIFICATION_CUSTOM_CORNERS = "notification_custom_corners";
     public static final String NOTIFICATION_CORNER_PERCENT = "notification_corner_percent";
     public static final String NOTIFICATION_CORNERS = "larger_notification_corners";
+    public static final String EMPTY_SHADE_SHRINK_FADE_ENABLED = "empty_shade_shrink_fade_enabled";
+    public static final String EMPTY_SHADE_SHRINK_FADE_PERCENT = "empty_shade_shrink_fade_percent";
+    public static final int EMPTY_SHADE_SHRINK_FADE_DEFAULT = 75;
+    public static final int EMPTY_SHADE_SHRINK_FADE_MIN = 0;
+    public static final int EMPTY_SHADE_SHRINK_FADE_MAX = 100;
+    public static int emptyShadeShrinkFadePercent(int value) {
+        return Math.max(EMPTY_SHADE_SHRINK_FADE_MIN, Math.min(EMPTY_SHADE_SHRINK_FADE_MAX, value));
+    }
     public static final String NOTIFICATION_READ_LAYER_FIX = "notification_read_animation_layer_fix";
     public static final String ORIGINAL_NOTIFICATION_ICONS = "original_third_party_notification_icons";
     public static final String NATIVE_NOTIFICATION_EXPANSION = "native_notification_pull_expansion";
@@ -421,6 +463,7 @@ public final class ModuleSettings {
     public static final String INSTALLER_SKIP_WARNINGS = "installer_skip_warnings";
     public static final String BLOCK_WEATHER_ADS = "block_weather_ads";
     public static final String WEATHER_DARK_BACKGROUND = "weather_dark_background";
+    public static final String WEATHER_COLOROS_BACKGROUND = "weather_coloros_background";
     public static final int BLUR_DEFAULT = 15;
     public static final int BLUR_MAX = 30;
     public static final int BLUR_SCALE = 10;

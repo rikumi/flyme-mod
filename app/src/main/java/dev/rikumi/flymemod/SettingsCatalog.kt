@@ -102,9 +102,9 @@ internal val SETTINGS_GROUPS: Map<String, List<SettingsGroup>> = mapOf(
             SwitchItem(ModuleSettings.TILES_CONTOUR, "磁贴轮廓光"),
         )),
         SettingsGroup("控制中心主题", listOf(
-            SwitchItem(ModuleSettings.TILE_FOREGROUND_BRIGHTNESS_ENABLED, "修改磁贴副标题及图标亮度",
+            SwitchItem(ModuleSettings.TILE_FOREGROUND_BRIGHTNESS_ENABLED, "修改磁贴图标亮度",
                 slider = SliderSpec(
-                    ModuleSettings.TILE_FOREGROUND_BRIGHTNESS, ModuleSettings.TILE_FOREGROUND_BRIGHTNESS_DEFAULT, 50, 90,
+                    ModuleSettings.TILE_FOREGROUND_BRIGHTNESS, ModuleSettings.TILE_FOREGROUND_BRIGHTNESS_DEFAULT, 50, 100,
                     unit = "%", step = 5,
                 ),
             ),
@@ -172,6 +172,15 @@ internal val SETTINGS_GROUPS: Map<String, List<SettingsGroup>> = mapOf(
                     unit = "dp",
                 ),
             ),
+            SwitchItem(ModuleSettings.COMBINED_EXPAND_SINK_ENABLED, "合并通控中心展开时下沉",
+                slider = SliderSpec(
+                    ModuleSettings.COMBINED_EXPAND_SINK_DP,
+                    ModuleSettings.COMBINED_EXPAND_SINK_DEFAULT,
+                    ModuleSettings.COMBINED_EXPAND_SINK_MIN,
+                    ModuleSettings.COMBINED_EXPAND_SINK_MAX,
+                    unit = "dp",
+                ),
+            ),
         )),
         SettingsGroup("播放控制", listOf(
             SwitchItem(ModuleSettings.FIX_MEDIA_STARTUP, "禁用主动显示未播放媒体"),
@@ -184,9 +193,11 @@ internal val SETTINGS_GROUPS: Map<String, List<SettingsGroup>> = mapOf(
             SwitchItem(ModuleSettings.QS_TRANSLATION_ORIGIN, "修复控制中心位移基准点"),
             SwitchItem(ModuleSettings.COMBINED_COLLAPSE_FIX, "修复合并控制中心上拉动画起始位置"),
             SwitchItem(ModuleSettings.COMBINED_EMPTY_SHADE_KEEP_OPEN, "合并控制中心清空通知后保持开启"),
+            SwitchItem(ModuleSettings.COMBINED_EMPTY_SHADE_ALWAYS_COLLAPSED, "合并控制中心无通知时始终折叠"),
         )),
         SettingsGroup("亮度调节设置", listOf(
             SwitchItem(ModuleSettings.BRIGHTNESS_ICON_AUTO_TOGGLE, "允许亮度图标点击切换自动亮度"),
+            SwitchItem(ModuleSettings.PSEUDO_TRUE_TONE, "伪原彩显示"),
         )),
         SettingsGroup("音量调节设置", listOf(
             SwitchItem(ModuleSettings.EARPHONE_NOISE_CONTROL, "音量条显示切换降噪模式图标"),
@@ -224,6 +235,15 @@ internal val SETTINGS_GROUPS: Map<String, List<SettingsGroup>> = mapOf(
             SwitchItem(ModuleSettings.NOTIFICATION_CUSTOM_CORNERS, "通知圆角大小",
                 slider = SliderSpec(
                     ModuleSettings.NOTIFICATION_CORNER_PERCENT, ModuleSettings.TILE_CORNER_PERCENT_DEFAULT, ModuleSettings.TILE_CORNER_PERCENT_MIN, ModuleSettings.TILE_CORNER_PERCENT_MAX,
+                    unit = "%",
+                ),
+            ),
+            SwitchItem(ModuleSettings.EMPTY_SHADE_SHRINK_FADE_ENABLED, "暂无通知提示文字缩小淡出",
+                slider = SliderSpec(
+                    ModuleSettings.EMPTY_SHADE_SHRINK_FADE_PERCENT,
+                    ModuleSettings.EMPTY_SHADE_SHRINK_FADE_DEFAULT,
+                    ModuleSettings.EMPTY_SHADE_SHRINK_FADE_MIN,
+                    ModuleSettings.EMPTY_SHADE_SHRINK_FADE_MAX,
                     unit = "%",
                 ),
             ),
@@ -282,7 +302,18 @@ internal val SETTINGS_GROUPS: Map<String, List<SettingsGroup>> = mapOf(
         SettingsGroup("锁屏视觉", listOf(
             SwitchItem(ModuleSettings.REMOVE_FINGERPRINT_ANIMATION, "去除指纹解锁动画"),
             SwitchItem(ModuleSettings.HIDE_CARRIER, "隐藏锁屏和通知中心运营商"),
-            SwitchItem(ModuleSettings.LIMIT_AOD_MOVEMENT, "限制息屏显示移动范围"),
+            SwitchItem(
+                ModuleSettings.LIMIT_AOD_MOVEMENT,
+                "限制息屏显示移动范围",
+                subtitle = "较小的值可能会引起烧屏",
+                slider = SliderSpec(
+                    ModuleSettings.LIMIT_AOD_MOVEMENT_RANGE_DP,
+                    ModuleSettings.LIMIT_AOD_MOVEMENT_RANGE_DEFAULT,
+                    ModuleSettings.LIMIT_AOD_MOVEMENT_RANGE_MIN,
+                    ModuleSettings.LIMIT_AOD_MOVEMENT_RANGE_MAX,
+                    unit = "dp",
+                ),
+            ),
             SelectItem(ModuleSettings.LOCK_CLOCK_FONT, "锁屏和息屏时钟字体", ModuleSettings.CLOCK_FONT_NAMES.toList()),
             SwitchItem(ModuleSettings.LOCK_CLOCK_MONOSPACE, "锁屏和息屏时钟字体等宽"),
             SwitchItem(ModuleSettings.LOCK_CLOCK_SPACING_ENABLED, "锁屏和息屏时钟字间距",
@@ -292,6 +323,29 @@ internal val SETTINGS_GROUPS: Map<String, List<SettingsGroup>> = mapOf(
                 ),
             ),
             SelectItem(ModuleSettings.CLOCK_FONT_WEIGHT, "锁屏和息屏时钟字重", FONT_WEIGHT_NAMES, FONT_WEIGHTS),
+            SwitchItem(
+                ModuleSettings.LOCK_DATE_SINK_ENABLED,
+                "锁屏和息屏日期文字下沉",
+                slider = SliderSpec(
+                    ModuleSettings.LOCK_DATE_SINK_DP,
+                    ModuleSettings.LOCK_DATE_SINK_DEFAULT,
+                    ModuleSettings.LOCK_DATE_SINK_MIN,
+                    ModuleSettings.LOCK_DATE_SINK_MAX,
+                    unit = "dp",
+                ),
+            ),
+            SwitchItem(
+                ModuleSettings.LOCK_DATE_TEXT_SIZE_ENABLED,
+                "锁屏和息屏日期字号",
+                slider = SliderSpec(
+                    ModuleSettings.LOCK_DATE_TEXT_SIZE_SP,
+                    ModuleSettings.LOCK_DATE_TEXT_SIZE_DEFAULT,
+                    ModuleSettings.LOCK_DATE_TEXT_SIZE_MIN,
+                    ModuleSettings.LOCK_DATE_TEXT_SIZE_MAX,
+                    unit = "sp",
+                ),
+            ),
+            SwitchItem(ModuleSettings.LOCK_DATE_WEATHER, "锁屏日期旁显示天气"),
         )),
     ),
     "navigation" to listOf(
@@ -367,6 +421,7 @@ internal val SETTINGS_GROUPS: Map<String, List<SettingsGroup>> = mapOf(
             SwitchItem(ModuleSettings.BLOCK_WEATHER_ADS, "去除天气应用贴片广告"),
             SwitchItem(ModuleSettings.BLOCK_WEATHER_RECOMMENDATIONS, "屏蔽生活建议页内容推荐"),
             SwitchItem(ModuleSettings.WEATHER_DARK_BACKGROUND, "天气首页背景压暗"),
+            SwitchItem(ModuleSettings.WEATHER_COLOROS_BACKGROUND, "天气采用 ColorOS 背景"),
         )),
         SettingsGroup("应用安装器", listOf(
             SwitchItem(ModuleSettings.INSTALLER_SKIP_WARNINGS, "跳过安装警告"),

@@ -122,9 +122,18 @@ public final class XposedInit extends XposedModule {
     private EarphoneNoiseHooks activeEarphoneNoiseHooks;
     private volatile boolean brightnessIconAutoToggleEnabled;
     private BrightnessAutoToggleHooks activeBrightnessAutoToggleHooks;
+    private volatile boolean pseudoTrueToneEnabled;
+    private PseudoTrueToneHooks activePseudoTrueToneHooks;
     private boolean monochromeNotificationActionsEnabled;
     private volatile boolean disableGoogleNotificationSuggestionsEnabled;
     private volatile boolean limitAodMovementEnabled;
+    private volatile int limitAodMovementRangeDp = ModuleSettings.LIMIT_AOD_MOVEMENT_RANGE_DEFAULT;
+    private volatile boolean lockDateSinkEnabled;
+    private volatile int lockDateSinkDp = ModuleSettings.LOCK_DATE_SINK_DEFAULT;
+    private volatile boolean lockDateTextSizeEnabled;
+    private volatile int lockDateTextSizeSp = ModuleSettings.LOCK_DATE_TEXT_SIZE_DEFAULT;
+    private volatile boolean lockDateWeatherEnabled;
+    private LockscreenDateHooks activeLockscreenDateHooks;
     private int lockClockFont, aodClockFont, statusBarClockFont, controlCenterClockFont;
     private int statusBarClockWeight, controlCenterClockWeight;
     private boolean lockClockMonospace, aodClockMonospace, statusBarClockMonospace, controlCenterClockMonospace;
@@ -145,6 +154,13 @@ public final class XposedInit extends XposedModule {
     private boolean secondaryExpansionEnabled;
     private boolean separateShadeSwipeEnabled;
     private boolean combinedEmptyShadeKeepOpenEnabled;
+    private boolean combinedEmptyShadeAlwaysCollapsedEnabled;
+    private boolean combinedExpandSinkEnabled;
+    private int combinedExpandSinkDp = ModuleSettings.COMBINED_EXPAND_SINK_DEFAULT;
+    private CombinedExpandSinkHooks activeCombinedExpandSinkHooks;
+    private boolean emptyShadeShrinkFadeEnabled;
+    private int emptyShadeShrinkFadePercent = ModuleSettings.EMPTY_SHADE_SHRINK_FADE_DEFAULT;
+    private EmptyShadeTextHooks activeEmptyShadeTextHooks;
     private boolean combinedFilterSettingsEnabled;
     private boolean combinedNotificationWidthEnabled;
     private CombinedNotificationWidthHooks activeCombinedNotificationWidthHooks;
@@ -595,7 +611,7 @@ public final class XposedInit extends XposedModule {
             }
             try {
                 activeWeatherBackgroundHooks = new WeatherBackgroundHooks((message, error) -> log(Log.ERROR, "FlymeMod", message, error));
-                activeWeatherBackgroundHooks.install(
+                activeWeatherBackgroundHooks.install(loader,
                         (name, method, hooker, parameters) -> install(loader, name, method, hooker, parameters));
             } catch (ReflectiveOperationException e) {
                 log(Log.ERROR, "FlymeMod", "Cannot resolve weather background classes", e);
@@ -1024,11 +1040,33 @@ public final class XposedInit extends XposedModule {
         }
         try {
             new AodMovementHooks(loader, this::loadSettings, () -> limitAodMovementEnabled,
+                    () -> limitAodMovementRangeDp,
                     message -> log(Log.INFO, "FlymeMod", message)).install(
                     (name, method, hooker, parameters) -> install(loader, name, method, hooker, parameters),
                     loader, this::deoptimize);
         } catch (RuntimeException | LinkageError e) {
             log(Log.ERROR, "FlymeMod", "Cannot install Flyme AOD movement hooks", e);
+        }
+        try {
+            activePseudoTrueToneHooks = new PseudoTrueToneHooks(loader, this::loadSettings,
+                    () -> pseudoTrueToneEnabled,
+                    (message, error) -> log(Log.ERROR, "FlymeMod", message, error));
+            activePseudoTrueToneHooks.install(
+                    (name, method, hooker, parameters) -> install(loader, name, method, hooker, parameters));
+        } catch (RuntimeException | LinkageError e) {
+            log(Log.ERROR, "FlymeMod", "Cannot install pseudo True Tone hooks", e);
+        }
+        try {
+            activeLockscreenDateHooks = new LockscreenDateHooks(loader, this::loadSettings,
+                    () -> lockDateSinkEnabled, () -> lockDateSinkDp,
+                    () -> lockDateTextSizeEnabled, () -> lockDateTextSizeSp,
+                    () -> lockDateWeatherEnabled,
+                    (message, error) -> log(Log.ERROR, "FlymeMod", message, error));
+            activeLockscreenDateHooks.install(
+                    (name, method, hooker, parameters) -> install(loader, name, method, hooker, parameters),
+                    this::deoptimize);
+        } catch (RuntimeException | LinkageError e) {
+            log(Log.ERROR, "FlymeMod", "Cannot install lockscreen date hooks", e);
         }
         try {
             new VolumeStepHooks(loader, this::loadSettings, () -> volumeFirstFourMode).install(
@@ -1232,9 +1270,27 @@ public final class XposedInit extends XposedModule {
             log(Log.ERROR, "FlymeMod", "Cannot resolve Flyme mobile signal classes", e);
         }
         try {
+            activeEmptyShadeTextHooks = new EmptyShadeTextHooks(loader, this::loadSettings,
+                    () -> emptyShadeShrinkFadeEnabled, () -> emptyShadeShrinkFadePercent,
+                    (message, error) -> log(Log.ERROR, "FlymeMod", message, error));
+            activeEmptyShadeTextHooks.install(
+                    (name, method, hooker, parameters) -> install(loader, name, method, hooker, parameters));
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError e) {
+            log(Log.ERROR, "FlymeMod", "Cannot resolve empty shade text hooks", e);
+        }
+        try {
             new CombinedEmptyShadeHooks(loader, this::loadSettings, () -> combinedEmptyShadeKeepOpenEnabled,
+                    () -> combinedEmptyShadeAlwaysCollapsedEnabled,
                     (message, error) -> log(Log.ERROR, "FlymeMod", message, error)).install(
                     (name, method, hooker, parameters) -> install(loader, name, method, hooker, parameters));
+            try {
+                Class<?> qsClass = loader.loadClass("com.android.systemui.shade.QuickSettingsControllerImpl");
+                for (Method m : qsClass.getDeclaredMethods()) {
+                    if (m.getName().equals("shouldQuickSettingsIntercept") || m.getName().equals("onInterceptTouchEvent")) {
+                        deoptimize(m);
+                    }
+                }
+            } catch (ReflectiveOperationException ignored) {}
         } catch (ReflectiveOperationException e) {
             log(Log.ERROR, "FlymeMod", "Cannot resolve combined empty-shade hooks", e);
         }
@@ -1297,6 +1353,17 @@ public final class XposedInit extends XposedModule {
                             || method.getName().equals("updateResourceInternal")) deoptimize(method);
             animations.install(
                     (name, method, hooker, parameters) -> install(loader, name, method, hooker, parameters));
+            try {
+                activeCombinedExpandSinkHooks = new CombinedExpandSinkHooks(loader, this::loadSettings,
+                        () -> combinedExpandSinkEnabled, () -> combinedExpandSinkDp,
+                        (message, error) -> log(Log.ERROR, "FlymeMod", message, error));
+                animations.setSinkProvider(activeCombinedExpandSinkHooks);
+                activeCombinedExpandSinkHooks.install(
+                        (name, method, hooker, parameters) -> install(loader, name, method, hooker, parameters),
+                        this::deoptimize);
+            } catch (ReflectiveOperationException | RuntimeException e) {
+                log(Log.ERROR, "FlymeMod", "Cannot resolve combined expand sink classes", e);
+            }
         } catch (ReflectiveOperationException e) {
             log(Log.ERROR, "FlymeMod", "Cannot resolve combined shade animation classes", e);
         }
@@ -2492,7 +2559,7 @@ public final class XposedInit extends XposedModule {
     private void installDarkBackground(ClassLoader loader) {
         try {
             tileForegroundBrightness = new TileForegroundBrightness(loader, () -> tileForegroundBrightnessEnabled,
-                    () -> tileForegroundBrightnessPercent, () -> networkSplitStyle != 0,
+                    () -> tileForegroundBrightnessPercent, () -> optimize2x1TextEnabled, () -> networkSplitStyle != 0,
                     (message, error) -> log(Log.ERROR, "FlymeMod", message, error));
         } catch (ReflectiveOperationException error) {
             log(Log.ERROR, "FlymeMod", "Cannot resolve tile foreground brightness", error);
@@ -3770,6 +3837,13 @@ public final class XposedInit extends XposedModule {
         if (activeTileBackdropHooks != null) activeTileBackdropHooks.refresh();
         if (activeControlCenterForegroundHooks != null) activeControlCenterForegroundHooks.refresh();
         if (tileForegroundBrightness != null) tileForegroundBrightness.refresh();
+        if (activeLockscreenDateHooks != null) activeLockscreenDateHooks.refreshAll();
+        if (activeEmptyShadeTextHooks != null) activeEmptyShadeTextHooks.refresh();
+        if (activeCombinedExpandSinkHooks != null) activeCombinedExpandSinkHooks.refresh();
+        if (activePseudoTrueToneHooks != null) {
+            if (backgroundThemeContext != null) activePseudoTrueToneHooks.attachContext(backgroundThemeContext);
+            activePseudoTrueToneHooks.onSettingsChanged();
+        }
         if (previousDarken != darkenEnabled) {
             for (Map.Entry<Object,Integer> entry : new ArrayList<>(nativeHeaderColors.entrySet())) {
                 try {
@@ -3971,10 +4045,30 @@ public final class XposedInit extends XposedModule {
                 heyMelodyNoiseControlEnabled=melodyColumn>=0&&cursor.getInt(melodyColumn)!=0;
                 int brightnessAutoToggleColumn = cursor.getColumnIndex(ModuleSettings.BRIGHTNESS_ICON_AUTO_TOGGLE);
                 brightnessIconAutoToggleEnabled = brightnessAutoToggleColumn >= 0 && cursor.getInt(brightnessAutoToggleColumn) != 0;
+                int pseudoTrueToneColumn = cursor.getColumnIndex(ModuleSettings.PSEUDO_TRUE_TONE);
+                pseudoTrueToneEnabled = pseudoTrueToneColumn >= 0 && cursor.getInt(pseudoTrueToneColumn) != 0;
                 int volumeStepsColumn = cursor.getColumnIndex(ModuleSettings.VOLUME_FIRST_FOUR);
                 volumeFirstFourMode = volumeStepsColumn < 0 ? 0 : Math.max(0, Math.min(2, cursor.getInt(volumeStepsColumn)));
                 int aodMovementColumn = cursor.getColumnIndex(ModuleSettings.LIMIT_AOD_MOVEMENT);
                 limitAodMovementEnabled = aodMovementColumn >= 0 && cursor.getInt(aodMovementColumn) != 0;
+                int aodMovementRangeColumn = cursor.getColumnIndex(ModuleSettings.LIMIT_AOD_MOVEMENT_RANGE_DP);
+                limitAodMovementRangeDp = aodMovementRangeColumn < 0
+                        ? ModuleSettings.LIMIT_AOD_MOVEMENT_RANGE_DEFAULT
+                        : ModuleSettings.limitAodMovementRangeDp(cursor.getInt(aodMovementRangeColumn));
+                int lockDateSinkCol = cursor.getColumnIndex(ModuleSettings.LOCK_DATE_SINK_ENABLED);
+                lockDateSinkEnabled = lockDateSinkCol >= 0 && cursor.getInt(lockDateSinkCol) != 0;
+                int lockDateSinkDpCol = cursor.getColumnIndex(ModuleSettings.LOCK_DATE_SINK_DP);
+                lockDateSinkDp = lockDateSinkDpCol < 0
+                        ? ModuleSettings.LOCK_DATE_SINK_DEFAULT
+                        : ModuleSettings.lockDateSinkDp(cursor.getInt(lockDateSinkDpCol));
+                int lockDateSizeCol = cursor.getColumnIndex(ModuleSettings.LOCK_DATE_TEXT_SIZE_ENABLED);
+                lockDateTextSizeEnabled = lockDateSizeCol >= 0 && cursor.getInt(lockDateSizeCol) != 0;
+                int lockDateSizeSpCol = cursor.getColumnIndex(ModuleSettings.LOCK_DATE_TEXT_SIZE_SP);
+                lockDateTextSizeSp = lockDateSizeSpCol < 0
+                        ? ModuleSettings.LOCK_DATE_TEXT_SIZE_DEFAULT
+                        : ModuleSettings.lockDateTextSizeSp(cursor.getInt(lockDateSizeSpCol));
+                int lockDateWeatherCol = cursor.getColumnIndex(ModuleSettings.LOCK_DATE_WEATHER);
+                lockDateWeatherEnabled = lockDateWeatherCol >= 0 && cursor.getInt(lockDateWeatherCol) != 0;
                 int lockFontColumn = cursor.getColumnIndex(ModuleSettings.LOCK_CLOCK_FONT);
                 lockClockFont = lockFontColumn < 0 ? 0 : Math.max(0, Math.min(ModuleSettings.CLOCK_FONT_NAMES.length - 1, cursor.getInt(lockFontColumn)));
                 int aodFontColumn = cursor.getColumnIndex(ModuleSettings.AOD_CLOCK_FONT);
@@ -4044,6 +4138,20 @@ public final class XposedInit extends XposedModule {
                 addPanelNames = namesColumn >= 0 && cursor.getInt(namesColumn) != 0;
                 int emptyKeepOpenColumn = cursor.getColumnIndex(ModuleSettings.COMBINED_EMPTY_SHADE_KEEP_OPEN);
                 combinedEmptyShadeKeepOpenEnabled = emptyKeepOpenColumn >= 0 && cursor.getInt(emptyKeepOpenColumn) != 0;
+                int emptyAlwaysCollapsedColumn = cursor.getColumnIndex(ModuleSettings.COMBINED_EMPTY_SHADE_ALWAYS_COLLAPSED);
+                combinedEmptyShadeAlwaysCollapsedEnabled = emptyAlwaysCollapsedColumn >= 0 && cursor.getInt(emptyAlwaysCollapsedColumn) != 0;
+                int emptyShrinkEnabledCol = cursor.getColumnIndex(ModuleSettings.EMPTY_SHADE_SHRINK_FADE_ENABLED);
+                emptyShadeShrinkFadeEnabled = emptyShrinkEnabledCol >= 0 && cursor.getInt(emptyShrinkEnabledCol) != 0;
+                int emptyShrinkPercentCol = cursor.getColumnIndex(ModuleSettings.EMPTY_SHADE_SHRINK_FADE_PERCENT);
+                emptyShadeShrinkFadePercent = emptyShrinkPercentCol < 0
+                        ? ModuleSettings.EMPTY_SHADE_SHRINK_FADE_DEFAULT
+                        : ModuleSettings.emptyShadeShrinkFadePercent(cursor.getInt(emptyShrinkPercentCol));
+                int expandSinkEnabledCol = cursor.getColumnIndex(ModuleSettings.COMBINED_EXPAND_SINK_ENABLED);
+                combinedExpandSinkEnabled = expandSinkEnabledCol >= 0 && cursor.getInt(expandSinkEnabledCol) != 0;
+                int expandSinkDpCol = cursor.getColumnIndex(ModuleSettings.COMBINED_EXPAND_SINK_DP);
+                combinedExpandSinkDp = expandSinkDpCol < 0
+                        ? ModuleSettings.COMBINED_EXPAND_SINK_DEFAULT
+                        : ModuleSettings.combinedExpandSinkDp(cursor.getInt(expandSinkDpCol));
                 int filterSettingsColumn = cursor.getColumnIndex(ModuleSettings.COMBINED_FILTER_SETTINGS);
                 combinedFilterSettingsEnabled = filterSettingsColumn >= 0 && cursor.getInt(filterSettingsColumn) != 0;
                 int homeIconMinimumColumn = cursor.getColumnIndex(ModuleSettings.HOME_ICON_MINIMUM_SIZE);
@@ -4161,6 +4269,9 @@ public final class XposedInit extends XposedModule {
                 launcherIconLabelGapDp = launcherIconLabelGapDpColumn < 0 ? ModuleSettings.LAUNCHER_ICON_LABEL_GAP_DEFAULT
                         : ModuleSettings.launcherIconLabelGapDp(cursor.getInt(launcherIconLabelGapDpColumn));
                 settingsLoaded = true;
+                if (activePseudoTrueToneHooks != null && backgroundThemeContext != null) {
+                    activePseudoTrueToneHooks.attachContext(backgroundThemeContext);
+                }
                 log(Log.INFO, "FlymeMod", "Control center settings loaded: scale=" + scaleEnabled
                         + ", light=" + lightEnabled + ", darken=" + darkenEnabled
                         + ", headsUpWidth=" + headsUpWidthEnabled + ", whiteActive=" + whiteActiveEnabled + ", notificationCorners=" + notificationCustomCornersEnabled
@@ -4171,7 +4282,7 @@ public final class XposedInit extends XposedModule {
                         + ", earphoneNoiseControl=" + earphoneNoiseControlEnabled
                         + ", heyMelodyNoiseControl=" + heyMelodyNoiseControlEnabled
                         + ", brightnessIconAutoToggle=" + brightnessIconAutoToggleEnabled
-                        + ", limitAodMovement=" + limitAodMovementEnabled
+                        + ", limitAodMovement=" + limitAodMovementEnabled + "(" + limitAodMovementRangeDp + "dp)"
                         + ", combinedCollapseFix=" + combinedCollapseFixEnabled
                         + ", combinedPullAnimation=" + combinedPullAnimationEnabled
                         + ", qsTranslationOrigin=" + qsTranslationOriginEnabled
