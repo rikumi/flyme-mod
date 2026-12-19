@@ -25,8 +25,9 @@ import java.util.function.BiConsumer;
 final class SettingsHooks {
     private static final String DISPLAY_MODE_SETTINGS = "com.meizu.settings.display.MzDisplayModeSettings";
     private static final String PSEUDO_TRUE_TONE_TITLE = "屏幕色温（由 Flyme Mod 伪原彩控制）";
+    private static final String SENSOR_TRUE_TONE_TITLE = "屏幕色温（由 Flyme Mod 原彩控制）";
     private volatile boolean hideDisabled;
-    private volatile boolean pseudoTrueTone;
+    private volatile int trueToneMode;
     private ContentObserver observer;
     private ContentObserver colorTempObserver;
     private Context observerContext;
@@ -102,19 +103,22 @@ final class SettingsHooks {
             });
 
             installer.hook(DISPLAY_MODE_SETTINGS, "onProgressChanged", chain -> {
+                Object frag = chain.getThisObject();
+                Context ctx = (Context) contextField.get(frag);
+                boolean active = isTrueToneActive(ctx);
                 boolean fromUser = Boolean.TRUE.equals(chain.getArg(2));
-                if (pseudoTrueTone && fromUser) {
-                    applyDisplayModeUi(chain.getThisObject(), seekbarField, standFlagField, contextField);
+                if (active && fromUser) {
+                    applyDisplayModeUi(frag, seekbarField, standFlagField, contextField);
                     return null;
                 }
-                if (pseudoTrueTone) return null;
+                if (active) return null;
                 return chain.proceed();
             }, SeekBar.class, int.class, boolean.class);
 
             installer.hook(DISPLAY_MODE_SETTINGS, "onOptionsItemSelected", chain -> {
-                if (!pseudoTrueTone) return chain.proceed();
                 Object frag = chain.getThisObject();
                 Context ctx = (Context) contextField.get(frag);
+                if (!isTrueToneActive(ctx)) return chain.proceed();
                 int before = ctx != null
                         ? Settings.System.getInt(ctx.getContentResolver(), "flyme_color_temperature", 0)
                         : 0;
@@ -153,7 +157,7 @@ final class SettingsHooks {
         observerContext.getContentResolver().registerContentObserver(ModuleSettings.URI, false, observer);
         colorTempObserver = new ContentObserver(mainHandler) {
             @Override public void onChange(boolean selfChange) {
-                if (pseudoTrueTone) refreshAllDisplayModeFragments();
+                if (isTrueToneActive(observerContext)) refreshAllDisplayModeFragments();
             }
         };
         observerContext.getContentResolver().registerContentObserver(
@@ -188,7 +192,9 @@ final class SettingsHooks {
                         || title.toString().toLowerCase(java.util.Locale.ROOT).contains("colour temperature")))) {
                     DisplayModeUiState state = displayModeFragments.computeIfAbsent(frag, ignored -> new DisplayModeUiState());
                     state.category = pref;
-                    if (state.originalTitle == null && title != null && !PSEUDO_TRUE_TONE_TITLE.contentEquals(title)) {
+                    if (state.originalTitle == null && title != null
+                            && !PSEUDO_TRUE_TONE_TITLE.contentEquals(title)
+                            && !SENSOR_TRUE_TONE_TITLE.contentEquals(title)) {
                         state.originalTitle = title;
                     }
                     break;
@@ -263,12 +269,16 @@ final class SettingsHooks {
             if (state.category == null && displayModeScreenField != null) {
                 captureColorTempCategory(frag, displayModeScreenField);
             }
-            boolean active = pseudoTrueTone;
+            Context ctx = (Context) contextField.get(frag);
+            boolean active = isTrueToneActive(ctx);
 
             if (state.category != null) {
                 Method setTitle = state.category.getClass().getMethod("setTitle", CharSequence.class);
                 if (active) {
-                    setTitle.invoke(state.category, PSEUDO_TRUE_TONE_TITLE);
+                    String title = trueToneMode == ModuleSettings.TRUE_TONE_SENSOR
+                            ? SENSOR_TRUE_TONE_TITLE
+                            : PSEUDO_TRUE_TONE_TITLE;
+                    setTitle.invoke(state.category, title);
                 } else if (state.originalTitle != null) {
                     setTitle.invoke(state.category, state.originalTitle);
                 }
@@ -276,7 +286,6 @@ final class SettingsHooks {
 
             Object sbObj = seekbarField.get(frag);
             if (sbObj instanceof SeekBar seekBar) {
-                Context ctx = (Context) contextField.get(frag);
                 if (active) {
                     seekBar.setEnabled(false);
                     if (ctx != null) {
@@ -323,13 +332,31 @@ final class SettingsHooks {
         }
     }
 
+    private boolean isTrueToneActive(Context context) {
+        int mode = trueToneMode;
+        if (mode == ModuleSettings.TRUE_TONE_BRIGHTNESS) return true;
+        if (mode == ModuleSettings.TRUE_TONE_SENSOR) {
+            Context target = context != null ? context : observerContext;
+            return target != null && TrueToneSensorSupport.hasColorTempSensor(target);
+        }
+        return false;
+    }
+
     private void read(Context context) {
         try (Cursor cursor = context.getContentResolver().query(ModuleSettings.URI, null, null, null, null)) {
             if (cursor != null && cursor.moveToFirst()) {
                 int column = cursor.getColumnIndex(ModuleSettings.HIDE_DISABLED_APPS);
                 hideDisabled = column >= 0 && cursor.getInt(column) != 0;
-                int trueToneCol = cursor.getColumnIndex(ModuleSettings.PSEUDO_TRUE_TONE);
-                pseudoTrueTone = trueToneCol >= 0 && cursor.getInt(trueToneCol) != 0;
+                int modeCol = cursor.getColumnIndex(ModuleSettings.TRUE_TONE_MODE);
+                if (modeCol >= 0) {
+                    trueToneMode = Math.max(ModuleSettings.TRUE_TONE_OFF,
+                            Math.min(ModuleSettings.TRUE_TONE_SENSOR, cursor.getInt(modeCol)));
+                } else {
+                    int trueToneCol = cursor.getColumnIndex(ModuleSettings.PSEUDO_TRUE_TONE);
+                    trueToneMode = (trueToneCol >= 0 && cursor.getInt(trueToneCol) != 0)
+                            ? ModuleSettings.TRUE_TONE_BRIGHTNESS
+                            : ModuleSettings.TRUE_TONE_OFF;
+                }
             }
         } catch (RuntimeException e) {
             log.accept("Cannot read Settings app preferences", e);

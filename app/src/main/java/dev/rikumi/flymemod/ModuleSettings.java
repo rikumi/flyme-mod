@@ -214,6 +214,15 @@ public final class ModuleSettings {
     public static final String FILE = "control_center";
     public static final String BRIGHTNESS_ICON_AUTO_TOGGLE = "brightness_icon_auto_toggle";
     public static final String PSEUDO_TRUE_TONE = "pseudo_true_tone";
+    public static final String TRUE_TONE_MODE = "true_tone_mode";
+    public static final int TRUE_TONE_OFF = 0;
+    public static final int TRUE_TONE_BRIGHTNESS = 1;
+    public static final int TRUE_TONE_SENSOR = 2;
+    public static int trueToneMode(SharedPreferences preferences) {
+        int raw = preferences.getInt(TRUE_TONE_MODE,
+                preferences.getBoolean(PSEUDO_TRUE_TONE, false) ? TRUE_TONE_BRIGHTNESS : TRUE_TONE_OFF);
+        return Math.max(TRUE_TONE_OFF, Math.min(TRUE_TONE_SENSOR, raw));
+    }
     public static final String EARPHONE_NOISE_CONTROL = "earphone_noise_control";
     public static final String HEYMELODY_NOISE_CONTROL = "heymelody_noise_control";
     public static final String VOLUME_FIRST_FOUR = "volume_first_four_steps";
@@ -549,6 +558,10 @@ public final class ModuleSettings {
         if (!preferences.contains(CONTROL_CENTER_STYLE)) {
             preferences.edit().putInt(CONTROL_CENTER_STYLE,
                     preferences.getBoolean(WHITE_ACTIVE, false) ? 1 : 0).commit();
+        }
+        if (!preferences.contains(TRUE_TONE_MODE)) {
+            preferences.edit().putInt(TRUE_TONE_MODE,
+                    preferences.getBoolean(PSEUDO_TRUE_TONE, false) ? TRUE_TONE_BRIGHTNESS : TRUE_TONE_OFF).commit();
         }
         if (!preferences.contains(SPLIT_NETWORK_CARD)) {
             int oldStyle = preferences.getInt(NETWORK_SPLIT_STYLE, 0);

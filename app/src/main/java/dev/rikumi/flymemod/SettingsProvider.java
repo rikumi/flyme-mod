@@ -13,8 +13,10 @@ public final class SettingsProvider extends ContentProvider {
     private static final String[] QUERY_PACKAGES = {
             "com.android.systemui", "com.meizu.flyme.launcher", "com.android.settings",
             "com.meizu.mstore", "com.meizu.flyme.weather", "com.android.packageinstaller",
-            "com.meizu.media.camera"
+            "com.meizu.media.camera", "com.flyme.systemuieditor"
     };
+    private static volatile String cachedWeatherTemp;
+    private static volatile int cachedWeatherGlyph = LockscreenWeatherSupport.WeatherGlyphDrawable.SUN;
     private final ChargingInputReader chargingInputReader = new ChargingInputReader();
     private final java.util.concurrent.ConcurrentHashMap<Integer, Boolean> allowedQueryUids =
             new java.util.concurrent.ConcurrentHashMap<>();
@@ -56,6 +58,30 @@ public final class SettingsProvider extends ContentProvider {
     }
 
     @Override public android.os.Bundle call(String method, String arg, android.os.Bundle extras) {
+        if (LockscreenWeatherSupport.METHOD_PUT_WEATHER.equals(method)) {
+            if (!isPackageUid(Binder.getCallingUid(), "com.android.systemui", true))
+                throw new SecurityException("Only SystemUI may publish lockscreen weather");
+            if (extras != null) {
+                String temp = extras.getString(LockscreenWeatherSupport.KEY_TEMP);
+                if (temp != null && !temp.isEmpty()) {
+                    cachedWeatherTemp = temp;
+                    cachedWeatherGlyph = extras.getInt(LockscreenWeatherSupport.KEY_GLYPH,
+                            LockscreenWeatherSupport.WeatherGlyphDrawable.SUN);
+                }
+            }
+            return new android.os.Bundle();
+        }
+        if (LockscreenWeatherSupport.METHOD_GET_WEATHER.equals(method)) {
+            if (!isQueryAllowed(Binder.getCallingUid()))
+                throw new SecurityException("Only supported system apps may read lockscreen weather");
+            android.os.Bundle result = new android.os.Bundle();
+            String temp = cachedWeatherTemp;
+            if (temp != null && !temp.isEmpty()) {
+                result.putString(LockscreenWeatherSupport.KEY_TEMP, temp);
+                result.putInt(LockscreenWeatherSupport.KEY_GLYPH, cachedWeatherGlyph);
+            }
+            return result;
+        }
         if (ChargingInfo.METHOD.equals(method)) {
             if (!isPackageUid(Binder.getCallingUid(), "com.android.systemui", true))
                 throw new SecurityException("Only SystemUI may read charging input");
@@ -324,6 +350,7 @@ public final class SettingsProvider extends ContentProvider {
         columns.add(ModuleSettings.LOCK_DATE_TEXT_SIZE_SP);
         columns.add(ModuleSettings.LOCK_DATE_WEATHER);
         columns.add(ModuleSettings.PSEUDO_TRUE_TONE);
+        columns.add(ModuleSettings.TRUE_TONE_MODE);
         columns.add(ModuleSettings.EMPTY_SHADE_SHRINK_FADE_ENABLED);
         columns.add(ModuleSettings.EMPTY_SHADE_SHRINK_FADE_PERCENT);
         columns.add(ModuleSettings.COMBINED_EXPAND_SINK_ENABLED);
@@ -563,7 +590,9 @@ public final class SettingsProvider extends ContentProvider {
         values.add(ModuleSettings.lockDateTextSizeSp(prefs.getInt(
                 ModuleSettings.LOCK_DATE_TEXT_SIZE_SP, ModuleSettings.LOCK_DATE_TEXT_SIZE_DEFAULT)));
         values.add(prefs.getBoolean(ModuleSettings.LOCK_DATE_WEATHER, false) ? 1 : 0);
-        values.add(prefs.getBoolean(ModuleSettings.PSEUDO_TRUE_TONE, false) ? 1 : 0);
+        int trueToneMode = ModuleSettings.trueToneMode(prefs);
+        values.add(trueToneMode != ModuleSettings.TRUE_TONE_OFF ? 1 : 0);
+        values.add(trueToneMode);
         values.add(prefs.getBoolean(ModuleSettings.EMPTY_SHADE_SHRINK_FADE_ENABLED, false) ? 1 : 0);
         values.add(ModuleSettings.emptyShadeShrinkFadePercent(prefs.getInt(
                 ModuleSettings.EMPTY_SHADE_SHRINK_FADE_PERCENT,

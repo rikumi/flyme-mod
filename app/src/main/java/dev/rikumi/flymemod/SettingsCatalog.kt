@@ -198,7 +198,31 @@ internal val SETTINGS_GROUPS: Map<String, List<SettingsGroup>> = mapOf(
         )),
         SettingsGroup("亮度调节设置", listOf(
             SwitchItem(ModuleSettings.BRIGHTNESS_ICON_AUTO_TOGGLE, "允许亮度图标点击切换自动亮度"),
-            SwitchItem(ModuleSettings.PSEUDO_TRUE_TONE, "伪原彩显示"),
+            SelectItem(
+                key = ModuleSettings.TRUE_TONE_MODE,
+                title = "原彩显示实现",
+                options = listOf("关闭", "基于亮度", "基于色温传感器"),
+                values = listOf(
+                    ModuleSettings.TRUE_TONE_OFF,
+                    ModuleSettings.TRUE_TONE_BRIGHTNESS,
+                    ModuleSettings.TRUE_TONE_SENSOR,
+                ),
+                defaultValue = ModuleSettings.TRUE_TONE_OFF,
+                subtitleProvider = { ctx ->
+                    if (TrueToneSensorSupport.hasColorTempSensor(ctx)) null else "当前设备无色温传感器"
+                },
+                disabledIndices = { ctx ->
+                    if (TrueToneSensorSupport.hasColorTempSensor(ctx)) emptySet() else setOf(2)
+                },
+                resolveInitialValue = { prefs, ctx ->
+                    val mode = ModuleSettings.trueToneMode(prefs)
+                    if (mode == ModuleSettings.TRUE_TONE_SENSOR && !TrueToneSensorSupport.hasColorTempSensor(ctx)) {
+                        ModuleSettings.TRUE_TONE_OFF
+                    } else {
+                        mode
+                    }
+                },
+            ),
         )),
         SettingsGroup("音量调节设置", listOf(
             SwitchItem(ModuleSettings.EARPHONE_NOISE_CONTROL, "音量条显示切换降噪模式图标"),

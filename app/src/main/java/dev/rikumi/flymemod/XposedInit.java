@@ -122,7 +122,7 @@ public final class XposedInit extends XposedModule {
     private EarphoneNoiseHooks activeEarphoneNoiseHooks;
     private volatile boolean brightnessIconAutoToggleEnabled;
     private BrightnessAutoToggleHooks activeBrightnessAutoToggleHooks;
-    private volatile boolean pseudoTrueToneEnabled;
+    private volatile int trueToneMode;
     private PseudoTrueToneHooks activePseudoTrueToneHooks;
     private boolean monochromeNotificationActionsEnabled;
     private volatile boolean disableGoogleNotificationSuggestionsEnabled;
@@ -807,12 +807,20 @@ public final class XposedInit extends XposedModule {
             return;
         }
         if("com.flyme.systemuieditor".equals(packageName)) {
+            android.content.SharedPreferences editorPrefs = getRemotePreferences(CameraSettingsBridge.REMOTE_FILE);
             try {
-                new ClockPreviewFontHooks(loader,getRemotePreferences(CameraSettingsBridge.REMOTE_FILE),
+                new ClockPreviewFontHooks(loader, editorPrefs,
                         (message,error) -> log(Log.ERROR,"FlymeMod",message,error)).install(
                         (name,method,hooker,parameters) -> install(loader,name,method,hooker,parameters),this::deoptimize);
             } catch(ReflectiveOperationException | RuntimeException | LinkageError error) {
                 log(Log.ERROR,"FlymeMod","Cannot resolve clock editor preview classes",error);
+            }
+            try {
+                new LockscreenEditorDateHooks(loader, editorPrefs,
+                        (message,error) -> log(Log.ERROR,"FlymeMod",message,error)).install(
+                        (name,method,hooker,parameters) -> install(loader,name,method,hooker,parameters),this::deoptimize);
+            } catch(RuntimeException | LinkageError error) {
+                log(Log.ERROR,"FlymeMod","Cannot resolve lockscreen editor date preview hooks",error);
             }
         }
         if (!"com.android.systemui".equals(packageName)) return;
@@ -1057,12 +1065,12 @@ public final class XposedInit extends XposedModule {
         }
         try {
             activePseudoTrueToneHooks = new PseudoTrueToneHooks(loader, this::loadSettings,
-                    () -> pseudoTrueToneEnabled,
+                    () -> trueToneMode,
                     (message, error) -> log(Log.ERROR, "FlymeMod", message, error));
             activePseudoTrueToneHooks.install(
                     (name, method, hooker, parameters) -> install(loader, name, method, hooker, parameters));
         } catch (RuntimeException | LinkageError e) {
-            log(Log.ERROR, "FlymeMod", "Cannot install pseudo True Tone hooks", e);
+            log(Log.ERROR, "FlymeMod", "Cannot install True Tone hooks", e);
         }
         try {
             activeLockscreenDateHooks = new LockscreenDateHooks(loader, this::loadSettings,
@@ -4117,8 +4125,16 @@ public final class XposedInit extends XposedModule {
                 heyMelodyNoiseControlEnabled=melodyColumn>=0&&cursor.getInt(melodyColumn)!=0;
                 int brightnessAutoToggleColumn = cursor.getColumnIndex(ModuleSettings.BRIGHTNESS_ICON_AUTO_TOGGLE);
                 brightnessIconAutoToggleEnabled = brightnessAutoToggleColumn >= 0 && cursor.getInt(brightnessAutoToggleColumn) != 0;
-                int pseudoTrueToneColumn = cursor.getColumnIndex(ModuleSettings.PSEUDO_TRUE_TONE);
-                pseudoTrueToneEnabled = pseudoTrueToneColumn >= 0 && cursor.getInt(pseudoTrueToneColumn) != 0;
+                int trueToneModeColumn = cursor.getColumnIndex(ModuleSettings.TRUE_TONE_MODE);
+                if (trueToneModeColumn >= 0) {
+                    trueToneMode = Math.max(ModuleSettings.TRUE_TONE_OFF,
+                            Math.min(ModuleSettings.TRUE_TONE_SENSOR, cursor.getInt(trueToneModeColumn)));
+                } else {
+                    int pseudoTrueToneColumn = cursor.getColumnIndex(ModuleSettings.PSEUDO_TRUE_TONE);
+                    trueToneMode = (pseudoTrueToneColumn >= 0 && cursor.getInt(pseudoTrueToneColumn) != 0)
+                            ? ModuleSettings.TRUE_TONE_BRIGHTNESS
+                            : ModuleSettings.TRUE_TONE_OFF;
+                }
                 int volumeStepsColumn = cursor.getColumnIndex(ModuleSettings.VOLUME_FIRST_FOUR);
                 volumeFirstFourMode = volumeStepsColumn < 0 ? 0 : Math.max(0, Math.min(2, cursor.getInt(volumeStepsColumn)));
                 int aodMovementColumn = cursor.getColumnIndex(ModuleSettings.LIMIT_AOD_MOVEMENT);

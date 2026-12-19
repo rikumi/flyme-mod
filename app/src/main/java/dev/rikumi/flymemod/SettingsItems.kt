@@ -1,5 +1,6 @@
 package dev.rikumi.flymemod
 
+import android.content.Context
 import android.content.SharedPreferences
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
@@ -73,6 +74,10 @@ internal data class SelectItem(
     val options: List<String>,
     val values: List<Int> = options.indices.toList(),
     val defaultValue: Int = values.first(),
+    val subtitle: String? = null,
+    val subtitleProvider: ((Context) -> String?)? = null,
+    val disabledIndices: ((Context) -> Set<Int>)? = null,
+    val resolveInitialValue: ((SharedPreferences, Context) -> Int)? = null,
 ) : SettingsItem
 
 internal data class ColorItem(
@@ -236,18 +241,24 @@ private fun SwitchSettingRow(
 private fun SelectSettingRow(item: SelectItem) {
     val context = LocalContext.current
     val preferences = LocalModulePreferences.current
-    val scope = rememberCoroutineScope()
-    var selected by remember(preferences, item.key) {
-        val value = preferences.getInt(item.key, item.defaultValue)
+    val disabledIndices = remember(context, item.key) { item.disabledIndices?.invoke(context).orEmpty() }
+    val subtitle = remember(context, item.key) { item.subtitleProvider?.invoke(context) ?: item.subtitle }
+    var selected by remember(preferences, context, item.key) {
+        val value = item.resolveInitialValue?.invoke(preferences, context)
+            ?: preferences.getInt(item.key, item.defaultValue)
         // 顺序型选项沿用原来的边界截断；字重等非连续取值回退到首项。
-        mutableStateOf(if (item.values == item.options.indices.toList()) value.coerceIn(item.options.indices)
-            else item.values.indexOf(value).coerceAtLeast(0))
+        val index = if (item.values == item.options.indices.toList()) value.coerceIn(item.options.indices)
+            else item.values.indexOf(value).coerceAtLeast(0)
+        mutableStateOf(if (index in disabledIndices) 0 else index)
     }
     FluixDropdownPreference(
         title = item.title,
         options = item.options,
         selected = selected,
+        subtitle = subtitle,
+        disabledIndices = disabledIndices,
         onSelected = {
+            if (it in disabledIndices) return@FluixDropdownPreference
             selected = it
             preferences.edit().putInt(item.key, item.values[it]).apply()
             context.contentResolver.notifyChange(ModuleSettings.URI, null)

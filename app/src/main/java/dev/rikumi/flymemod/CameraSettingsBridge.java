@@ -39,9 +39,15 @@ public final class CameraSettingsBridge extends Application {
                 || ModuleSettings.FINGERPRINT_SUCCESS_HAPTIC.equals(key)
                 || ModuleSettings.REMOVE_FINGERPRINT_ANIMATION.equals(key)
                 || ModuleSettings.LOCK_CLOCK_FONT.equals(key)
+                || ModuleSettings.LOCK_CLOCK_MONOSPACE.equals(key)
                 || ModuleSettings.LOCK_CLOCK_SPACING_ENABLED.equals(key)
                 || ModuleSettings.LOCK_CLOCK_SPACING.equals(key)
                 || ModuleSettings.CLOCK_FONT_WEIGHT.equals(key)
+                || ModuleSettings.LOCK_DATE_SINK_ENABLED.equals(key)
+                || ModuleSettings.LOCK_DATE_SINK_DP.equals(key)
+                || ModuleSettings.LOCK_DATE_TEXT_SIZE_ENABLED.equals(key)
+                || ModuleSettings.LOCK_DATE_TEXT_SIZE_SP.equals(key)
+                || ModuleSettings.LOCK_DATE_WEATHER.equals(key)
                 || ModuleSettings.SETTINGS_HOME_FORCE_GOOGLE.equals(key)
                 || ModuleSettings.PHOTO_PREVIEW_SYSTEM_ROTATION.equals(key)
                 || ModuleSettings.BACK_GESTURE_REMOVE_SMART.equals(key)
@@ -176,9 +182,15 @@ public final class CameraSettingsBridge extends Application {
         desired.put(ModuleSettings.FINGERPRINT_SUCCESS_HAPTIC, local.getBoolean(ModuleSettings.FINGERPRINT_SUCCESS_HAPTIC, false));
         desired.put(ModuleSettings.REMOVE_FINGERPRINT_ANIMATION, local.getBoolean(ModuleSettings.REMOVE_FINGERPRINT_ANIMATION, false));
         desired.put(ModuleSettings.LOCK_CLOCK_FONT, local.getInt(ModuleSettings.LOCK_CLOCK_FONT, 0));
+        desired.put(ModuleSettings.LOCK_CLOCK_MONOSPACE, local.getBoolean(ModuleSettings.LOCK_CLOCK_MONOSPACE, false));
         desired.put(ModuleSettings.LOCK_CLOCK_SPACING_ENABLED, local.getBoolean(ModuleSettings.LOCK_CLOCK_SPACING_ENABLED, false));
         desired.put(ModuleSettings.LOCK_CLOCK_SPACING, local.getInt(ModuleSettings.LOCK_CLOCK_SPACING, 0));
         desired.put(ModuleSettings.CLOCK_FONT_WEIGHT, local.getInt(ModuleSettings.CLOCK_FONT_WEIGHT, 0));
+        desired.put(ModuleSettings.LOCK_DATE_SINK_ENABLED, local.getBoolean(ModuleSettings.LOCK_DATE_SINK_ENABLED, false));
+        desired.put(ModuleSettings.LOCK_DATE_SINK_DP, local.getInt(ModuleSettings.LOCK_DATE_SINK_DP, ModuleSettings.LOCK_DATE_SINK_DEFAULT));
+        desired.put(ModuleSettings.LOCK_DATE_TEXT_SIZE_ENABLED, local.getBoolean(ModuleSettings.LOCK_DATE_TEXT_SIZE_ENABLED, false));
+        desired.put(ModuleSettings.LOCK_DATE_TEXT_SIZE_SP, local.getInt(ModuleSettings.LOCK_DATE_TEXT_SIZE_SP, ModuleSettings.LOCK_DATE_TEXT_SIZE_DEFAULT));
+        desired.put(ModuleSettings.LOCK_DATE_WEATHER, local.getBoolean(ModuleSettings.LOCK_DATE_WEATHER, false));
         desired.put(ModuleSettings.ANDROID_VERSION_KERNEL, local.getBoolean(ModuleSettings.ANDROID_VERSION_KERNEL, false));
         desired.put(ModuleSettings.STATUS_BATTERY_CAPACITY, local.getBoolean(ModuleSettings.STATUS_BATTERY_CAPACITY, false));
         desired.put(ModuleSettings.SETTINGS_HOME_FORCE_GOOGLE, local.getBoolean(ModuleSettings.SETTINGS_HOME_FORCE_GOOGLE, false));

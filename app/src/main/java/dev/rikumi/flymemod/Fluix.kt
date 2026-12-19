@@ -926,15 +926,17 @@ fun FluixItemDivider(modifier: Modifier = Modifier, startInset: Dp = FLUIX_DIVID
 private fun FluixDropdownItem(
     text: String,
     selected: Boolean,
+    enabled: Boolean = true,
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
     val primary = MiuixTheme.colorScheme.primary
     val onSurface = MiuixTheme.colorScheme.onSurface
+    val disabledColor = MiuixTheme.colorScheme.onSurfaceVariantSummary.copy(alpha = 0.42f)
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .clickable { onClick() }
+            .then(if (enabled) Modifier.clickable { onClick() } else Modifier)
             .heightIn(min = 56.dp)
             .padding(horizontal = 16.dp, vertical = 16.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -942,12 +944,16 @@ private fun FluixDropdownItem(
         BasicText(
             text = text,
             style = MiuixTheme.textStyles.body1.copy(
-                color = if (selected) primary else onSurface,
+                color = when {
+                    !enabled -> disabledColor
+                    selected -> primary
+                    else -> onSurface
+                },
             ),
             modifier = Modifier.weight(1f),
         )
         if (selected) {
-            FluixCheckMark(color = primary, modifier = Modifier.size(18.dp))
+            FluixCheckMark(color = if (enabled) primary else disabledColor, modifier = Modifier.size(18.dp))
         }
     }
 }
@@ -958,6 +964,7 @@ internal fun FluixDropdownPreference(
     options: List<String>,
     selected: Int,
     subtitle: String? = null,
+    disabledIndices: Set<Int> = emptySet(),
     onSelected: (Int) -> Unit,
 ) {
     var expanded by remember { mutableStateOf(false) }
@@ -991,9 +998,16 @@ internal fun FluixDropdownPreference(
             ) {
                 options.forEachIndexed { index, option ->
                     if (index > 0) FluixDropdownDivider()
-                    FluixDropdownItem(text = option, selected = index == selected) {
-                        expanded = false
-                        onSelected(index)
+                    val itemEnabled = index !in disabledIndices
+                    FluixDropdownItem(
+                        text = option,
+                        selected = index == selected,
+                        enabled = itemEnabled,
+                    ) {
+                        if (itemEnabled) {
+                            expanded = false
+                            onSelected(index)
+                        }
                     }
                 }
             }
