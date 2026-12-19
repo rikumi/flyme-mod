@@ -21,6 +21,7 @@ import android.view.SoundEffectConstants;
 import android.view.View;
 import android.view.ViewConfiguration;
 import android.view.ViewGroup;
+import android.view.ViewTreeObserver;
 import android.widget.TextView;
 import java.lang.ref.WeakReference;
 import java.lang.reflect.Field;
@@ -109,6 +110,7 @@ final class OutsideSmallTileLabelHooks {
     private final Map<ViewGroup, GridLayoutState> gridStates = new WeakHashMap<>();
     private final Map<ViewGroup, EditPanelState> panelStates = new WeakHashMap<>();
     private final Map<ViewGroup, OutsideLabelsDrawable> overlays = new WeakHashMap<>();
+    private final Map<ViewGroup, OverlaySync> overlaySyncs = new WeakHashMap<>();
     private final Map<ViewGroup, OutsideLabelTouchListener> touchListeners = new WeakHashMap<>();
     private final Map<ViewGroup, Float> expansionFades = new WeakHashMap<>();
     private final Map<View, Boolean> suppressedSquares = new WeakHashMap<>();
@@ -747,6 +749,10 @@ final class OutsideSmallTileLabelHooks {
                 host.getOverlay().remove(drawable);
                 overlays.remove(host);
             }
+            OverlaySync sync = overlaySyncs.remove(host);
+            if (sync != null) {
+                sync.detach();
+            }
             OutsideLabelTouchListener listener = touchListeners.remove(host);
             if (listener != null) {
                 host.setOnTouchListener(null);
@@ -757,6 +763,16 @@ final class OutsideSmallTileLabelHooks {
             drawable = new OutsideLabelsDrawable(host);
             overlays.put(host, drawable);
             host.getOverlay().add(drawable);
+        }
+        if (gridClass.isInstance(host)) {
+            OverlaySync sync = overlaySyncs.get(host);
+            if (sync == null) {
+                sync = new OverlaySync(host);
+                overlaySyncs.put(host, sync);
+                sync.attach();
+            } else {
+                sync.reset();
+            }
         }
         if (gridClass.isInstance(host) && !touchListeners.containsKey(host)) {
             OutsideLabelTouchListener listener = new OutsideLabelTouchListener(host);
@@ -825,6 +841,124 @@ final class OutsideSmallTileLabelHooks {
             if (editPanelClass.isInstance(host)) return panelMarginH.getInt(host);
         } catch (IllegalAccessException ignored) {}
         return Math.round(16f * host.getResources().getDisplayMetrics().density);
+    }
+
+    private final class OverlaySync implements View.OnAttachStateChangeListener, ViewTreeObserver.OnPreDrawListener {
+        private final WeakReference<ViewGroup> hostRef;
+        private ViewTreeObserver observer;
+        private long lastHash;
+        private int lastCount = -1;
+
+        OverlaySync(ViewGroup host) {
+            this.hostRef = new WeakReference<>(host);
+        }
+
+        void attach() {
+            ViewGroup host = hostRef.get();
+            if (host == null) return;
+            host.addOnAttachStateChangeListener(this);
+            if (host.isAttachedToWindow()) bindObserver(host);
+        }
+
+        void detach() {
+            unbindObserver();
+            ViewGroup host = hostRef.get();
+            if (host != null) host.removeOnAttachStateChangeListener(this);
+            lastCount = -1;
+        }
+
+        void reset() {
+            lastCount = -1;
+        }
+
+        private void bindObserver(View view) {
+            ViewTreeObserver vto = view.getViewTreeObserver();
+            if (observer == vto && observer != null && observer.isAlive()) return;
+            unbindObserver();
+            if (vto != null && vto.isAlive()) {
+                observer = vto;
+                vto.addOnPreDrawListener(this);
+            }
+        }
+
+        private void unbindObserver() {
+            if (observer != null && observer.isAlive()) {
+                observer.removeOnPreDrawListener(this);
+            }
+            observer = null;
+        }
+
+        @Override
+        public void onViewAttachedToWindow(View v) {
+            lastCount = -1;
+            bindObserver(v);
+        }
+
+        @Override
+        public void onViewDetachedFromWindow(View v) {
+            unbindObserver();
+            lastCount = -1;
+        }
+
+        @Override
+        public boolean onPreDraw() {
+            ViewGroup host = hostRef.get();
+            if (host == null || !enabled.getAsBoolean() || !host.isShown()) return true;
+            GridLayoutState state = gridStates.get(host);
+            OutsideLabelsDrawable drawable = overlays.get(host);
+            if (state == null || drawable == null || state.outsideChildren.isEmpty()) return true;
+            long hash = 0xcbf29ce484222325L;
+            int count = 0;
+            Set<View> outside = state.outsideChildren;
+            int childCount = host.getChildCount();
+            for (int i = 0; i < childCount; i++) {
+                View child = host.getChildAt(i);
+                if (child == null || !outside.contains(child)) continue;
+                count++;
+                hash = mix(hash, child.getVisibility());
+                if (child.getVisibility() != View.VISIBLE) continue;
+                hash = mix(hash, child.getLeft());
+                hash = mix(hash, child.getTop());
+                hash = mix(hash, child.getWidth());
+                hash = mix(hash, child.getHeight());
+                hash = mixFloat(hash, child.getTranslationX());
+                hash = mixFloat(hash, child.getTranslationY());
+                hash = mixFloat(hash, child.getScaleX());
+                hash = mixFloat(hash, child.getScaleY());
+                hash = mixFloat(hash, child.getPivotX());
+                hash = mixFloat(hash, child.getPivotY());
+                hash = mixFloat(hash, child.getAlpha());
+                View square = findSquareTile(child);
+                if (square != null && square != child) {
+                    for (View cur = square; cur != null && cur != child;
+                         cur = cur.getParent() instanceof View p ? p : null) {
+                        hash = mix(hash, cur.getLeft());
+                        hash = mix(hash, cur.getTop());
+                        hash = mixFloat(hash, cur.getTranslationX());
+                        hash = mixFloat(hash, cur.getTranslationY());
+                    }
+                    hash = mixFloat(hash, square.getScaleX());
+                    hash = mixFloat(hash, square.getScaleY());
+                    hash = mixFloat(hash, square.getPivotX());
+                    hash = mixFloat(hash, square.getPivotY());
+                    hash = mixFloat(hash, square.getAlpha());
+                }
+            }
+            if (count != lastCount || hash != lastHash) {
+                lastCount = count;
+                lastHash = hash;
+                drawable.invalidateSelf();
+            }
+            return true;
+        }
+
+        private long mix(long hash, int value) {
+            return (hash ^ (value & 0xffffffffL)) * 0x100000001b3L;
+        }
+
+        private long mixFloat(long hash, float value) {
+            return mix(hash, Float.floatToIntBits(value == 0f ? 0f : value));
+        }
     }
 
     private final class OutsideLabelsDrawable extends Drawable {
