@@ -15,6 +15,7 @@ import java.util.WeakHashMap;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
+import java.util.function.IntSupplier;
 
 @SuppressLint({"PrivateApi", "BlockedPrivateApi", "DiscouragedPrivateApi"})
 final class AodMovementHooks {
@@ -36,10 +37,16 @@ final class AodMovementHooks {
 
     private final Consumer<Context> settings;
     private final BooleanSupplier enabled;
+    private final IntSupplier rangeDp;
     private final Consumer<String> trace;
     private final Set<String> reported = new HashSet<>();
     private final ThreadLocal<View> layout = new ThreadLocal<>();
     private final Map<View, Position> positions = new WeakHashMap<>();
+    private final MappedAxis interactorAxis = new MappedAxis();
+    private final MappedAxis viewModelXAxis = new MappedAxis();
+    private final MappedAxis viewModelYAxis = new MappedAxis();
+    private final MappedAxis binderXAxis = new MappedAxis();
+    private final MappedAxis binderYAxis = new MappedAxis();
 
     private volatile Context cachedContext;
 
@@ -56,14 +63,16 @@ final class AodMovementHooks {
     private Method lockscreenTop, selfLockscreenState;
     private Class<?> selfData, resourceState, photoData;
 
-    private Field centralContextField, centralAodPositionField;
+    private Field centralContextField;
     private Field interactorContextField;
     private Class<?> clockViewModelClass;
     private Field clockViewModelContextField;
 
-    AodMovementHooks(ClassLoader loader, Consumer<Context> settings, BooleanSupplier enabled, Consumer<String> trace) {
+    AodMovementHooks(ClassLoader loader, Consumer<Context> settings, BooleanSupplier enabled,
+            IntSupplier rangeDp, Consumer<String> trace) {
         this.settings = settings;
         this.enabled = enabled;
+        this.rangeDp = rangeDp;
         this.trace = trace;
 
         authController = tryLoadClass(loader, "com.android.systemui.biometrics.AuthController");
@@ -131,7 +140,6 @@ final class AodMovementHooks {
         Class<?> central = tryLoadClass(loader, CENTRAL_SURFACES);
         if (central != null) {
             centralContextField = findField(central, "mContext");
-            centralAodPositionField = findField(central, "mAODPosition");
         }
         Class<?> interactor = tryLoadClass(loader, AOD_INTERACTOR);
         if (interactor != null) {
@@ -167,10 +175,13 @@ final class AodMovementHooks {
                 Object result = chain.proceed();
                 int range = rangePx(ctx);
 
-                x.setInt(data, clamp(x.getInt(data), range));
-                y.setInt(data, clamp(y.getInt(data), range));
+                int rawX = x.getInt(data);
+                int rawY = y.getInt(data);
+                x.setInt(data, binderXAxis.map(rawX, range));
+                y.setInt(data, binderYAxis.map(rawY, range));
                 if (needsReport("binder")) {
-                    report("binder", "style=" + chain.getArg(0) + ", offset=" + x.getInt(data) + "," + y.getInt(data));
+                    report("binder", "style=" + chain.getArg(0) + ", input=" + rawX + "," + rawY
+                            + ", offset=" + x.getInt(data) + "," + y.getInt(data));
                 }
                 return result;
             }, int.class, int.class, authController, boolean.class);
@@ -185,14 +196,17 @@ final class AodMovementHooks {
                 if (ctx != null) settings.accept(ctx);
                 if (!enabled.getAsBoolean() || ctx == null) return chain.proceed();
                 int raw = (Integer) chain.getArg(0);
-                if (raw == 0) return chain.proceed();
-                int range = rangePx(ctx);
-                int clamped = clamp(raw, range);
-                if (needsReport("interactor")) {
-                    report("interactor", "range=" + range + "px, input=" + raw + ", output=" + clamped);
+                if (raw == 0) {
+                    interactorAxis.reset();
+                    return chain.proceed();
                 }
-                if (clamped == raw) return chain.proceed();
-                return chain.proceed(new Object[]{clamped});
+                int range = rangePx(ctx);
+                int mapped = interactorAxis.map(raw, range);
+                if (needsReport("interactor")) {
+                    report("interactor", "range=" + range + "px, input=" + raw + ", output=" + mapped);
+                }
+                if (mapped == raw) return chain.proceed();
+                return chain.proceed(new Object[]{mapped});
             }, int.class);
             deoptimizeCallers(interactorClass, deoptimizer);
             deoptimizeClassTree(loader, AOD_INTERACTOR + "$special$$inlined$combine$1", 6, deoptimizer);
@@ -201,32 +215,14 @@ final class AodMovementHooks {
         Class<?> centralClass = tryLoadClass(loader, CENTRAL_SURFACES);
         if (centralClass != null && findDeclaredMethod(centralClass, "refreshAODDelay", boolean.class) != null) {
             installer.hook(CENTRAL_SURFACES, "refreshAODDelay", chain -> {
-                Object self = chain.getThisObject();
-                Context ctx = resolveContext(self, centralContextField);
+                Context ctx = resolveContext(chain.getThisObject(), centralContextField);
                 if (ctx != null) settings.accept(ctx);
-                Object result = chain.proceed();
-                if (!enabled.getAsBoolean() || ctx == null || centralAodPositionField == null) {
-                    return result;
-                }
-                try {
-                    int raw = centralAodPositionField.getInt(self);
-                    if (raw != 0) {
-                        int range = rangePx(ctx);
-                        int clamped = clamp(raw, range);
-                        if (clamped != raw) {
-                            centralAodPositionField.setInt(self, clamped);
-                            if (needsReport("central-refresh")) {
-                                report("central-refresh", "range=" + range + "px, input=" + raw + ", output=" + clamped);
-                            }
-                        }
-                    }
-                } catch (ReflectiveOperationException ignored) {}
-                return result;
+                return chain.proceed();
             }, boolean.class);
             deoptimizeCallers(centralClass, deoptimizer);
         }
 
-        // New clock AOD path: clamp ClockContainerViewModel#updateNewClockAodPosition(int, int) directly
+        // New clock AOD path: remap ClockContainerViewModel#updateNewClockAodPosition(int, int) directly
         // so callers cannot bypass ClockContainerViewBinderData#calculateBurnInOffset via inlining or alternate updates.
         if (clockViewModelClass != null) {
             Method updateNewClock = findDeclaredMethod(clockViewModelClass, "updateNewClockAodPosition", int.class, int.class);
@@ -237,16 +233,20 @@ final class AodMovementHooks {
                     if (!enabled.getAsBoolean() || ctx == null) return chain.proceed();
                     int rawX = (Integer) chain.getArg(0);
                     int rawY = (Integer) chain.getArg(1);
-                    if (rawX == 0 && rawY == 0) return chain.proceed();
+                    if (rawX == 0 && rawY == 0) {
+                        viewModelXAxis.reset();
+                        viewModelYAxis.reset();
+                        return chain.proceed();
+                    }
                     int range = rangePx(ctx);
-                    int clampedX = rawX == 0 ? 0 : clamp(rawX, range);
-                    int clampedY = rawY == 0 ? 0 : clamp(rawY, range);
+                    int mappedX = viewModelXAxis.map(rawX, range);
+                    int mappedY = viewModelYAxis.map(rawY, range);
                     if (needsReport("clock-viewmodel")) {
                         report("clock-viewmodel", "range=" + range + "px, input=" + rawX + "," + rawY
-                                + ", output=" + clampedX + "," + clampedY);
+                                + ", output=" + mappedX + "," + mappedY);
                     }
-                    if (clampedX == rawX && clampedY == rawY) return chain.proceed();
-                    return chain.proceed(new Object[]{clampedX, clampedY});
+                    if (mappedX == rawX && mappedY == rawY) return chain.proceed();
+                    return chain.proceed(new Object[]{mappedX, mappedY});
                 }, int.class, int.class);
             }
             deoptimizeCallers(clockViewModelClass, deoptimizer);
@@ -557,17 +557,68 @@ final class AodMovementHooks {
         return null;
     }
 
-    private static int rangePx(Context context) {
-        // Floor prevents rounding to an offset larger than 10dp on fractional densities.
-        return Math.max(0, (int) (10f * context.getResources().getDisplayMetrics().density));
+    private int rangePx(Context context) {
+        // Floor prevents rounding to an offset larger than the configured dp limit on fractional densities.
+        int dp = ModuleSettings.limitAodMovementRangeDp(rangeDp.getAsInt());
+        return Math.max(0, (int) (dp * context.getResources().getDisplayMetrics().density));
     }
 
     static int randomOffset(int range) {
         return ThreadLocalRandom.current().nextInt(-range, range + 1);
     }
 
+    private static int nextDistinctOffset(int range, Integer previous) {
+        if (range <= 0) return 0;
+        int value = randomOffset(range);
+        if (previous != null) {
+            int minDelta = Math.max(1, range / 4);
+            for (int attempt = 0; attempt < 8 && (value == previous || Math.abs(value - previous) < minDelta); attempt++) {
+                value = randomOffset(range);
+            }
+            if (value == previous) {
+                value = previous > 0 ? -range : range;
+            }
+        }
+        return value;
+    }
+
     private static int clamp(int offset, int range) {
         return Math.max(-range, Math.min(range, offset));
+    }
+
+    private static final class MappedAxis {
+        private boolean hasLast;
+        private int lastRaw;
+        private int lastRange;
+        private int lastMapped;
+
+        synchronized void reset() {
+            hasLast = false;
+        }
+
+        synchronized int map(int raw, int range) {
+            if (raw == 0) {
+                hasLast = false;
+                return 0;
+            }
+            if (range <= 0) return 0;
+            if (Math.abs(raw) <= range) {
+                hasLast = true;
+                lastRaw = raw;
+                lastRange = range;
+                lastMapped = raw;
+                return raw;
+            }
+            if (hasLast && lastRaw == raw && lastRange == range) {
+                return lastMapped;
+            }
+            int next = nextDistinctOffset(range, hasLast ? lastMapped : null);
+            hasLast = true;
+            lastRaw = raw;
+            lastRange = range;
+            lastMapped = next;
+            return next;
+        }
     }
 
     private static final class Position {
