@@ -38,8 +38,8 @@ final class CombinedShadeAnimationHooks {
     private final ThreadLocal<Boolean> writingTranslation = new ThreadLocal<>();
     private final MergedShadeTranslation fastTranslation;
     private final Field view, qs, interactor, fraction, closedOnDown, filter, expand, collapse;
-    private final Field initialY, pointer, touchSlop, flinging, legacyImpl;
-    private final Method tracking, closing, maxHeight, alpha, getQs, getContainer, translation;
+    private final Field initialY, pointer, touchSlop, flinging, legacyImpl, qsConflicting;
+    private final Method tracking, closing, maxHeight, alpha, getQs, getContainer, translation, qsSetTracking;
     private final Method expandEnabled, flowValue, damping;
     private final Method instantCollapse, cancelSpring;
     private final Method eventTouchSlop;
@@ -73,6 +73,11 @@ final class CombinedShadeAnimationHooks {
         pointer = field(panel, "mTrackingPointer");
         touchSlop = field(panel, "mTouchSlop");
         flinging = optionalField(panel, "mIsFlinging");
+        qsConflicting = optionalField(quickSettings, "mConflictingExpansionGesture");
+        Method setQsTrackingMethod = null;
+        try { setQsTrackingMethod = method(quickSettings, "setTracking", boolean.class); }
+        catch (ReflectiveOperationException ignored) {}
+        qsSetTracking = setQsTrackingMethod;
         Field legImpl = null;
         try {
             legImpl = field(loader.loadClass("com.flyme.systemui.qs.MzQSFragmentLegacy"), "mQsImpl");
@@ -187,6 +192,11 @@ final class CombinedShadeAnimationHooks {
             Object panel = chain.getThisObject();
             settings.accept(((View) view.get(panel)).getContext());
             MotionEvent event = touchEvent.get();
+            if (isCombined(panel) && !filter.getBoolean(panel)
+                    && secondaryOwner.test(qs.get(panel))) {
+                // Keep the shade open when this touch belongs to secondary QS expansion/collapse.
+                return true;
+            }
             if (!originFix.getAsBoolean() || !(Boolean) tracking.invoke(panel)
                     || !isCombined(panel) || filter.getBoolean(panel)
                     || (event != null && event.getActionMasked() == MotionEvent.ACTION_CANCEL)) {
@@ -195,9 +205,24 @@ final class CombinedShadeAnimationHooks {
             float threshold = event == null ? touchSlop.getInt(panel)
                     : ((Number) eventTouchSlop.invoke(panel, event)).floatValue();
             float distance = ((Number) chain.getArg(3)).floatValue() - initialY.getFloat(panel);
+            if (!closedOnDown.getBoolean(panel)) {
+                float vel = ((Number) chain.getArg(0)).floatValue();
+                // When already open, downward motion (secondary pull) must never collapse the panel;
+                // upward dismissal falls through to the original drag/velocity logic.
+                if (distance > 0f || vel >= 0f) return true;
+                return chain.proceed();
+            }
             // This is the physical drag, before the 56dp visual origin compensation.
             return expandsFromDrag(distance, threshold);
         }, float.class, float.class, float.class, float.class);
+        installer.hook(PANEL, "onEmptySpaceClick", chain -> {
+            Object panel = chain.getThisObject();
+            if (isCombined(panel) && !filter.getBoolean(panel)
+                    && secondaryOwner.test(qs.get(panel))) {
+                return null;
+            }
+            return chain.proceed();
+        }, float.class, float.class);
         installer.hook(PANEL + "$TouchHandler", "handleTouch", chain -> {
             MotionEvent previous = touchEvent.get();
             touchEvent.set((MotionEvent) chain.getArg(0));
@@ -209,13 +234,21 @@ final class CombinedShadeAnimationHooks {
             }
         }, MotionEvent.class);
         installer.hook(QS, "handleTouch", chain -> {
-            if (secondaryOwner.test(chain.getThisObject())) return chain.proceed();
-            Gesture gesture = gestures.get(chain.getThisObject());
+            Object quickSettings = chain.getThisObject();
+            if (secondaryOwner.test(quickSettings)) return chain.proceed();
+            Gesture gesture = gestures.get(quickSettings);
             Object panel = gesture == null ? null : gesture.panel.get();
             // A reversed panel-dismissal drag belongs to the panel, not the second QS pull.
             if (enabled.getAsBoolean() && gesture != null && gesture.dismissal
                     && !gesture.released && panel != null && (Boolean) tracking.invoke(panel)
-                    && isCombined(panel) && !filter.getBoolean(panel)) return false;
+                    && isCombined(panel) && !filter.getBoolean(panel)) {
+                MotionEvent ev = (MotionEvent) chain.getArg(0);
+                int action = ev != null ? ev.getActionMasked() : -1;
+                if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+                    clearQsTrackingState(quickSettings);
+                }
+                return false;
+            }
             return chain.proceed();
         }, MotionEvent.class, boolean.class, boolean.class);
         installer.hook(PANEL, "onHeightUpdated", chain -> {
@@ -568,6 +601,14 @@ final class CombinedShadeAnimationHooks {
         return Boolean.TRUE.equals(flowValue.invoke(expandEnabled.invoke(interactor.get(panel))));
     }
 
+    private void clearQsTrackingState(Object quickSettings) {
+        if (quickSettings == null) return;
+        try {
+            if (qsConflicting != null) qsConflicting.setBoolean(quickSettings, false);
+            if (qsSetTracking != null) qsSetTracking.invoke(quickSettings, false);
+        } catch (ReflectiveOperationException | RuntimeException ignored) {}
+    }
+
     private void resetIfCollapsed(Object panel) throws ReflectiveOperationException {
         settings.accept(((View) view.get(panel)).getContext());
         if (enabled.getAsBoolean() && fraction.getFloat(panel) <= 0f && isCombined(panel)
@@ -596,6 +637,7 @@ final class CombinedShadeAnimationHooks {
         cancel(expand, panel);
         cancel(collapse, panel);
         stopSpring(quickSettings);
+        clearQsTrackingState(quickSettings);
         snapTranslation(quickSettings, 0f);
         if (getQs.invoke(quickSettings) != null && getContainer.invoke(quickSettings) != null) {
             snapAlphaSmoother(panel, 0f);

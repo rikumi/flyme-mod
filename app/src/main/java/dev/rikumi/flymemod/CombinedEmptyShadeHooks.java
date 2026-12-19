@@ -23,8 +23,9 @@ final class CombinedEmptyShadeHooks {
     private final Method dependencyGet, centralForUtil, panelForSurfaces, isCombinedMode, modeValue, flingQs, notifCount;
     private final Field expandedFraction, expandedHeight, barState, panelView, shadeInteractor, qsController;
     private final Field stackController, closeHandler, closeRunnable, notifStats, stackView, clearInProgress, mediaDismiss;
-    private final Field expansionAnimator, animatorExpand, qsBarState, qsShadeInteractor, qsPanelView;
-    private final Method fullyExpanded, tracking, cancelExpansion, setExpandImmediate;
+    private final Field expansionAnimator, animatorExpand, qsBarState, qsShadeInteractor, qsPanelView, qsExpansionHeight;
+    private final Field qsCollapsedToMin, qsFullyCollapsedToMin;
+    private final Method fullyExpanded, expanded, tracking, cancelExpansion, setExpandImmediate;
     private final Method getMinExpansionHeight, setExpansionHeight, isFullyCollapsed;
     private final Method stackAnimating, requestChildrenUpdate;
     private final Field keyguardMediaController, mediaHost;
@@ -75,7 +76,11 @@ final class CombinedEmptyShadeHooks {
         qsBarState = qsControllerClass.getField("mBarState");
         qsShadeInteractor = qsControllerClass.getField("mShadeInteractor");
         qsPanelView = qsControllerClass.getField("mPanelView");
+        qsExpansionHeight = qsControllerClass.getField("mExpansionHeight");
+        qsCollapsedToMin = optionalField(qsControllerClass, "mIsCollapsedToMin");
+        qsFullyCollapsedToMin = optionalField(qsControllerClass, "mIsFullyCollapsedToMin");
         fullyExpanded = qsControllerClass.getMethod("getFullyExpanded");
+        expanded = qsControllerClass.getMethod("getExpanded");
         tracking = qsControllerClass.getMethod("isTracking");
         cancelExpansion = qsControllerClass.getMethod("cancelExpansionAnimation");
         setExpandImmediate = qsControllerClass.getMethod("setExpandImmediate", boolean.class);
@@ -253,6 +258,25 @@ final class CombinedEmptyShadeHooks {
             }
             return chain.proceed();
         });
+
+        // Ensure first secondary pull-down after SystemUI restart starts from the real collapsed
+        // minimum height rather than stale 0f left before the first layout pass. Do NOT touch
+        // the full-screen notification list state (mIsCollapsedToMin / mQsMinCollapsedExpansionHeight).
+        installer.hook(QS, "handleTouch", chain -> {
+            Object qs = chain.getThisObject();
+            android.view.MotionEvent ev = (android.view.MotionEvent) chain.getArg(0);
+            if (ev != null && ev.getActionMasked() == android.view.MotionEvent.ACTION_DOWN
+                    && alwaysCollapsedEnabled.getAsBoolean() && isCombinedQs(qs)
+                    && !Boolean.TRUE.equals(expanded.invoke(qs))
+                    && !isCollapsedToMin(qs)) {
+                float min = ((Number) getMinExpansionHeight.invoke(qs)).floatValue();
+                float cur = qsExpansionHeight.getFloat(qs);
+                if (min > 0f && cur <= 0.5f) {
+                    setExpansionHeight.invoke(qs, min);
+                }
+            }
+            return chain.proceed();
+        }, android.view.MotionEvent.class, boolean.class, boolean.class);
     }
 
     private boolean shouldAutoExpandOnEmpty() {
@@ -276,6 +300,24 @@ final class CombinedEmptyShadeHooks {
             return interactor != null && Boolean.TRUE.equals(modeValue.invoke(isCombinedMode.invoke(interactor)));
         } catch (ReflectiveOperationException | RuntimeException e) {
             return false;
+        }
+    }
+
+    private boolean isCollapsedToMin(Object qs) {
+        try {
+            if (qsCollapsedToMin != null && qsCollapsedToMin.getBoolean(qs)) return true;
+            if (qsFullyCollapsedToMin != null && qsFullyCollapsedToMin.getBoolean(qs)) return true;
+        } catch (IllegalAccessException ignored) {}
+        return false;
+    }
+
+    private static Field optionalField(Class<?> type, String name) {
+        try {
+            Field f = type.getDeclaredField(name);
+            f.setAccessible(true);
+            return f;
+        } catch (NoSuchFieldException ignored) {
+            return null;
         }
     }
 
