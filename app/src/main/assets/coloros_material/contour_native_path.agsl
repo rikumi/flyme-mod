@@ -8,10 +8,24 @@ uniform float u_weight;
 uniform float u_fadeDistance;
 uniform float u_edgeArray[16];
 uniform float u_shadowArray[16];
+uniform float u_liquidGlass;
 
 float RBox(float2 p, float2 b, float r) {
     float2 q = abs(p) - b + r;
     return min(max(q.x, q.y), 0.0) + length(max(q, 0.0)) - r;
+}
+
+float circleMap(float x) {
+    return 1.0 - sqrt(max(0.0, 1.0 - x * x));
+}
+
+float2 gradRBox(float2 p, float2 b, float r) {
+    float2 s = float2(p.x < 0.0 ? -1.0 : 1.0, p.y < 0.0 ? -1.0 : 1.0);
+    float2 q = abs(p) - b + r;
+    if (q.x > 0.0 && q.y > 0.0) {
+        return normalize(max(q, float2(EPS))) * s;
+    }
+    return (q.x > q.y ? float2(1.0, 0.0) : float2(0.0, 1.0)) * s;
 }
 
 float getDis(float2 pos, float2 halfsize) {
@@ -137,9 +151,34 @@ half4 main(float2 coords) {
 
     float edgeAlpha = computeEdgeAlpha(pos, halfSize, edgeD);
     float shadowAlpha = computeShadowAlpha(coords, pos, halfSize, corner, shapeD);
-    float totalAlpha = clamp(edgeAlpha + shadowAlpha, 0.0, 1.0);
     float3 edgeColor = float3(u_edgeArray[0], u_edgeArray[1], u_edgeArray[2]);
     float3 shadowColor = float3(u_shadowArray[0], u_shadowArray[1], u_shadowArray[2]);
+    if (u_liquidGlass > 0.5) {
+        float rimWidth = max(u_edgeArray[4], u_edgeArray[6]);
+        float lensBand = max(min(rimWidth * 2.2, maskDepth * 0.90), 1.0);
+        float t = clamp(1.0 + edgeD / lensBand, 0.0, 1.0);
+        float bend = circleMap(t);
+        float2 n = gradRBox(pos, halfSize, corner);
+        float dispShift = rimWidth * 0.55 * bend;
+        float edgeR = computeEdgeAlpha(pos, halfSize, min(edgeD + dispShift, 0.0));
+        float edgeB = computeEdgeAlpha(pos, halfSize, edgeD - dispShift);
+        float tone = clamp((u_edgeArray[7] + u_edgeArray[8]) * 2.5, 0.45, 1.0);
+        float cornerCurv = 0.45 + 0.55 * min(1.0, abs(n.x * n.y) * 2.0);
+        float diagLight = abs(dot(n, normalize(float2(-0.72, -0.69))));
+        float caustic = pow(bend, 2.6) * (0.10 + 0.26 * diagLight) * cornerCurv * tone;
+        float coreSpec = pow(bend, 5.0) * (0.08 + 0.22 * diagLight) * tone;
+        float3 glassPremul = float3(
+            edgeR * 1.15 + caustic * 0.45 + coreSpec * 1.08,
+            edgeAlpha * 1.02 + caustic * 0.48 + coreSpec * 1.00,
+            edgeB * 1.18 + caustic * 0.62 + coreSpec * 1.12
+        ) * edgeColor;
+        float3 shadowPremul = shadowColor * (shadowAlpha * 0.85);
+        float3 premulRgb = clamp(glassPremul + shadowPremul, 0.0, 1.0);
+        float glassAlpha = clamp(max(max(glassPremul.r, glassPremul.g), glassPremul.b) + shadowAlpha * 0.85, 0.0, 1.0);
+        premulRgb = min(premulRgb, float3(glassAlpha));
+        return half4(premulRgb * antiAliasing, glassAlpha * antiAliasing);
+    }
+    float totalAlpha = clamp(edgeAlpha + shadowAlpha, 0.0, 1.0);
     float3 rgb = totalAlpha > EPS
             ? (edgeColor * edgeAlpha + shadowColor * shadowAlpha) / max(edgeAlpha + shadowAlpha, EPS)
             : edgeColor;

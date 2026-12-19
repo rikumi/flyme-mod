@@ -14,7 +14,9 @@ internal object OneClickPreset {
 
         // Contour switches are left disabled by default.
         ModuleSettings.TILES_CONTOUR,
+        ModuleSettings.EXPERIMENTAL_LIQUID_GLASS,
         ModuleSettings.NOTIFICATION_CONTOUR,
+        ModuleSettings.NOTIFICATION_EXPERIMENTAL_LIQUID_GLASS,
         ModuleSettings.ICON_CONTOUR,
         ModuleSettings.MENU_CONTOUR,
         ModuleSettings.WIDGET_CONTOUR,
@@ -132,6 +134,7 @@ internal object OneClickPreset {
         ModuleSettings.NOTIFICATION_LIGHT_OPACITY_LIGHT to 70,
         ModuleSettings.NOTIFICATION_LIGHT_OPACITY_DARK to 10,
         ModuleSettings.BLUR_RADIUS to 15,
+        ModuleSettings.NOTIFICATION_BLUR_RADIUS to ModuleSettings.NOTIFICATION_BLUR_DEFAULT,
         ModuleSettings.STATUS_BAR_CLOCK_FONT to 2,
         ModuleSettings.STATUS_BAR_CLOCK_SPACING to 0,
         ModuleSettings.STATUS_BAR_CLOCK_WEIGHT to 0,

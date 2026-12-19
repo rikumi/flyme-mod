@@ -285,21 +285,26 @@ final class LauncherContourHooks {
         Context ctx = host.getContext().getApplicationContext(); settings.accept(ctx);
         observer = new ContentObserver(new Handler(Looper.getMainLooper())) {
             @Override public void onChange(boolean selfChange) {
-                settings.accept(ctx); masks.clear(); nextMaskScan.clear(); iconMasks.clear();
-                for (View view : new ArrayList<>(hosts)) if (view != null) {
-                    if (arrow.getDeclaringClass().isInstance(view)) {
-                        try {
-                            suppressArrow(view, false);
-                            if (menuPillHooks != null) menuPillHooks.syncPopup(view);
-                            if (view.isAttachedToWindow()) reorient.invoke(view);
-                        }
-                        catch (ReflectiveOperationException e) { report(view, e); }
-                    }
-                    view.invalidate();
-                }
+                settings.accept(ctx);
+                refresh();
             }
         };
         ctx.getContentResolver().registerContentObserver(ModuleSettings.URI, false, observer);
+    }
+
+    void refresh() {
+        masks.clear(); nextMaskScan.clear(); iconMasks.clear();
+        for (View view : new ArrayList<>(hosts)) if (view != null) {
+            if (arrow.getDeclaringClass().isInstance(view)) {
+                try {
+                    suppressArrow(view, false);
+                    if (menuPillHooks != null) menuPillHooks.syncPopup(view);
+                    if (view.isAttachedToWindow()) reorient.invoke(view);
+                }
+                catch (ReflectiveOperationException e) { report(view, e); }
+            }
+            view.invalidate();
+        }
     }
 
     private void styleClearButton(View host) throws Exception {

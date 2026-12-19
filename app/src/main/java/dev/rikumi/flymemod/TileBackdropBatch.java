@@ -38,6 +38,7 @@ final class TileBackdropBatch {
     private static final int FLAG_SMOOTH = 1;
     private static final int FLAG_HOLE = 2;
     private static final int FLAG_NOTIF = 4;
+    private static final int FLAG_LIQUID = 8;
 
     private final Field id, rect, alpha, uniforms, drawableRect, scalarMap, vectorMap;
     private final Constructor<?> regionConstructor;
@@ -645,8 +646,9 @@ final class TileBackdropBatch {
                 prevRight = batch.bounds.right, prevBottom = batch.bounds.bottom;
         batch.bounds.setEmpty();
         boolean dirty = batch.dirty;
-        float tileSat = 0f, notifSat = 0f, brightnessBoost = 0f;
-        boolean hasTileSat = false, hasNotifSat = false;
+        float tileSat = 0f, notifSat = 0f, tileBoost = 0f, notifBoost = 0f;
+        float density = 3f;
+        boolean hasTileSat = false, hasNotifSat = false, hasDensity = false;
         boolean hasCurve = false;
         boolean hasHole = false;
         float holeL = 0f, holeT = 0f, holeR = 0f, holeB = 0f, holeRx = 0f, holeRy = 0f;
@@ -705,13 +707,16 @@ final class TileBackdropBatch {
 
                 int flags = 0;
                 if (isSmooth) flags |= FLAG_SMOOTH;
+                if (tile.liquidGlass > 0.5f) flags |= FLAG_LIQUID;
+                if (!hasDensity && tile.density > 0f) { density = tile.density; hasDensity = true; }
                 if (isNotif) {
                     flags |= FLAG_NOTIF;
                     if (!hasNotifSat) { notifSat = tile.saturation; hasNotifSat = true; }
+                    if (tile.brightnessBoost > notifBoost) notifBoost = tile.brightnessBoost;
                 } else {
                     if (!hasTileSat) { tileSat = tile.saturation; hasTileSat = true; }
+                    if (tile.brightnessBoost > tileBoost) tileBoost = tile.brightnessBoost;
                 }
-                if (tile.brightnessBoost > brightnessBoost) brightnessBoost = tile.brightnessBoost;
 
                 if (tile.hole[2] > tile.hole[0] && tile.hole[3] > tile.hole[1]) {
                     flags |= FLAG_HOLE;
@@ -755,8 +760,8 @@ final class TileBackdropBatch {
 
         dirty |= batch.setVec(batch.holeBox, holeL, holeT, holeR, holeB);
         dirty |= batch.setVec(batch.holeRad, holeRx, holeRy, 0f, 0f);
-        dirty |= batch.setVec(batch.meta, (float) slotCount, tileSat, notifSat, brightnessBoost);
-        dirty |= batch.setVec(batch.mediaMeta, (float) mediaSlot, 0f, 0f, 0f);
+        dirty |= batch.setVec(batch.meta, (float) slotCount, tileSat, notifSat, tileBoost);
+        dirty |= batch.setVec(batch.mediaMeta, (float) mediaSlot, 0f, density, notifBoost);
         if (batch.bounds.left != prevLeft || batch.bounds.top != prevTop
                 || batch.bounds.right != prevRight || batch.bounds.bottom != prevBottom) {
             dirty = true;
@@ -836,7 +841,7 @@ final class TileBackdropBatch {
     }
 
     static final class Tile {
-        float radius, smooth, saturation = 1f, width, height, notification, brightnessBoost;
+        float radius, smooth, saturation = 1f, width, height, notification, brightnessBoost, liquidGlass, density = 3f;
         boolean hasMediaClips;
         final float[][] corners = new float[4][4], mediaClips = new float[4][4], mediaRadii = new float[4][4];
         final float[] clip = new float[4];
@@ -975,12 +980,29 @@ final class TileBackdropBatch {
                     float dist = (qn.y - cubic(a, b, c, d, t).y) * r * tan.x / max(length(tan), 0.0001);
                     return smoothstep(-0.5, 0.5, dist) * smoothstep(-0.5, 0.5, min(q.x, q.y)) * param.z;
                 }
+                float sdRBox(float2 p, float2 b, float r) {
+                    float2 q = abs(p) - b + float2(r);
+                    return min(max(q.x, q.y), 0.0) + length(max(q, float2(0.0))) - r;
+                }
+                float2 gradSdRBox(float2 p, float2 b, float r) {
+                    float2 s = float2(p.x < 0.0 ? -1.0 : 1.0, p.y < 0.0 ? -1.0 : 1.0);
+                    float2 q = abs(p) - b + float2(r);
+                    if (q.x > 0.0 && q.y > 0.0) {
+                        return s * (q / max(length(q), 0.0001));
+                    }
+                    return q.x > q.y ? float2(s.x, 0.0) : float2(0.0, s.y);
+                }
+                float circleMap(float x) {
+                    return 1.0 - sqrt(max(0.0, 1.0 - x * x));
+                }
                 half4 main(float2 p) {
                     half4 layer = sksl_layer.eval(p);
                     if (layer.a >= 1.0) return layer;
                     float count = uMeta.x;
                     float cov = 0.0;
-                    float sat = uMeta.y;
+                    float hitFlags = 0.0;
+                    float4 hitBox = float4(0.0);
+                    float hitRad = 0.0;
                     float mSlot = uMediaMeta.x;
                 """);
         for (int i = 0; i < capacity; i++) {
@@ -990,16 +1012,48 @@ final class TileBackdropBatch {
             sb.append("if (cov < 1.0 && count > ").append(i).append(".0 && inside(p, b").append(i).append(")) {")
               .append(" float cv = tileMask(p, b").append(i).append(", c").append(i).append(", p").append(i).append(");")
               .append(" if (abs(mSlot - ").append(i).append(".0) < 0.5 && cv > 0.0) { cv *= mClip(p,uMC0,uMR0)*mClip(p,uMC1,uMR1)*mClip(p,uMC2,uMR2)*mClip(p,uMC3,uMR3); }")
-              .append(" if (cv > cov) { cov = cv; sat = p").append(i).append(".w >= 4.0 ? uMeta.z : uMeta.y; } }\n");
+              .append(" if (cv > cov) { cov = cv; hitFlags = p").append(i).append(".w; hitBox = b").append(i)
+              .append("; hitRad = p.y < (b").append(i).append(".y + b").append(i).append(".w) * 0.5 ? p").append(i)
+              .append(".x : p").append(i).append(".y; } }\n");
             if ((i & 3) == 3 || i == capacity - 1) {
                 sb.append("}\n");
             }
         }
         sb.append("""
                     if (cov <= 0.0) return layer;
-                    half4 bg = sksl_background.eval(p);
+                    float isNotif = mod(floor(hitFlags * 0.25), 2.0);
+                    float isLiquid = mod(floor(hitFlags * 0.125), 2.0);
+                    float sat = isNotif > 0.5 ? uMeta.z : uMeta.y;
+                    float boost = isNotif > 0.5 ? uMediaMeta.w : uMeta.w;
+                    half4 bg;
+                    if (isLiquid > 0.5) {
+                        float2 halfSize = max((hitBox.zw - hitBox.xy) * 0.5, float2(1.0));
+                        float2 center = (hitBox.xy + hitBox.zw) * 0.5;
+                        float2 local = p - center;
+                        float rad = min(hitRad, min(halfSize.x, halfSize.y));
+                        float sd = sdRBox(local, halfSize, rad);
+                        float dens = max(uMediaMeta.z, 1.0);
+                        float minHalf = min(halfSize.x, halfSize.y);
+                        float lensH = min(14.0 * dens, minHalf * 0.42);
+                        if (sd < 1.0 && -sd < lensH) {
+                            float t = clamp(1.0 + sd / max(lensH, 1.0), 0.0, 1.0);
+                            float bend = circleMap(t);
+                            float2 n = gradSdRBox(local, halfSize, rad);
+                            float refractAmt = min(18.0 * dens, minHalf * 0.35);
+                            float2 disp = -n * (refractAmt * bend);
+                            float2 split = disp * (0.14 * bend);
+                            half4 bgG = sksl_background.eval(p + disp);
+                            half4 bgR = sksl_background.eval(p + disp + split);
+                            half4 bgB = sksl_background.eval(p + disp - split);
+                            bg = half4(bgR.r, bgG.g, bgB.b, bgG.a);
+                        } else {
+                            bg = sksl_background.eval(p);
+                        }
+                    } else {
+                        bg = sksl_background.eval(p);
+                    }
                     half lum = dot(bg.rgb, half3(0.2126, 0.7152, 0.0722));
-                    half3 rgb = min(clamp(half3(lum) + (bg.rgb - half3(lum)) * (1.0 + sat), 0.0, bg.a) * (1.0 + uMeta.w), half3(bg.a));
+                    half3 rgb = min(clamp(half3(lum) + (bg.rgb - half3(lum)) * (1.0 + sat), 0.0, bg.a) * (1.0 + boost), half3(bg.a));
                     return layer + half4(rgb, bg.a) * (1.0 - layer.a) * cov;
                 }
                 """);

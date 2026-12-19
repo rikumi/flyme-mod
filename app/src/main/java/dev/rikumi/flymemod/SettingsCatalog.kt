@@ -83,6 +83,10 @@ internal val SETTINGS_GROUPS: Map<String, List<SettingsGroup>> = mapOf(
         )),
     ),
     "quick_settings" to listOf(
+        SettingsGroup("轮廓光", listOf(
+            SwitchItem(ModuleSettings.TILES_CONTOUR, "磁贴轮廓光"),
+            SwitchItem(ModuleSettings.EXPERIMENTAL_LIQUID_GLASS, "实验性液态玻璃", subtitle = "建议将背景模糊半径设置在 4 以下"),
+        )),
         SettingsGroup("控制中心背景", listOf(
             SwitchItem(ModuleSettings.DARKEN, "控制中心背景压暗"),
             SwitchItem(ModuleSettings.BLUR_ENABLED, "自定义背景模糊半径",
@@ -97,9 +101,6 @@ internal val SETTINGS_GROUPS: Map<String, List<SettingsGroup>> = mapOf(
                     unit = "%",
                 ),
             ),
-        )),
-        SettingsGroup("轮廓光", listOf(
-            SwitchItem(ModuleSettings.TILES_CONTOUR, "磁贴轮廓光"),
         )),
         SettingsGroup("控制中心主题", listOf(
             SwitchItem(ModuleSettings.TILE_FOREGROUND_BRIGHTNESS_ENABLED, "修改磁贴图标亮度",
@@ -212,8 +213,15 @@ internal val SETTINGS_GROUPS: Map<String, List<SettingsGroup>> = mapOf(
     "notification" to listOf(
         SettingsGroup("轮廓光", listOf(
             SwitchItem(ModuleSettings.NOTIFICATION_CONTOUR, "通知轮廓光"),
+            SwitchItem(ModuleSettings.NOTIFICATION_EXPERIMENTAL_LIQUID_GLASS, "实验性液态玻璃", subtitle = "建议将背景模糊半径设置在 4 以下"),
         )),
         SettingsGroup("通知中心主题", listOf(
+            SwitchItem(ModuleSettings.NOTIFICATION_BLUR_ENABLED, "自定义背景模糊半径",
+                slider = SliderSpec(
+                    ModuleSettings.NOTIFICATION_BLUR_RADIUS, ModuleSettings.NOTIFICATION_BLUR_DEFAULT, 0, ModuleSettings.BLUR_MAX,
+                    unit = "",
+                ),
+            ),
             SwitchItem(ModuleSettings.NOTIFICATION_LIGHT_MODE_ENABLED, "浅色模式通知亮色背景",
                 slider = SliderSpec(
                     ModuleSettings.NOTIFICATION_LIGHT_OPACITY_LIGHT, ModuleSettings.NOTIFICATION_LIGHT_OPACITY_LIGHT_DEFAULT,
@@ -438,9 +446,6 @@ internal val SETTINGS_GROUPS: Map<String, List<SettingsGroup>> = mapOf(
         )),
     ),
     "storage" to listOf(
-        SettingsGroup("不自动创建以下文件夹", ModuleSettings.MEDIA_FOLDERS.map { (folder, key) ->
-            FolderBlockItem(key, folder)
-        }),
         SettingsGroup("相机设置", listOf(
             SwitchItem(ModuleSettings.PHOTO_PREVIEW_SYSTEM_ROTATION, "图库预览跟随系统旋转锁定"),
             SwitchItem(ModuleSettings.CAMERA_KEEP_FILTER, "保留滤镜设置"),
@@ -514,6 +519,9 @@ internal val SETTINGS_GROUPS: Map<String, List<SettingsGroup>> = mapOf(
             SwitchItem(ModuleSettings.DARK_SYSTEM_APP_BLACK_BACKGROUND, "深色模式系统应用背景纯黑"),
             ActionItem("landscape_games", "横屏游戏宽度适配") { it.onSelectGameApplications() },
         )),
+        SettingsGroup("不自动创建以下文件夹", ModuleSettings.MEDIA_FOLDERS.map { (folder, key) ->
+            FolderBlockItem(key, folder)
+        }),
     ),
     "camera_advanced_pipeline" to listOf(
         SettingsGroup("色彩空间与编码", listOf(

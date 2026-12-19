@@ -145,8 +145,8 @@ final class TileBackdropHooks {
     private final Field mediaRadius, transitionBounds, mediaClipHeight, mediaContainerRadius, stackMediaPath, stackMediaRadii;
     private final Map<Object,Long> mediaEffects = new WeakHashMap<>();
     private final TileCornerHooks corners;
-    private final BooleanSupplier enabled;
-    private final BooleanSupplier notificationsEnabled;
+    private final BooleanSupplier tileColorEnabled, tileLiquidEnabled, enabled;
+    private final BooleanSupplier notificationColorEnabled, notificationLiquidEnabled, notificationsEnabled;
     private final DoubleSupplier notificationSaturation;
     private final Class<?> notificationBackground;
     private final Field notificationDrawable, notificationRadii, notificationRadius, notificationAlpha,
@@ -185,15 +185,20 @@ final class TileBackdropHooks {
     private final TileBackdropBatch batchCompositor;
     private volatile boolean batchFailed;
 
-    TileBackdropHooks(ClassLoader loader, BooleanSupplier enabled, DoubleSupplier saturationAmount,
-                      BooleanSupplier notificationsEnabled, DoubleSupplier notificationSaturation,
+    TileBackdropHooks(ClassLoader loader, BooleanSupplier tileColorEnabled, BooleanSupplier tileLiquidEnabled,
+                      DoubleSupplier saturationAmount, BooleanSupplier notificationColorEnabled,
+                      BooleanSupplier notificationLiquidEnabled, DoubleSupplier notificationSaturation,
                       IntSupplier networkStyle, TileCornerHooks corners, BiConsumer<String, Throwable> log,
                       Consumer<String> trace)
             throws ReflectiveOperationException {
-        this.enabled = enabled; this.log = log; this.trace = trace;
+        this.tileColorEnabled = tileColorEnabled; this.tileLiquidEnabled = tileLiquidEnabled;
+        this.enabled = () -> tileColorEnabled.getAsBoolean() || tileLiquidEnabled.getAsBoolean();
+        this.log = log; this.trace = trace;
         this.networkStyle = networkStyle; this.corners = corners;
         this.saturationAmount = saturationAmount;
-        this.notificationsEnabled=notificationsEnabled; this.notificationSaturation=notificationSaturation;
+        this.notificationColorEnabled = notificationColorEnabled; this.notificationLiquidEnabled = notificationLiquidEnabled;
+        this.notificationsEnabled = () -> notificationColorEnabled.getAsBoolean() || notificationLiquidEnabled.getAsBoolean();
+        this.notificationSaturation = notificationSaturation;
         mediaClass=loader.loadClass("com.flyme.systemui.media.controls.ui.view.MediaCarouseTransitionLayout");
         mediaRadius=mediaClass.getField("mClipCornerRadius");
         transitionClass=loader.loadClass("com.android.systemui.util.animation.TransitionLayout");
@@ -328,7 +333,7 @@ final class TileBackdropHooks {
             Object[] original = (Object[])chain.getArg(0);
             Object[] composed = original;
             if (batchCompositor != null && !batchFailed) {
-                try { composed = batchCompositor.compose(chain.getThisObject(),original); }
+                try { composed = batchCompositor.compose(chain.getThisObject(), original); }
                 catch (ReflectiveOperationException | RuntimeException error) {
                     batchFailed = true;
                     log.accept("Cannot batch live tile backdrop regions",error);
@@ -455,8 +460,9 @@ final class TileBackdropHooks {
 
     void refresh() {
         if (batchCompositor != null) {
-            batchCompositor.settingsChanged(java.util.Arrays.asList(enabled.getAsBoolean(),
-                    notificationsEnabled.getAsBoolean(), saturationAmount.getAsDouble(),
+            batchCompositor.settingsChanged(java.util.Arrays.asList(tileColorEnabled.getAsBoolean(),
+                    tileLiquidEnabled.getAsBoolean(), notificationColorEnabled.getAsBoolean(),
+                    notificationLiquidEnabled.getAsBoolean(), saturationAmount.getAsDouble(),
                     notificationSaturation.getAsDouble(), networkStyle.getAsInt(),
                     corners != null && corners.isEnabled()));
             batchCompositor.refreshWarmups();
@@ -525,6 +531,8 @@ final class TileBackdropHooks {
         float previousRadius = -1, previousSmoothness = -1;
         float previousSaturation = -1;
         float previousBrightnessBoost = -1;
+        float previousLiquid = -1;
+        float previousDensity = -1;
         boolean failed;
         boolean drawableRenderable;
         final int networkRole;
@@ -600,6 +608,8 @@ final class TileBackdropHooks {
             previousRadius = previousSmoothness = -1;
             previousSaturation = -1;
             previousBrightnessBoost = -1;
+            previousLiquid = -1;
+            previousDensity = -1;
             drawableRenderable = false;
             for(float[] clip:appliedMediaClips)java.util.Arrays.fill(clip,Float.NaN);
         }
@@ -875,18 +885,32 @@ final class TileBackdropHooks {
                     dataChanged = true;
                 }
                 visible = !visibleBounds.isEmpty();
-                float saturation = (float) Math.max(0.0, Math.min(1.0,
-                        (notification || media ? notificationSaturation : saturationAmount).getAsDouble()));
+                boolean colorOn = (notification || media ? notificationColorEnabled : tileColorEnabled).getAsBoolean();
+                boolean liquidOn = (notification || media ? notificationLiquidEnabled : tileLiquidEnabled).getAsBoolean();
+                float saturation = colorOn ? (float) Math.max(0.0, Math.min(1.0,
+                        (notification || media ? notificationSaturation : saturationAmount).getAsDouble())) : 0f;
                 if (saturation != previousSaturation) {
                     synchronized (tileData) { tileData.saturation = saturation; }
                     previousSaturation = saturation;
                     dataChanged = true;
                 }
-                float brightnessBoost = (view.getResources().getConfiguration().uiMode
-                        & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES ? .1f : 0f;
+                float brightnessBoost = (colorOn && (view.getResources().getConfiguration().uiMode
+                        & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES) ? .1f : 0f;
                 if (brightnessBoost != previousBrightnessBoost) {
                     synchronized (tileData) { tileData.brightnessBoost = brightnessBoost; }
                     previousBrightnessBoost = brightnessBoost;
+                    dataChanged = true;
+                }
+                float liquid = liquidOn ? 1f : 0f;
+                if (liquid != previousLiquid) {
+                    synchronized (tileData) { tileData.liquidGlass = liquid; }
+                    previousLiquid = liquid;
+                    dataChanged = true;
+                }
+                float density = view.getResources().getDisplayMetrics().density;
+                if (density != previousDensity) {
+                    synchronized (tileData) { tileData.density = density; }
+                    previousDensity = density;
                     dataChanged = true;
                 }
                 if (dataChanged && batchCompositor != null) {

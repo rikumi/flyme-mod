@@ -329,6 +329,10 @@ public final class SettingsProvider extends ContentProvider {
         columns.add(ModuleSettings.COMBINED_EXPAND_SINK_ENABLED);
         columns.add(ModuleSettings.COMBINED_EXPAND_SINK_DP);
         columns.add(ModuleSettings.WEATHER_COLOROS_BACKGROUND);
+        columns.add(ModuleSettings.EXPERIMENTAL_LIQUID_GLASS);
+        columns.add(ModuleSettings.NOTIFICATION_EXPERIMENTAL_LIQUID_GLASS);
+        columns.add(ModuleSettings.NOTIFICATION_BLUR_ENABLED);
+        columns.add(ModuleSettings.NOTIFICATION_BLUR_RADIUS);
         MatrixCursor cursor = new MatrixCursor(columns.toArray(new String[0]));
         java.util.List<Object> values = new java.util.ArrayList<>(java.util.Arrays.asList(new Object[]{prefs.getBoolean(ModuleSettings.SCALE, false) ? 1 : 0,
                 prefs.getBoolean(ModuleSettings.LIGHT, false) ? 1 : 0,
@@ -569,6 +573,10 @@ public final class SettingsProvider extends ContentProvider {
                 ModuleSettings.COMBINED_EXPAND_SINK_DP,
                 ModuleSettings.COMBINED_EXPAND_SINK_DEFAULT)));
         values.add(prefs.getBoolean(ModuleSettings.WEATHER_COLOROS_BACKGROUND, false) ? 1 : 0);
+        values.add(prefs.getBoolean(ModuleSettings.EXPERIMENTAL_LIQUID_GLASS, false) ? 1 : 0);
+        values.add(prefs.getBoolean(ModuleSettings.NOTIFICATION_EXPERIMENTAL_LIQUID_GLASS, false) ? 1 : 0);
+        values.add(prefs.getBoolean(ModuleSettings.NOTIFICATION_BLUR_ENABLED, false) ? 1 : 0);
+        values.add(prefs.getInt(ModuleSettings.NOTIFICATION_BLUR_RADIUS, ModuleSettings.NOTIFICATION_BLUR_DEFAULT));
         cursor.addRow(values);
         return cursor;
     }

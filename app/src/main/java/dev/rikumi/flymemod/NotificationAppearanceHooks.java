@@ -34,11 +34,16 @@ final class NotificationAppearanceHooks {
     private static final int DARK_BLUR_COLOR = 0xB21A1A1A;
     private static final int DARK_SOLID_COLOR = 0xFF1A1A1A;
     private final Consumer<Context> settings;
-    private final BooleanSupplier light, dark, corners, dismissBackground;
-    private final IntSupplier lightOpacity, darkOpacity, percent;
+    private final BooleanSupplier light, dark, corners, dismissBackground, blurEnabled, shadeBackdropShrunk;
+    private final IntSupplier lightOpacity, darkOpacity, percent, blurRadius;
     private final TileCornerHooks tileCorners;
     private final BiConsumer<String, Throwable> log;
     private final Class<?> rowClass, backgroundClass, mediaClass, landscapeClass, stackClass;
+    private final Method wallpaperBlurRadiusMethod;
+    private final Field wallpaperContextField;
+    private WeakReference<Object> wallpaperManagerRef = new WeakReference<>(null);
+    private int lastWallpaperNativeRadius = -1;
+    private boolean applyingWallpaperBlur;
     private final Field stackExpanded;
     private final Method pinned, animatingAway;
     private final Field clipRadius, roundable, maxRadius, mediaRadius, pushBackground, flymeBackground, nativeBackground;
@@ -58,11 +63,12 @@ final class NotificationAppearanceHooks {
     private Method setMaxRadiusMethod, setRoundMethod;
 
     NotificationAppearanceHooks(ClassLoader loader, Consumer<Context> settings, BooleanSupplier light, BooleanSupplier dark,
-            IntSupplier lightOpacity, IntSupplier darkOpacity, BooleanSupplier dismissBackground, BooleanSupplier corners, IntSupplier percent, TileCornerHooks tileCorners,
+            IntSupplier lightOpacity, IntSupplier darkOpacity, BooleanSupplier dismissBackground, BooleanSupplier corners, IntSupplier percent,
+            BooleanSupplier blurEnabled, IntSupplier blurRadius, BooleanSupplier shadeBackdropShrunk, TileCornerHooks tileCorners,
             BiConsumer<String, Throwable> log) throws ReflectiveOperationException {
         this.settings=settings; this.light=light; this.dark=dark; this.lightOpacity=lightOpacity; this.darkOpacity=darkOpacity; this.corners=corners;
         this.dismissBackground=dismissBackground;
-        this.percent=percent; this.tileCorners=tileCorners; this.log=log;
+        this.percent=percent; this.blurEnabled=blurEnabled; this.blurRadius=blurRadius; this.shadeBackdropShrunk=shadeBackdropShrunk; this.tileCorners=tileCorners; this.log=log;
         rowClass=loader.loadClass("com.android.systemui.statusbar.notification.row.ExpandableNotificationRow");
         landscapeClass=loader.loadClass("com.flyme.notification.view.LandscapeHeadsUpNotificationView");
         stackClass=loader.loadClass("com.android.systemui.statusbar.notification.stack.NotificationStackScrollLayout");
@@ -82,6 +88,17 @@ final class NotificationAppearanceHooks {
         backgroundBounds=backgroundClass.getMethod("calculateBackgroundBounds");
         backgroundRadii=backgroundClass.getField("mCornerRadii");
         backgroundRadius=backgroundClass.getField("mClipCornerRadius");
+        Method wpBlurMethod = null;
+        Field wpContextField = null;
+        try {
+            Class<?> wpClass = loader.loadClass("com.flyme.systemui.wallpaper.LockscreenWallpaperManager");
+            wpBlurMethod = wpClass.getDeclaredMethod("setWallpaperBlurBgRadius", int.class);
+            wpBlurMethod.setAccessible(true);
+            wpContextField = wpClass.getDeclaredField("context");
+            wpContextField.setAccessible(true);
+        } catch (ReflectiveOperationException ignored) {}
+        wallpaperBlurRadiusMethod = wpBlurMethod;
+        wallpaperContextField = wpContextField;
     }
     private boolean enabled(View view) { return (night(view) ? dark : light).getAsBoolean(); }
     private int color(View view, boolean blur) {
@@ -107,6 +124,9 @@ final class NotificationAppearanceHooks {
         }
         return false;
     }
+    private boolean shouldSuppressCardBlur(View view) throws ReflectiveOperationException {
+        return shadeBackdropShrunk.getAsBoolean() && !floating(view);
+    }
     private boolean night(View view) {
         return (view.getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK)
                 == Configuration.UI_MODE_NIGHT_YES;
@@ -118,7 +138,7 @@ final class NotificationAppearanceHooks {
         if (night(view) && floating(view)) return blur ? DARK_BLUR_COLOR : DARK_SOLID_COLOR;
         return color(view, blur);
     }
-    void install(SignalHooks.Installer installer) {
+    void install(SignalHooks.Installer installer, Consumer<Method> deoptimize) {
         installer.hook("com.android.systemui.statusbar.notification.row.ExpandableOutlineView", "getRoundedRectPath", chain -> {
             View view=(View)chain.getThisObject();
             if (!rowClass.isInstance(view)) return chain.proceed();
@@ -201,6 +221,52 @@ final class NotificationAppearanceHooks {
             if (corners.getAsBoolean() && !landscapeClass.isInstance(view)) args[3]=radius(view);
             return chain.proceed(args);
         },View.class,int.class,float.class,float.class,int.class,boolean.class,int.class);
+        try {
+            Class<?> mzBlurClass = backgroundClass.getClassLoader().loadClass("com.flyme.systemui.utils.MzBlurUtils");
+            for (Method method : mzBlurClass.getDeclaredMethods()) {
+                if (!method.getName().equals("setBackgroundBlurDrawable") || method.getParameterCount() != 10) continue;
+                installer.hook("com.flyme.systemui.utils.MzBlurUtils", "setBackgroundBlurDrawable", chain -> {
+                    View view=(View)chain.getArg(0);
+                    if (!target(view)) return chain.proceed();
+                    settings.accept(view.getContext());
+                    if (shouldSuppressCardBlur(view)) {
+                        Object[] args=chain.getArgs().toArray();
+                        args[1]=0;
+                        return chain.proceed(args);
+                    }
+                    if (!blurEnabled.getAsBoolean()) return chain.proceed();
+                    Object[] args=chain.getArgs().toArray();
+                    args[1]=Math.max(0, blurRadius.getAsInt()) * ModuleSettings.BLUR_SCALE;
+                    return chain.proceed(args);
+                }, method.getParameterTypes());
+                break;
+            }
+        } catch (ReflectiveOperationException error) {
+            log.accept("Cannot hook MzBlurUtils full setBackgroundBlurDrawable", error);
+        }
+        if (wallpaperBlurRadiusMethod != null) {
+            installer.hook("com.flyme.systemui.wallpaper.LockscreenWallpaperManager", "setWallpaperBlurBgRadius", chain -> {
+                Object owner = chain.getThisObject();
+                wallpaperManagerRef = new WeakReference<>(owner);
+                int nativeRadius = (Integer) chain.getArg(0);
+                if (!applyingWallpaperBlur) lastWallpaperNativeRadius = nativeRadius;
+                if (wallpaperContextField != null) {
+                    try {
+                        Context ctx = (Context) wallpaperContextField.get(owner);
+                        if (ctx != null) settings.accept(ctx);
+                    } catch (IllegalAccessException ignored) {}
+                }
+                if (!blurEnabled.getAsBoolean() || nativeRadius <= 0) return chain.proceed();
+                float ratio = Math.max(0f, Math.min(1f, nativeRadius / 80f));
+                int custom = Math.round(ratio * Math.max(0, blurRadius.getAsInt()) * ModuleSettings.BLUR_SCALE);
+                return chain.proceed(new Object[]{custom});
+            }, int.class);
+            try {
+                Class<?> collector = backgroundClass.getClassLoader().loadClass(
+                        "com.flyme.systemui.wallpaper.LockscreenWallpaperManager$setNotificationShadeWindowView$9$2");
+                for (Method m : collector.getDeclaredMethods()) deoptimize.accept(m);
+            } catch (ClassNotFoundException ignored) {}
+        }
         installer.hook("com.flyme.systemui.wallpaper.WallpaperBlurDrawableManager", "addBlurDrawableTo", chain -> {
             View view=(View)chain.getArg(0);
             if (!target(view)) return chain.proceed();
@@ -332,6 +398,13 @@ final class NotificationAppearanceHooks {
         for (WeakReference<State> reference:new ArrayList<>(states.values())) {
             State state=reference.get(); if(state!=null) state.update();
         }
+        Object wpManager = wallpaperManagerRef.get();
+        if (wpManager != null && wallpaperBlurRadiusMethod != null && lastWallpaperNativeRadius > 0) {
+            applyingWallpaperBlur = true;
+            try { wallpaperBlurRadiusMethod.invoke(wpManager, lastWallpaperNativeRadius); }
+            catch (ReflectiveOperationException | RuntimeException ignored) {}
+            finally { applyingWallpaperBlur = false; }
+        }
     }
     private final class State implements View.OnAttachStateChangeListener, ViewTreeObserver.OnPreDrawListener {
         final WeakReference<View> owner;
@@ -340,7 +413,8 @@ final class NotificationAppearanceHooks {
         float originalRadius, originalMax;
         int lastColor=Integer.MIN_VALUE;
         float lastRadius=-1;
-        boolean lastLight, lastCorners, lastFloating;
+        boolean lastLight, lastCorners, lastFloating, lastBlurEnabled, lastSuppressCardBlur;
+        int lastBlurRadius=-1;
         Drawable tintedLandscape;
         ColorFilter originalLandscapeFilter;
         ViewTreeObserver observer;
@@ -436,16 +510,24 @@ final class NotificationAppearanceHooks {
             lastColor=color(view,true); lastLight=enabled(view); lastCorners=corners.getAsBoolean();
             lastFloating=isFloating; lastNight=night(view);
             lastRadius=lastCorners?radius(view):-1f;
+            lastBlurEnabled=blurEnabled.getAsBoolean();
+            lastBlurRadius=lastBlurEnabled?blurRadius.getAsInt():-1;
+            lastSuppressCardBlur=shadeBackdropShrunk.getAsBoolean() && !isFloating;
         }
         void update() {
             View view=owner.get(); if(view==null || running || failed || !view.isAttachedToWindow())return;
             boolean currentCorners=corners.getAsBoolean(), currentLight=enabled(view);
+            boolean currentBlurEnabled=blurEnabled.getAsBoolean();
+            int currentBlurRadius=currentBlurEnabled?blurRadius.getAsInt():-1;
             boolean currentFloating;
             try { currentFloating=floating(view); }
             catch(ReflectiveOperationException error) {
                 failed=true; log.accept("Cannot resolve floating notification state",error); return;
             }
+            boolean currentSuppressCardBlur=shadeBackdropShrunk.getAsBoolean() && !currentFloating;
             boolean changed=night(view)!=lastNight || currentFloating!=lastFloating || currentCorners!=lastCorners || currentLight!=lastLight
+                    || currentBlurEnabled!=lastBlurEnabled || currentBlurRadius!=lastBlurRadius
+                    || currentSuppressCardBlur!=lastSuppressCardBlur
                     || (currentLight && color(view,true)!=lastColor) || (currentCorners && radius(view)!=lastRadius);
             if(!changed)return;
             running=true;

@@ -426,7 +426,7 @@ final class ColorOsMaterialHooks {
             int nativeSize = Math.round(48f * view.getResources().getDisplayMetrics().density);
             width = original != null && original.getIntrinsicWidth() > 0 ? original.getIntrinsicWidth() : nativeSize;
             height = original != null && original.getIntrinsicHeight() > 0 ? original.getIntrinsicHeight() : nativeSize;
-            contour = new Contour(view, true);
+            contour = new Contour(view, true, true);
             cross.setColor(Color.WHITE); cross.setStrokeWidth(3f); cross.setStrokeCap(Paint.Cap.ROUND);
         }
         public void draw(Canvas canvas) {
@@ -675,6 +675,7 @@ final class ColorOsMaterialHooks {
         final WeakReference<View> owner;
         final boolean circularButton;
         final boolean isNotificationBg;
+        final boolean notificationScene;
         final boolean isBrightnessSlider;
         RuntimeShader round, notificationRound, nativeCurve;
         Bitmap reusableMaskBitmap;
@@ -701,17 +702,19 @@ final class ColorOsMaterialHooks {
         RuntimeShader configuredShader;
         int configuredWidth, configuredHeight;
         float configuredRadius, configuredStroke;
-        boolean configuredNight;
+        boolean configuredNight, configuredLiquid;
         final float[] configuredCorners = {Float.NaN, Float.NaN, Float.NaN, Float.NaN};
         final float[] edgeParams = new float[16];
         final float[] shadowParams = new float[16];
-        Contour(View view) throws Exception { this(view, false); }
-        Contour(View view, boolean circularButton) throws Exception {
+        Contour(View view) throws Exception { this(view, false, false); }
+        Contour(View view, boolean circularButton) throws Exception { this(view, circularButton, false); }
+        Contour(View view, boolean circularButton, boolean notificationButton) throws Exception {
             owner = new WeakReference<>(view);
             this.circularButton = circularButton;
             this.isNotificationBg = notificationBackgroundClass.isInstance(view);
             this.isBrightnessSlider = brightnessSliderClass.isInstance(view);
             mediaGeometry = mediaClass.isInstance(view) ? new MediaContourGeometry(loader) : null;
+            this.notificationScene = isNotificationBg || mediaGeometry != null || notificationButton;
             if (isNotificationBg) view.addOnAttachStateChangeListener(this);
         }
         private RuntimeShader roundShader(View view) throws Exception {
@@ -805,15 +808,16 @@ final class ColorOsMaterialHooks {
                 float density = view.getResources().getDisplayMetrics().density;
                 float width = ContourInnerLight.cardMaskDepth(density);
                 boolean dark = night(view);
-                int scene = (isNotificationBg || mediaGeometry != null)
+                int scene = notificationScene
                         ? ContourInnerLight.SCENE_NOTIFICATION
                         : ((isBrightnessSlider || view instanceof SeekBar)
                                 ? ContourInnerLight.SCENE_SLIDER
                                 : ContourInnerLight.SCENE_TILE);
+                boolean liquid = ContourInnerLight.isLiquidGlassForScene(scene);
 
                 if (configuredShader != shader || configuredWidth != bounds.width()
                         || configuredHeight != bounds.height() || configuredRadius != radius
-                        || configuredStroke != width || configuredNight != dark) {
+                        || configuredStroke != width || configuredNight != dark || configuredLiquid != liquid) {
                     shader.setFloatUniform("u_size", bounds.width(), bounds.height());
                     shader.setFloatUniform("u_fadeDistance", 0f);
                     shader.setFloatUniform("u_corner", radius);
@@ -823,7 +827,7 @@ final class ColorOsMaterialHooks {
                     }
                     ContourInnerLight.configure(shader, density, dark, scene, edgeParams, shadowParams);
                     configuredShader = shader; configuredWidth = bounds.width(); configuredHeight = bounds.height();
-                    configuredRadius = radius; configuredStroke = width; configuredNight = dark;
+                    configuredRadius = radius; configuredStroke = width; configuredNight = dark; configuredLiquid = liquid;
                     shaderGeneration++;
                 }
                 paint.setShader(shader);

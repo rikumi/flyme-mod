@@ -194,6 +194,11 @@ public final class XposedInit extends XposedModule {
     private boolean outsideSmallTileLabelsEnabled;
     private final Map<Notification, Icon> originalNotificationIcons = java.util.Collections.synchronizedMap(new WeakHashMap<>());
     private boolean blurRadiusEnabled;
+    private boolean notificationBlurRadiusEnabled;
+    private int notificationBlurRadius = ModuleSettings.NOTIFICATION_BLUR_DEFAULT;
+    private volatile boolean shadeBackdropShrunk;
+    private volatile boolean separateNotificationBlurActive;
+    private volatile float controlCenterExpandedFraction;
     private boolean backgroundScaleEnabled;
     private int backgroundScale = ModuleSettings.BACKGROUND_SCALE_DEFAULT;
     private boolean wallpaperStartupFixEnabled;
@@ -257,7 +262,10 @@ public final class XposedInit extends XposedModule {
     private OutsideSmallTileLabelHooks activeOutsideSmallTileLabelHooks;
     private NetworkTileHooks activeNetworkTileHooks;
     private boolean colorOsContourEnabled;
+    private volatile boolean experimentalLiquidGlassEnabled;
+    private volatile boolean notificationLiquidGlassEnabled;
     private ColorOsMaterialHooks activeColorOsMaterialHooks;
+    private LauncherContourHooks activeLauncherContourHooks;
     private boolean notificationContourEnabled, mbackSystemTimeoutEnabled, mbackMissingAssistantHomeEnabled;
     private MBackRippleHooks activeMBackRippleHooks;
     private GestureBarWidthHooks activeGestureBarWidthHooks;
@@ -771,10 +779,10 @@ public final class XposedInit extends XposedModule {
                 log(Log.ERROR,"FlymeMod","Cannot resolve launcher icon previews or accent controls",error);
             }
             try {
-                new LauncherContourHooks(loader, this::loadSettings, () -> iconContourEnabled,
+                activeLauncherContourHooks = new LauncherContourHooks(loader, this::loadSettings, () -> iconContourEnabled,
                         () -> widgetContourEnabled, () -> menuContourEnabled, () -> folderRadiusEnabled,
-                        () -> iconContourEnabled, () -> folderMenuAlignmentEnabled, () -> folderRadiusDp, (message, error) -> log(Log.ERROR, "FlymeMod", message, error))
-                        .install(loader, (name, method, hooker, parameters) -> install(loader, name, method, hooker, parameters), this::deoptimize);
+                        () -> iconContourEnabled, () -> folderMenuAlignmentEnabled, () -> folderRadiusDp, (message, error) -> log(Log.ERROR, "FlymeMod", message, error));
+                activeLauncherContourHooks.install(loader, (name, method, hooker, parameters) -> install(loader, name, method, hooker, parameters), this::deoptimize);
             } catch (ReflectiveOperationException | RuntimeException | LinkageError error) {
                 log(Log.ERROR, "FlymeMod", "Cannot resolve launcher background contours", error);
             }
@@ -1197,14 +1205,16 @@ public final class XposedInit extends XposedModule {
             if (activeTileCornerHooks != null) {
                 activeNotificationAppearanceHooks = new NotificationAppearanceHooks(loader, this::loadSettings,
                         () -> notificationLightEnabled, () -> notificationDarkEnabled, () -> notificationLightOpacity, () -> notificationDarkOpacity,
-                        () -> notificationLightEnabled || notificationContourEnabled, () -> notificationCustomCornersEnabled, () -> notificationCornerPercent, activeTileCornerHooks,
+                        () -> notificationLightEnabled || notificationContourEnabled, () -> notificationCustomCornersEnabled, () -> notificationCornerPercent,
+                        () -> notificationBlurRadiusEnabled, () -> notificationBlurRadius, () -> shadeBackdropShrunk, activeTileCornerHooks,
                         (message, error) -> log(Log.ERROR, "FlymeMod", message, error));
                 deoptimize(loader.loadClass("com.android.systemui.statusbar.notification.row.ExpandableNotificationRow")
                         .getDeclaredMethod("dispatchDraw",Canvas.class));
                 deoptimize(loader.loadClass("com.android.systemui.statusbar.notification.row.ExpandableOutlineView")
                         .getDeclaredMethod("getClipPath",boolean.class));
                 activeNotificationAppearanceHooks.install(
-                        (name, method, hooker, parameters) -> install(loader, name, method, hooker, parameters));
+                        (name, method, hooker, parameters) -> install(loader, name, method, hooker, parameters),
+                        this::deoptimize);
             }
         } catch (ReflectiveOperationException | RuntimeException error) {
             log(Log.ERROR, "FlymeMod", "Cannot resolve notification appearance classes", error);
@@ -1286,7 +1296,8 @@ public final class XposedInit extends XposedModule {
             try {
                 Class<?> qsClass = loader.loadClass("com.android.systemui.shade.QuickSettingsControllerImpl");
                 for (Method m : qsClass.getDeclaredMethods()) {
-                    if (m.getName().equals("shouldQuickSettingsIntercept") || m.getName().equals("onInterceptTouchEvent")) {
+                    if (m.getName().equals("shouldQuickSettingsIntercept") || m.getName().equals("onIntercept")
+                            || m.getName().equals("handleTouch")) {
                         deoptimize(m);
                     }
                 }
@@ -1656,7 +1667,9 @@ public final class XposedInit extends XposedModule {
         }
         try {
             activeTileBackdropHooks = new TileBackdropHooks(loader, () -> tileBackgroundColorEnabled,
+                    () -> experimentalLiquidGlassEnabled,
                     () -> tileBackgroundSaturation / 100.0, () -> notificationBackgroundColorEnabled,
+                    () -> notificationLiquidGlassEnabled,
                     () -> notificationBackgroundSaturation / 100.0, () -> networkSplitStyle, activeTileCornerHooks,
                     (message, error) -> log(Log.ERROR, "FlymeMod", message, error),
                     message -> log(Log.INFO, "FlymeMod", message));
@@ -2484,6 +2497,35 @@ public final class XposedInit extends XposedModule {
 
     private void installBlurAndScale(ClassLoader loader) {
         ThreadLocal<Float> shrinkRatio = new ThreadLocal<>();
+        ThreadLocal<Boolean> inShadeApplyBlur = new ThreadLocal<>();
+        try {
+            install(loader, "com.flyme.systemui.controlcenter.phone.CenterController", "setExpandedFraction", chain -> {
+                controlCenterExpandedFraction = ((Number) chain.getArg(0)).floatValue();
+                return chain.proceed();
+            }, float.class);
+        } catch (RuntimeException | LinkageError ignored) {}
+        try {
+            Class<?> depthClass = Class.forName("com.android.systemui.statusbar.NotificationShadeDepthController", false, loader);
+            Field depthInteractor = depthClass.getDeclaredField("shadeInteractor");
+            depthInteractor.setAccessible(true);
+            Field depthCenterInteractor = depthClass.getDeclaredField("controlCenterInteractor");
+            depthCenterInteractor.setAccessible(true);
+            Method classicsMethod = depthInteractor.getType().getMethod("isClassicsMode");
+            Method centerExpMethod = depthCenterInteractor.getType().getMethod("getExpandedFraction");
+            Method stateFlowValue = Class.forName("kotlinx.coroutines.flow.StateFlow", false, loader).getMethod("getValue");
+            Class<?> cbClass = Class.forName(depthClass.getName() + "$updateBlurCallback$1", false, loader);
+            Field ownerField = cbClass.getDeclaredField("this$0");
+            ownerField.setAccessible(true);
+            install(loader, cbClass.getName(), "doFrame", chain -> {
+                try {
+                    Object depth = ownerField.get(chain.getThisObject());
+                    boolean classics = Boolean.TRUE.equals(stateFlowValue.invoke(classicsMethod.invoke(depthInteractor.get(depth))));
+                    float centerExp = ((Number) stateFlowValue.invoke(centerExpMethod.invoke(depthCenterInteractor.get(depth)))).floatValue();
+                    separateNotificationBlurActive = !classics && centerExp <= 0.001f && controlCenterExpandedFraction <= 0.001f;
+                } catch (ReflectiveOperationException | RuntimeException ignored) {}
+                return chain.proceed();
+            }, long.class);
+        } catch (ReflectiveOperationException | RuntimeException ignored) {}
         try {
             Class<?> viewRoot = Class.forName("android.view.ViewRootImpl", false, loader);
             Method getView = viewRoot.getMethod("getView");
@@ -2491,11 +2533,27 @@ public final class XposedInit extends XposedModule {
             Field maxBlurField = blurUtils.getField("maxBlurRadius");
             install(loader, "android.view.SyncRtSurfaceTransactionApplier$SurfaceParams$Builder",
                     "withBackgroundBlur", chain -> {
-                        if (!backgroundScaleEnabled) return chain.proceed();
-                        Float ratio = shrinkRatio.get();
-                        if (ratio == null || ratio == 1f) return chain.proceed();
+                        int blur = (Integer) chain.getArg(0);
+                        int inset = (Integer) chain.getArg(1);
+                        boolean scaleModified = false;
+                        if (backgroundScaleEnabled) {
+                            Float ratio = shrinkRatio.get();
+                            if (ratio != null && ratio != 1f) {
+                                inset = Math.round(inset * ratio);
+                                scaleModified = true;
+                            }
+                        }
+                        if (Boolean.TRUE.equals(inShadeApplyBlur.get())) {
+                            boolean shrunk = inset > 0;
+                            if (shrunk != shadeBackdropShrunk) {
+                                shadeBackdropShrunk = shrunk;
+                                NotificationAppearanceHooks notifHooks = activeNotificationAppearanceHooks;
+                                if (notifHooks != null) mainHandler.post(notifHooks::refresh);
+                            }
+                        }
+                        if (!scaleModified) return chain.proceed();
                         Object[] args = chain.getArgs().toArray();
-                        args[1] = Math.round((Integer) args[1] * ratio);
+                        args[1] = inset;
                         return chain.proceed(args);
                     }, int.class, int.class);
             install(loader, "com.android.systemui.statusbar.BlurUtils", "applyBlurMZ", chain -> {
@@ -2506,9 +2564,10 @@ public final class XposedInit extends XposedModule {
                         : view.getClass().getName().equals("com.android.systemui.shade.NotificationShadeWindowView")))
                     return chain.proceed();
                 loadSettings(view.getContext());
-                boolean customBlur = blurRadiusEnabled;
+                boolean useNotificationBlur = separateNotificationBlurActive;
+                boolean customBlur = useNotificationBlur ? notificationBlurRadiusEnabled : blurRadiusEnabled;
+                int targetBlurRadius = useNotificationBlur ? notificationBlurRadius : blurRadius;
                 boolean customScale = backgroundScaleEnabled;
-                if (!customBlur && !customScale) return chain.proceed();
                 Object[] replacementArgs = null;
                 if (customBlur) {
                     int original = (Integer) chain.getArg(1);
@@ -2516,20 +2575,23 @@ public final class XposedInit extends XposedModule {
                     if (max > 0 && original > 0) {
                         float progress = Math.max(0f, Math.min(1f, original / max));
                         replacementArgs = chain.getArgs().toArray();
-                        replacementArgs[1] = Math.round(progress * blurRadius * ModuleSettings.BLUR_SCALE);
+                        replacementArgs[1] = Math.round(progress * targetBlurRadius * ModuleSettings.BLUR_SCALE);
                         if ((Float) replacementArgs[3] <= 0f) replacementArgs[3] = progress;
                     }
                 }
-                if (!customScale) {
-                    return replacementArgs == null ? chain.proceed() : chain.proceed(replacementArgs);
-                }
+                Boolean previousInShade = inShadeApplyBlur.get();
+                inShadeApplyBlur.set(Boolean.TRUE);
                 Float previous = shrinkRatio.get();
-                shrinkRatio.set(backgroundScale / 100f);
+                if (customScale) shrinkRatio.set(backgroundScale / 100f);
                 try {
                     return replacementArgs == null ? chain.proceed() : chain.proceed(replacementArgs);
                 } finally {
-                    if (previous == null) shrinkRatio.remove();
-                    else shrinkRatio.set(previous);
+                    if (previousInShade == null) inShadeApplyBlur.remove();
+                    else inShadeApplyBlur.set(previousInShade);
+                    if (customScale) {
+                        if (previous == null) shrinkRatio.remove();
+                        else shrinkRatio.set(previous);
+                    }
                 }
             }, viewRoot, int.class, boolean.class, float.class);
             deoptimize(blurUtils.getDeclaredMethod("applyBlurMZ", viewRoot, int.class, boolean.class, float.class));
@@ -2540,7 +2602,10 @@ public final class XposedInit extends XposedModule {
         install(loader, "com.flyme.systemui.utils.MzBlurUtils", "setFlymeBlurEffect", chain -> {
             View view = (View) chain.getArg(0);
             loadSettings(view.getContext());
-            if (!blurRadiusEnabled || !Boolean.TRUE.equals(chain.getArg(1))) return chain.proceed();
+            boolean useNotificationBlur = separateNotificationBlurActive;
+            boolean customBlur = useNotificationBlur ? notificationBlurRadiusEnabled : blurRadiusEnabled;
+            int targetBlurRadius = useNotificationBlur ? notificationBlurRadius : blurRadius;
+            if (!customBlur || !Boolean.TRUE.equals(chain.getArg(1))) return chain.proceed();
             int id = cachedRootContainerId;
             if (id < 0) {
                 id = view.getResources().getIdentifier("mz_root_container", "id", "com.android.systemui");
@@ -2550,8 +2615,8 @@ public final class XposedInit extends XposedModule {
             Object[] args = chain.getArgs().toArray();
             // ControlCenterBlurInteractor.createBlurState uses 300 as its maximum.
             args[2] = Math.max(0f, Math.min(1f, (Float) args[2] / 300f))
-                    * blurRadius * ModuleSettings.BLUR_SCALE;
-            if (blurRadius == 0) args[1] = false;
+                    * targetBlurRadius * ModuleSettings.BLUR_SCALE;
+            if (targetBlurRadius == 0) args[1] = false;
             return chain.proceed(args);
         }, View.class, boolean.class, float.class);
     }
@@ -3827,6 +3892,7 @@ public final class XposedInit extends XposedModule {
         for (View button : new ArrayList<>(conversationExpandButtonMargins.keySet()))
             if (button != null) button.requestLayout();
         if (activeColorOsMaterialHooks != null) activeColorOsMaterialHooks.refresh();
+        if (activeLauncherContourHooks != null) activeLauncherContourHooks.refresh();
         boolean activeThemeChanged = previousWhiteActive != whiteActiveEnabled
                 || previousStyle != controlCenterStyle || previousActiveColor != customActiveColor
                 || previousDarken != darkenEnabled;
@@ -3960,6 +4026,12 @@ public final class XposedInit extends XposedModule {
                 mbackMissingAssistantHomeEnabled = mbackAssistantColumn >= 0 && cursor.getInt(mbackAssistantColumn) != 0;
                 int contourColumn = cursor.getColumnIndex(ModuleSettings.TILES_CONTOUR);
                 colorOsContourEnabled = contourColumn >= 0 && cursor.getInt(contourColumn) != 0;
+                int liquidGlassColumn = cursor.getColumnIndex(ModuleSettings.EXPERIMENTAL_LIQUID_GLASS);
+                experimentalLiquidGlassEnabled = liquidGlassColumn >= 0 && cursor.getInt(liquidGlassColumn) != 0;
+                int notifLiquidGlassColumn = cursor.getColumnIndex(ModuleSettings.NOTIFICATION_EXPERIMENTAL_LIQUID_GLASS);
+                notificationLiquidGlassEnabled = notifLiquidGlassColumn >= 0 && cursor.getInt(notifLiquidGlassColumn) != 0;
+                ContourInnerLight.setControlCenterLiquidGlass(experimentalLiquidGlassEnabled);
+                ContourInnerLight.setNotificationLiquidGlass(notificationLiquidGlassEnabled);
                 int lightOpacityColumn = cursor.getColumnIndex(ModuleSettings.LIGHT_OPACITY);
                 lightBackgroundOpacity = lightOpacityColumn < 0 ? ModuleSettings.LIGHT_OPACITY_DEFAULT
                         : Math.max(0, Math.min(ModuleSettings.LIGHT_OPACITY_MAX, cursor.getInt(lightOpacityColumn)));
@@ -4202,6 +4274,11 @@ public final class XposedInit extends XposedModule {
                 int blurColumn = cursor.getColumnIndex(ModuleSettings.BLUR_RADIUS);
                 blurRadius = Math.max(0, Math.min(ModuleSettings.BLUR_MAX,
                         blurColumn >= 0 ? cursor.getInt(blurColumn) : ModuleSettings.BLUR_DEFAULT));
+                int notifBlurEnabledColumn = cursor.getColumnIndex(ModuleSettings.NOTIFICATION_BLUR_ENABLED);
+                notificationBlurRadiusEnabled = notifBlurEnabledColumn >= 0 && cursor.getInt(notifBlurEnabledColumn) != 0;
+                int notifBlurColumn = cursor.getColumnIndex(ModuleSettings.NOTIFICATION_BLUR_RADIUS);
+                notificationBlurRadius = Math.max(0, Math.min(ModuleSettings.BLUR_MAX,
+                        notifBlurColumn >= 0 ? cursor.getInt(notifBlurColumn) : ModuleSettings.NOTIFICATION_BLUR_DEFAULT));
                 int backgroundScaleEnabledColumn = cursor.getColumnIndex(ModuleSettings.BACKGROUND_SCALE_ENABLED);
                 backgroundScaleEnabled = backgroundScaleEnabledColumn >= 0 && cursor.getInt(backgroundScaleEnabledColumn) != 0;
                 int backgroundScaleColumn = cursor.getColumnIndex(ModuleSettings.BACKGROUND_SCALE);

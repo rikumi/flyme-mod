@@ -17,7 +17,26 @@ final class ContourInnerLight {
     static final int SCENE_LAUNCHER_CARD = 3;
     static final int SCENE_LAUNCHER_ICON = 4;
 
+    private static volatile boolean controlCenterLiquidGlass;
+    private static volatile boolean notificationLiquidGlass;
+
     private ContourInnerLight() {}
+
+    static void setControlCenterLiquidGlass(boolean enabled) {
+        controlCenterLiquidGlass = enabled;
+    }
+
+    static void setNotificationLiquidGlass(boolean enabled) {
+        notificationLiquidGlass = enabled;
+    }
+
+    static boolean isLiquidGlassForScene(int scene) {
+        return switch (scene) {
+            case SCENE_TILE, SCENE_SLIDER -> controlCenterLiquidGlass;
+            case SCENE_NOTIFICATION -> notificationLiquidGlass;
+            default -> false;
+        };
+    }
 
     static float cardMaskDepth(float density) {
         // Covers max(solid + fade) (~5.1 * unit ~= 1.75dp) with comfortable headroom.
@@ -37,6 +56,7 @@ final class ContourInnerLight {
         fillShadow(shadow, u, night, scene);
         shader.setFloatUniform("u_edgeArray", edge);
         shader.setFloatUniform("u_shadowArray", shadow);
+        shader.setFloatUniform("u_liquidGlass", isLiquidGlassForScene(scene) ? 1.0f : 0.0f);
     }
 
     static void fillEdge(float[] out, float u, boolean night, int scene) {

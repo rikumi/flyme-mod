@@ -286,6 +286,14 @@ public final class ModuleSettings {
     public static final String COMBINED_PULL_ANIMATION = "combined_control_center_pull_animation";
     public static final String SCALE = "operation_area_scale";
     public static final String TILES_CONTOUR = "coloros_control_center_contour";
+    public static final String EXPERIMENTAL_LIQUID_GLASS = "experimental_liquid_glass";
+    public static final String NOTIFICATION_EXPERIMENTAL_LIQUID_GLASS = "notification_experimental_liquid_glass";
+    public static final String CONTOUR_STYLE = "global_contour_style";
+    public static final int CONTOUR_STYLE_FROSTED = 0;
+    public static final int CONTOUR_STYLE_LIQUID_GLASS = 1;
+    public static int contourStyle(int value) {
+        return value == CONTOUR_STYLE_LIQUID_GLASS ? CONTOUR_STYLE_LIQUID_GLASS : CONTOUR_STYLE_FROSTED;
+    }
     public static final String LIGHT = "light_tile_background";
     public static final String LIGHT_OPACITY = "light_tile_background_opacity";
     public static final int LIGHT_OPACITY_DEFAULT = 15;
@@ -355,6 +363,9 @@ public final class ModuleSettings {
     public static final String SEPARATE_NETWORK_TYPE = "separate_network_type";
     public static final String BLUR_ENABLED = "qs_blur_radius_enabled";
     public static final String BLUR_RADIUS = "qs_blur_radius";
+    public static final String NOTIFICATION_BLUR_ENABLED = "notification_blur_radius_enabled";
+    public static final String NOTIFICATION_BLUR_RADIUS = "notification_blur_radius";
+    public static final int NOTIFICATION_BLUR_DEFAULT = 15;
     public static final String BACKGROUND_SCALE_ENABLED = "qs_blur_scale_enabled";
     public static final String BACKGROUND_SCALE = "qs_blur_scale";
     public static final int BACKGROUND_SCALE_DEFAULT = 50;
@@ -513,6 +524,16 @@ public final class ModuleSettings {
             SharedPreferences.Editor editor = preferences.edit();
             if (!preferences.contains(NOTIFICATION_LIGHT_MODE_ENABLED)) editor.putBoolean(NOTIFICATION_LIGHT_MODE_ENABLED, enabled);
             if (!preferences.contains(NOTIFICATION_DARK_MODE_ENABLED)) editor.putBoolean(NOTIFICATION_DARK_MODE_ENABLED, enabled);
+            editor.commit();
+        }
+        if (!preferences.contains(NOTIFICATION_BLUR_ENABLED) || !preferences.contains(NOTIFICATION_BLUR_RADIUS)) {
+            SharedPreferences.Editor editor = preferences.edit();
+            if (!preferences.contains(NOTIFICATION_BLUR_ENABLED)) {
+                editor.putBoolean(NOTIFICATION_BLUR_ENABLED, preferences.getBoolean(BLUR_ENABLED, false));
+            }
+            if (!preferences.contains(NOTIFICATION_BLUR_RADIUS)) {
+                editor.putInt(NOTIFICATION_BLUR_RADIUS, preferences.getInt(BLUR_RADIUS, BLUR_DEFAULT));
+            }
             editor.commit();
         }
         if(preferences.contains("launcher_folder_contour")) {
