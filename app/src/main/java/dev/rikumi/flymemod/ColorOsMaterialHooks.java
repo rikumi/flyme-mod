@@ -90,6 +90,14 @@ final class ColorOsMaterialHooks {
             }
             return result;
         });
+        String header = "com.flyme.systemui.statusbar.phone.StatusBarHeaderView";
+        for (String method : new String[]{"onFinishInflate", "updateResources", "updateEditButtonPosition"}) {
+            installer.hook(header, method, chain -> {
+                Object result = chain.proceed();
+                observeHeaderButtons((View) chain.getThisObject());
+                return result;
+            });
+        }
         String stack = "com.android.systemui.statusbar.notification.stack.NotificationStackScrollLayout";
         for (String method : new String[]{"setDismissView", "setFilterDismissView"}) {
             loader.loadClass(stack).getDeclaredMethod(method, ImageView.class);
@@ -131,10 +139,6 @@ final class ColorOsMaterialHooks {
                 return result;
             }
             ShadeMotionBudget.beginFrameIfNeeded();
-            if (ShadeMotionBudget.isAnimating() && !ShadeMotionBudget.hasBudget(ShadeMotionBudget.DECORATION_BUDGET_NANOS)) {
-                ShadeMotionBudget.markDeferred();
-                return result;
-            }
             try {
                 Drawable background = (Drawable) field(view, "mBackground");
                 if (background == null || background.getBounds().isEmpty()) return result;
@@ -462,13 +466,22 @@ final class ColorOsMaterialHooks {
         } catch (ReflectiveOperationException error) { log.accept("Cannot bind split network contours", error); }
     }
 
+    private void observeHeaderButtons(View header) {
+        if (header == null) return;
+        for (String name : new String[]{"mQsTilesSettingButton", "mQSTilesEditButton", "mQSNotificationFilterBtn"}) {
+            try {
+                if (optionalField(header, name) instanceof View button) track(button, 4);
+            } catch (ReflectiveOperationException ignored) {}
+        }
+    }
+
     void observeDialog(View view) { track(view, 3); }
     private void track(View view) { track(view, 0); }
     private void track(View view, int networkRole) {
         settings.accept(view.getContext());
         prewarmAssets(view.getContext());
         if (isMedia(view)) mediaViews.add(view);
-        if (corners != null && networkRole != 3 && !isMedia(view)) corners.observe(view, networkRole);
+        if (corners != null && networkRole != 3 && networkRole != 4 && !isMedia(view)) corners.observe(view, networkRole);
         if (!hosts.containsKey(view)) {
             hosts.put(view, new Host());
             view.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
@@ -515,7 +528,7 @@ final class ColorOsMaterialHooks {
             if (!enabled || !visible) {
                 remove(view);
             } else {
-                if (host.outline == null) host.outline = new Contour(view);
+                if (host.outline == null) host.outline = new Contour(view, host.networkRole == 4);
                 Object previous = view.getTag(TILE_CONTOUR_TAG);
                 if (previous != host.outline) {
                     if (previous instanceof Drawable drawable) view.getOverlay().remove(drawable);
@@ -690,8 +703,8 @@ final class ColorOsMaterialHooks {
         float configuredRadius, configuredStroke;
         boolean configuredNight;
         final float[] configuredCorners = {Float.NaN, Float.NaN, Float.NaN, Float.NaN};
-        final float[] nearParams = new float[]{0, .4f, .2f, .2f, 0, 0};
-        final float[] farParams = new float[]{0, .2f, .2f, .2f, 0, 0};
+        final float[] edgeParams = new float[16];
+        final float[] shadowParams = new float[16];
         Contour(View view) throws Exception { this(view, false); }
         Contour(View view, boolean circularButton) throws Exception {
             owner = new WeakReference<>(view);
@@ -728,10 +741,6 @@ final class ColorOsMaterialHooks {
             if (!circularButton && !isNotificationBg && view.getTag(TILE_CONTOUR_TAG) != this) return;
             ShadeMotionBudget.beginFrameIfNeeded();
             boolean animating = ShadeMotionBudget.isAnimating();
-            if (animating && !ShadeMotionBudget.hasBudget(ShadeMotionBudget.DECORATION_BUDGET_NANOS)) {
-                ShadeMotionBudget.markDeferred();
-                return;
-            }
             int mediaSave = mediaGeometry == null ? -1 : canvas.save();
             try {
                 if (mediaGeometry != null) {
@@ -760,7 +769,7 @@ final class ColorOsMaterialHooks {
                     }
                     if (Double.isFinite(notificationRadius.applyAsDouble(view))) {
                         float rt=uniform?radius:radii[0], rb=uniform?radius:radii[4];
-                        float strokeW = 2f*view.getResources().getDisplayMetrics().density;
+                        float strokeW = ContourInnerLight.cardMaskDepth(view.getResources().getDisplayMetrics().density);
                         Path notifPath = notificationShape.update(0,0,bounds.width(),bounds.height(),rt,rb);
                         if (animating && !renderedMask.matches(notifPath, bounds.width(), bounds.height(), strokeW)) {
                             // Avoid per-frame CPU path rasterization + 1MB bitmap upload while dragging/expanding.
@@ -781,7 +790,7 @@ final class ColorOsMaterialHooks {
                         }
                     }
                 } else if (mediaGeometry != null) {
-                    float strokeW = 2f * view.getResources().getDisplayMetrics().density;
+                    float strokeW = ContourInnerLight.cardMaskDepth(view.getResources().getDisplayMetrics().density);
                     if (animating && !renderedMask.matches(mediaGeometry.path, bounds.width(), bounds.height(), strokeW)) {
                         ShadeMotionBudget.markDeferred();
                         shader = roundShader(view);
@@ -793,23 +802,26 @@ final class ColorOsMaterialHooks {
                     shader = updateNativeMask(view, bounds, radius, surface, slider, animating) ? nativeCurveShader(view) : roundShader(view);
                 } else shader = roundShader(view);
 
-                float width = 2f * view.getResources().getDisplayMetrics().density;
+                float density = view.getResources().getDisplayMetrics().density;
+                float width = ContourInnerLight.cardMaskDepth(density);
                 boolean dark = night(view);
+                int scene = (isNotificationBg || mediaGeometry != null)
+                        ? ContourInnerLight.SCENE_NOTIFICATION
+                        : ((isBrightnessSlider || view instanceof SeekBar)
+                                ? ContourInnerLight.SCENE_SLIDER
+                                : ContourInnerLight.SCENE_TILE);
 
                 if (configuredShader != shader || configuredWidth != bounds.width()
                         || configuredHeight != bounds.height() || configuredRadius != radius
                         || configuredStroke != width || configuredNight != dark) {
                     shader.setFloatUniform("u_size", bounds.width(), bounds.height());
-                    shader.setFloatUniform("u_fadeDistance", ContourLightGeometry.fadeDistance(
-                            bounds.width(), bounds.height(), radius, circularButton));
-                    shader.setFloatUniform("uRatio", .5f + bounds.width()/(4f*(bounds.width()+bounds.height())));
-                    shader.setFloatUniform("u_corner", radius); shader.setFloatUniform("u_weight", .2f);
-                    shader.setColorUniform("uColor", Color.WHITE);
-                    nearParams[0] = farParams[0] = width; nearParams[1] = .4f * (dark ? .4f : 1f);
-                    farParams[1] = .2f * (dark ? .4f : 1f);
-                    ContourInnerLight.configure(shader, view.getResources().getDisplayMetrics().density, dark);
-                    shader.setFloatUniform("uNearLineParams", nearParams);
-                    shader.setFloatUniform("uFarLineParams", farParams);
+                    shader.setFloatUniform("u_fadeDistance", 0f);
+                    shader.setFloatUniform("u_corner", radius);
+                    shader.setFloatUniform("u_weight", .2f);
+                    if (shader == nativeCurve) {
+                        shader.setFloatUniform("uMaskDepth", width);
+                    }
+                    ContourInnerLight.configure(shader, density, dark, scene, edgeParams, shadowParams);
                     configuredShader = shader; configuredWidth = bounds.width(); configuredHeight = bounds.height();
                     configuredRadius = radius; configuredStroke = width; configuredNight = dark;
                     shaderGeneration++;
@@ -900,7 +912,7 @@ final class ColorOsMaterialHooks {
         }
         private boolean updateNativeMask(View view, Rect bounds, float radius, Drawable surface, boolean slider, boolean animating)
                 throws ReflectiveOperationException {
-            float stroke = 2f * view.getResources().getDisplayMetrics().density;
+            float stroke = ContourInnerLight.cardMaskDepth(view.getResources().getDisplayMetrics().density);
             boolean natural = true;
             ViewOutlineProvider provider = slider ? view.getOutlineProvider() : null;
             Path nativePath = null;

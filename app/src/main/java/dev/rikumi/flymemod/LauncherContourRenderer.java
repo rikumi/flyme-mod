@@ -33,8 +33,8 @@ final class LauncherContourRenderer {
     private float iconNodeWidth, iconNodeHeight, iconNodeDensity;
     private boolean iconNodeNight;
     private final RectF localBounds = new RectF();
-    private final float[] near = {0, .4f, .2f, .2f, 0, 0};
-    private final float[] far = {0, .2f, .2f, .2f, 0, 0};
+    private final float[] edgeParams = new float[16];
+    private final float[] shadowParams = new float[16];
     private Bitmap pathMask;
     private Bitmap coverageMask;
     private float coverageHeight;
@@ -171,17 +171,15 @@ final class LauncherContourRenderer {
         if(!state.ready || state.width!=width || state.height!=height || state.radius!=radius
                 || state.coverage!=coverageCorner || state.density!=density || state.night!=night || state.iconStroke!=iconStroke) {
             shader.setFloatUniform("u_size", width, height);
-            shader.setFloatUniform("u_fadeDistance", ContourLightGeometry.fadeDistance(width, height, coverageCorner, false));
-            shader.setFloatUniform("uRatio", .5f + width/(4f*(width+height)));
-            shader.setFloatUniform("u_corner", radius); shader.setFloatUniform("u_weight", .2f);
-            shader.setColorUniform("uColor", Color.WHITE);
-            // Masks retain their 2dp distance encoding; only icon strokes become thinner.
-            if (mask != null) shader.setFloatUniform("uMaskDepth", 2f*density);
-            near[0] = far[0] = (iconStroke ? 1.2f : 2f)*density;
-            near[1] = (iconStroke ? .65f : .4f) * (night ? .4f : 1f);
-            far[1] = (iconStroke ? .35f : .2f) * (night ? .4f : 1f);
-            ContourInnerLight.configure(shader,density,night);
-            shader.setFloatUniform("uNearLineParams",near); shader.setFloatUniform("uFarLineParams",far);
+            shader.setFloatUniform("u_fadeDistance", 0f);
+            shader.setFloatUniform("u_corner", radius);
+            shader.setFloatUniform("u_weight", .2f);
+            // Icon masks are encoded at 2dp by IconContourPixels; card/folder masks use cardMaskDepth.
+            if (mask != null) {
+                shader.setFloatUniform("uMaskDepth", iconStroke ? 2f * density : ContourInnerLight.cardMaskDepth(density));
+            }
+            int scene = iconStroke ? ContourInnerLight.SCENE_LAUNCHER_ICON : ContourInnerLight.SCENE_LAUNCHER_CARD;
+            ContourInnerLight.configure(shader, density, night, scene, edgeParams, shadowParams);
             state.width=width; state.height=height; state.radius=radius; state.coverage=coverageCorner;
             state.density=density; state.night=night; state.iconStroke=iconStroke; state.ready=true;
         }
@@ -222,7 +220,7 @@ final class LauncherContourRenderer {
         float width,height,radius,coverage,density;
     }
     Bitmap pathMask(View view, Path path, int width, int height) {
-        float stroke = 2f * view.getResources().getDisplayMetrics().density;
+        float stroke = ContourInnerLight.cardMaskDepth(view.getResources().getDisplayMetrics().density);
 
         if (pathCache.matches(path,width,height,stroke)) return pathMask;
         Bitmap bitmap = pathMask;
