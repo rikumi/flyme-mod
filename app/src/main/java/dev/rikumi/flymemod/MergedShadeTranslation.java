@@ -7,6 +7,11 @@ import java.util.Map;
 import java.util.WeakHashMap;
 
 final class MergedShadeTranslation {
+    interface SinkProvider {
+        float sinkFor(Object owner);
+        void onSinkApplied(Object owner, float applied);
+    }
+
     private final Field[] views;
     private final Field notifications;
     private final Method notificationTranslation;
@@ -16,6 +21,11 @@ final class MergedShadeTranslation {
     private final Field panelController;
     private final Method panelControllerTranslation;
     private final Map<Object, Boolean> nativeChildrenClean = new WeakHashMap<>();
+    private SinkProvider sinkProvider;
+
+    void setSinkProvider(SinkProvider provider) {
+        sinkProvider = provider;
+    }
 
     // Match Flyme 22 native MzQSImpl.setQSTranslationY factors:
     // mQSStatusBar=0.50f, mHeader=0.51f, mQSPanelMini/mMzQSPanelController=0.54f.
@@ -48,13 +58,17 @@ final class MergedShadeTranslation {
     void apply(Object owner, float translation, boolean reducedRowStretch) throws ReflectiveOperationException {
         clearNativeChildrenIfNeeded(owner);
         float[] activeFactors = reducedRowStretch ? reducedFactors : factors;
+        float sink = sinkProvider != null ? sinkProvider.sinkFor(owner) : 0f;
         int group = 0;
         for (Field field : views) {
+            int idx = group++;
             View view = (View) field.get(owner);
             if (view == null) continue;
-            float target = translation * activeFactors[Math.min(group++, activeFactors.length - 1)];
+            float extra = idx == 1 ? sink : (idx == 2 ? 2f * sink : 0f);
+            float target = translation * activeFactors[Math.min(idx, activeFactors.length - 1)] + extra;
             if (view.getTranslationY() != target) view.setTranslationY(target);
         }
+        if (sinkProvider != null) sinkProvider.onSinkApplied(owner, sink);
         Object interactor = notifications.get(owner);
         if (interactor != null) notificationTranslation.invoke(interactor, translation * (reducedRowStretch ? .57f : .6f));
     }
@@ -69,8 +83,25 @@ final class MergedShadeTranslation {
 
     void onNativeFallback(Object owner) throws IllegalAccessException {
         nativeChildrenClean.remove(owner);
+        float sink = sinkProvider != null ? sinkProvider.sinkFor(owner) : 0f;
         View container = (View) views[2].get(owner);
-        if (container != null && container.getTranslationY() != 0f) container.setTranslationY(0f);
+        float target = 2f * sink;
+        if (container != null && container.getTranslationY() != target) container.setTranslationY(target);
+    }
+
+    void applySinkAfterNative(Object owner) throws IllegalAccessException {
+        if (sinkProvider == null) return;
+        float sink = sinkProvider.sinkFor(owner);
+        View header = (View) views[1].get(owner);
+        if (header != null && sink != 0f) {
+            header.setTranslationY(header.getTranslationY() + sink);
+        }
+        View container = (View) views[2].get(owner);
+        float target = 2f * sink;
+        if (container != null && container.getTranslationY() != target) {
+            container.setTranslationY(target);
+        }
+        sinkProvider.onSinkApplied(owner, sink);
     }
 
     private void clearNativeChildrenIfNeeded(Object owner) throws ReflectiveOperationException {

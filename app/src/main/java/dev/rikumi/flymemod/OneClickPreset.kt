@@ -123,6 +123,7 @@ internal object OneClickPreset {
         ModuleSettings.GESTURE_BAR_WIDTH_DP to 100,
         ModuleSettings.HOME_ICON_MINIMUM_SIZE_SCALE to ModuleSettings.HOME_ICON_MINIMUM_SIZE_SCALE_DEFAULT,
         ModuleSettings.LIGHT_OPACITY to 10,
+        ModuleSettings.LIMIT_AOD_MOVEMENT_RANGE_DP to ModuleSettings.LIMIT_AOD_MOVEMENT_RANGE_DEFAULT,
         ModuleSettings.LOCK_CLOCK_FONT to 2,
         ModuleSettings.LOCK_CLOCK_SPACING to -4,
         ModuleSettings.NOTIFICATION_BACKGROUND_SATURATION to ModuleSettings.TILE_BACKGROUND_SATURATION_DEFAULT,

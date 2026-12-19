@@ -109,7 +109,7 @@ final class SimpleQsTextHooks {
             TextView title = (TextView) field(tile, "deviceCenterText");
             if (title != null) {
                 float base = primaryBaseSize(title.getContext(), remember(title).size);
-                text(title, optimizeText, base, optimizeText);
+                text(title, optimizeText, base, optimizeText ? 1.15f : 1f);
             }
         } else {
             boolean horizontal = isHorizontalTile(tile);
@@ -170,8 +170,8 @@ final class SimpleQsTextHooks {
         if (!optimizeText) { restore(title); restore(subtitle); restore(group); return; }
         float titleBase = primaryBaseSize(title.getContext(), remember(title).size);
         float subtitleBase = secondaryBaseSize(subtitle.getContext(), remember(subtitle).size);
-        text(title, true, titleBase, true);
-        text(subtitle, true, subtitleBase, true);
+        text(title, true, titleBase, 1.15f);
+        text(subtitle, true, subtitleBase, 1.28f);
         remember(subtitle);
         ViewGroup.LayoutParams rawParams = subtitle.getLayoutParams();
         boolean layoutChanged = false;
@@ -189,12 +189,12 @@ final class SimpleQsTextHooks {
         if (layoutChanged) subtitle.setLayoutParams(rawParams);
     }
 
-    private void text(TextView text, boolean adjust, float baseSize, boolean optimizeText) {
+    private void text(TextView text, boolean adjust, float baseSize, float scale) {
         if (!adjust) { restore(text); return; }
         Original original = remember(text);
-        float size = (baseSize > 0f ? baseSize : original.size) * (optimizeText ? 1.15f : 1f);
+        float size = (baseSize > 0f ? baseSize : original.size) * scale;
         if (Math.abs(text.getTextSize() - size) > .01f) text.setTextSize(TypedValue.COMPLEX_UNIT_PX, size);
-        shiftText(text, optimizeText ? 5f : 0f);
+        shiftText(text, scale > 1f ? 5f : 0f);
     }
 
     private void shiftText(TextView text, float dp) {

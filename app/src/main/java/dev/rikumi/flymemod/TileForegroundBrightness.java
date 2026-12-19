@@ -11,7 +11,8 @@ import java.util.function.BooleanSupplier;
 import java.util.function.IntSupplier;
 
 final class TileForegroundBrightness {
-    private final BooleanSupplier enabled, splitNetwork;
+    private static final int SUBTITLE_BRIGHTNESS_PERCENT = 70;
+    private final BooleanSupplier enabled, subtitleEnabled, splitNetwork;
     private final IntSupplier percentage;
     private final BiConsumer<String, Throwable> log;
     private final Class<?> tile;
@@ -20,10 +21,12 @@ final class TileForegroundBrightness {
     private final Set<View> icons = Collections.newSetFromMap(new WeakHashMap<>());
 
     TileForegroundBrightness(ClassLoader loader, BooleanSupplier enabled, IntSupplier percentage,
-                             BooleanSupplier splitNetwork, BiConsumer<String, Throwable> log)
+                             BooleanSupplier subtitleEnabled, BooleanSupplier splitNetwork,
+                             BiConsumer<String, Throwable> log)
             throws ReflectiveOperationException {
         this.enabled = enabled;
         this.percentage = percentage;
+        this.subtitleEnabled = subtitleEnabled;
         this.splitNetwork = splitNetwork;
         this.log = log;
         tile = loader.loadClass("com.android.systemui.qs.tileimpl.QSTileViewImpl");
@@ -32,11 +35,11 @@ final class TileForegroundBrightness {
 
     int subtitle(View owner, int color) throws ReflectiveOperationException {
         tiles.add(owner);
-        if (!enabled.getAsBoolean()) return color;
+        if (!subtitleEnabled.getAsBoolean()) return color;
         boolean horizontal = tile.isInstance(owner) ? !(Boolean) square.invoke(owner)
                 : splitNetwork.getAsBoolean() && owner.getClass().getName().equals(
                         "com.flyme.systemui.qs.tileimpl.ConnectivityQSTileViewImpl");
-        return horizontal ? withBrightness(color, percentage.getAsInt()) : color;
+        return horizontal ? withBrightness(color, SUBTITLE_BRIGHTNESS_PERCENT) : color;
     }
 
     int icon(View owner, int state, int color) {

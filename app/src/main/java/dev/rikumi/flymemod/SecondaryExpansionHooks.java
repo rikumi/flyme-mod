@@ -22,9 +22,9 @@ final class SecondaryExpansionHooks {
     private static final String QS = "com.android.systemui.shade.QuickSettingsControllerImpl";
     private static final String IMPL = "com.flyme.systemui.qs.MzQSImpl";
     private static final String GRID = "com.flyme.systemui.controlcenter.qs.UnifiedTileLayout";
-    private static final float MAX_FRACTION_RATE = 4.8f;
-    private static final float SMOOTHER_EASE_TIME_SEC = 0.036f;
-    private static final long MIN_FLING_DURATION_MS = 160L;
+    private static final float MAX_FRACTION_RATE = 6.0f;
+    private static final float SMOOTHER_EASE_TIME_SEC = 0.030f;
+    private static final long MIN_FLING_DURATION_MS = 140L;
     private static final long MAX_FLING_DURATION_MS = 300L;
     private static final int SAME_BOUNDS_TOLERANCE_PX = 4;
     private final Consumer<Context> settings;

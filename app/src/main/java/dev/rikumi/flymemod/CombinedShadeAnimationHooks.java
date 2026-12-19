@@ -97,6 +97,10 @@ final class CombinedShadeAnimationHooks {
 
     void setSecondaryOwner(Predicate<Object> owner) { secondaryOwner = owner; }
 
+    void setSinkProvider(MergedShadeTranslation.SinkProvider provider) {
+        fastTranslation.setSinkProvider(provider);
+    }
+
     void releaseForSecondary(Object quickSettings) {
         Gesture gesture = gestures.remove(quickSettings);
         if (gesture == null) return;
@@ -155,7 +159,9 @@ final class CombinedShadeAnimationHooks {
             Object target = chain.getThisObject();
             if (!enabled.getAsBoolean()) {
                 fastTranslation.onNativeFallback(target);
-                return chain.proceed();
+                Object result = chain.proceed();
+                fastTranslation.applySinkAfterNative(target);
+                return result;
             }
             if (Boolean.TRUE.equals(writingTranslation.get())) {
                 applyTranslation(target, (Float) chain.getArg(0));

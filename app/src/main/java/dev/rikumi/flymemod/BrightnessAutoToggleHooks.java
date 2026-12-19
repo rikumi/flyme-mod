@@ -26,11 +26,13 @@ import android.view.View;
 import android.view.ViewConfiguration;
 import android.view.ViewGroup;
 import android.widget.ImageView;
+import io.github.libxposed.api.XposedInterface;
 import java.lang.ref.WeakReference;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
 import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 import java.util.WeakHashMap;
 import java.util.function.BiConsumer;
@@ -74,6 +76,8 @@ final class BrightnessAutoToggleHooks {
     private final Map<ImageView, Boolean> origEnabled = new WeakHashMap<>();
     private final Map<ImageView, Drawable> origForeground = new WeakHashMap<>();
     private final Map<ViewGroup, DeferredSliderTouchGesture> touchGestures = new WeakHashMap<>();
+    private final ThreadLocal<Boolean> forwarding = new ThreadLocal<>();
+    private final ThreadLocal<Boolean> suppressIconClickable = new ThreadLocal<>();
     private final Matrix hitMatrix = new Matrix();
     private final RectF hitRectF = new RectF();
 
@@ -179,15 +183,18 @@ final class BrightnessAutoToggleHooks {
 
         if (customDispatchClass != null) {
             installer.hook(customDispatchClass.getName(), "dispatchTouchEvent", chain -> {
+                if (Boolean.TRUE.equals(forwarding.get())) {
+                    return chain.proceed();
+                }
                 ViewGroup container = (ViewGroup) chain.getThisObject();
                 MotionEvent event = (MotionEvent) chain.getArg(0);
-                if (handleDispatchTouchEvent(container, event)) return true;
-                return chain.proceed();
+                return dispatchWithIconTapGuard(container, event, chain);
             }, MotionEvent.class);
         }
 
         installer.hook("android.view.ViewGroup", "dispatchTouchEvent", chain -> {
-            if (touchGestures.isEmpty() && (!enabled.getAsBoolean() || icons.isEmpty())) {
+            if (Boolean.TRUE.equals(forwarding.get())
+                    || (touchGestures.isEmpty() && (!enabled.getAsBoolean() || icons.isEmpty()))) {
                 return chain.proceed();
             }
             ViewGroup container = (ViewGroup) chain.getThisObject();
@@ -195,8 +202,7 @@ final class BrightnessAutoToggleHooks {
                 return chain.proceed();
             }
             MotionEvent event = (MotionEvent) chain.getArg(0);
-            if (handleDispatchTouchEvent(container, event)) return true;
-            return chain.proceed();
+            return dispatchWithIconTapGuard(container, event, chain);
         }, MotionEvent.class);
 
         installer.hook("android.widget.ImageView", "onDraw", chain -> {
@@ -239,11 +245,12 @@ final class BrightnessAutoToggleHooks {
         }
     }
 
-    private boolean handleDispatchTouchEvent(ViewGroup container, MotionEvent event) {
-        if (container == null || event == null) return false;
+    private Object dispatchWithIconTapGuard(ViewGroup container, MotionEvent event,
+            XposedInterface.Chain chain) throws Throwable {
+        if (container == null || event == null) return chain.proceed();
         if (touchGestures.isEmpty() && (!enabled.getAsBoolean()
                 || (icons.isEmpty() && !ownerClass.isInstance(container)))) {
-            return false;
+            return chain.proceed();
         }
         int action = event.getActionMasked();
         if (action == MotionEvent.ACTION_DOWN) {
@@ -276,23 +283,146 @@ final class BrightnessAutoToggleHooks {
                         if (slider == null) continue;
                         applyInteractiveState(icon, true);
                         touchGestures.put(container, new DeferredSliderTouchGesture(
-                                container, icon, slider, bounds, event, () -> toggleFromTap(icon)));
+                                container, icon, bounds, event, () -> toggleFromTap(icon)));
                         break;
                     }
                 }
             }
         }
         DeferredSliderTouchGesture gesture = touchGestures.get(container);
-        if (gesture == null) return false;
+        if (gesture == null) return chain.proceed();
+        boolean finish = action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL;
+        boolean active = enabled.getAsBoolean();
         try {
-            gesture.dispatch(event, enabled.getAsBoolean());
+            if (gesture.cancelled) return true;
+            boolean cancel = !active || action == MotionEvent.ACTION_CANCEL;
+            boolean moved = Math.abs(event.getX() - gesture.startX) > gesture.slop
+                    || Math.abs(event.getY() - gesture.startY) > gesture.slop
+                    || event.getPointerCount() > 1;
+            if (!gesture.iconCancelled) {
+                MotionEvent copy = MotionEvent.obtain(event);
+                try {
+                    if (cancel || moved) {
+                        copy.setAction(MotionEvent.ACTION_CANCEL);
+                        gesture.iconCancelled = true;
+                    }
+                    gesture.icon.onTouchEvent(copy);
+                } finally {
+                    copy.recycle();
+                }
+            }
+            if (!cancel && moved && !gesture.forwardedToContainer) {
+                gesture.forwardedToContainer = true;
+                MotionEvent down = gesture.deferredDown;
+                gesture.deferredDown = null;
+                if (down != null) {
+                    try {
+                        dispatchDownToContainer(container, down);
+                    } finally {
+                        down.recycle();
+                    }
+                }
+            }
+            if (gesture.forwardedToContainer) {
+                if (cancel) {
+                    gesture.cancelled = true;
+                    container.requestDisallowInterceptTouchEvent(false);
+                    if (action == MotionEvent.ACTION_CANCEL) {
+                        return proceedForwarding(chain);
+                    }
+                    MotionEvent cancelCopy = MotionEvent.obtain(event);
+                    try {
+                        cancelCopy.setAction(MotionEvent.ACTION_CANCEL);
+                        return proceedForwarding(chain, cancelCopy);
+                    } finally {
+                        cancelCopy.recycle();
+                    }
+                }
+                return proceedForwarding(chain);
+            }
+            if (!cancel && !moved && action == MotionEvent.ACTION_UP) {
+                gesture.onTap.run();
+            }
+            if (cancel) {
+                gesture.cancelled = true;
+                container.requestDisallowInterceptTouchEvent(false);
+            }
+            return true;
         } finally {
-            if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+            if (finish) {
                 DeferredSliderTouchGesture done = touchGestures.remove(container);
                 if (done != null) done.recycle();
+                container.requestDisallowInterceptTouchEvent(false);
             }
         }
-        return true;
+    }
+
+    private Object proceedForwarding(XposedInterface.Chain chain) throws Throwable {
+        Boolean prev = forwarding.get();
+        forwarding.set(Boolean.TRUE);
+        try {
+            return chain.proceed();
+        } finally {
+            if (prev == null) forwarding.remove();
+            else forwarding.set(prev);
+        }
+    }
+
+    private Object proceedForwarding(XposedInterface.Chain chain, MotionEvent replacement) throws Throwable {
+        Boolean prev = forwarding.get();
+        forwarding.set(Boolean.TRUE);
+        try {
+            return chain.proceed(new Object[]{replacement});
+        } finally {
+            if (prev == null) forwarding.remove();
+            else forwarding.set(prev);
+        }
+    }
+
+    /**
+     * Replays the deferred ACTION_DOWN through BrightnessSliderView.dispatchTouchEvent so native
+     * mirror touch listeners receive the gesture stream while keeping brightness icons temporarily
+     * non-clickable so the event falls through to ToggleSeekBar in both the panel and mirror.
+     */
+    private void dispatchDownToContainer(ViewGroup container, MotionEvent down) {
+        Boolean prevForwarding = forwarding.get();
+        Boolean prevSuppress = suppressIconClickable.get();
+        List<ImageView> suppressed = new ArrayList<>();
+        for (ImageView icon : new ArrayList<>(icons.keySet())) {
+            if (icon != null && icon.isClickable() && isBrightnessIcon(icon)) {
+                icon.setClickable(false);
+                suppressed.add(icon);
+            }
+        }
+        forwarding.set(Boolean.TRUE);
+        suppressIconClickable.set(Boolean.TRUE);
+        MotionEvent copy = MotionEvent.obtain(down);
+        try {
+            container.dispatchTouchEvent(copy);
+        } finally {
+            copy.recycle();
+            if (prevSuppress == null) suppressIconClickable.remove();
+            else suppressIconClickable.set(prevSuppress);
+            if (prevForwarding == null) forwarding.remove();
+            else forwarding.set(prevForwarding);
+            boolean active = enabled.getAsBoolean();
+            if (!Boolean.TRUE.equals(prevSuppress)) {
+                for (ImageView icon : suppressed) {
+                    if (!icon.isClickable()
+                            && (!origClickable.containsKey(icon) || (active && isBrightnessIcon(icon)))) {
+                        icon.setClickable(true);
+                    }
+                }
+                if (active) {
+                    for (ImageView icon : new ArrayList<>(icons.keySet())) {
+                        if (icon != null && origClickable.containsKey(icon)
+                                && !icon.isClickable() && isBrightnessIcon(icon)) {
+                            icon.setClickable(true);
+                        }
+                    }
+                }
+            }
+        }
     }
 
     private Rect computeIconHitBounds(ViewGroup container, ImageView icon) {
@@ -417,7 +547,8 @@ final class BrightnessAutoToggleHooks {
                 origForeground.put(icon, icon.getForeground());
                 icon.setForeground(EarphoneNoiseRipple.create());
             }
-            if (!icon.isClickable()) icon.setClickable(true);
+            boolean wantClickable = !Boolean.TRUE.equals(suppressIconClickable.get());
+            if (icon.isClickable() != wantClickable) icon.setClickable(wantClickable);
             if (!icon.isEnabled()) icon.setEnabled(true);
         } else if (origClickable.containsKey(icon)) {
             Boolean prevClickable = origClickable.remove(icon);
@@ -580,25 +711,21 @@ final class BrightnessAutoToggleHooks {
 
     /**
      * Routes taps on the brightness icon exclusively to the icon (so tapping does not jump the
-     * brightness seekbar to the bottom) while seamlessly forwarding drag gestures to the slider.
+     * brightness seekbar to the bottom) while seamlessly forwarding drag gestures through the
+     * container's native dispatch path so both the panel slider and brightness mirror stay in sync.
      */
     private static final class DeferredSliderTouchGesture {
-        private final ViewGroup parent;
-        private final View slider;
-        private final TouchDelegate icon;
-        private final Runnable onTap;
-        private final float startX, startY;
-        private final int slop;
-        private final Matrix transform = new Matrix();
-        private MotionEvent deferredDown;
-        private boolean forwardedToSlider;
-        private boolean iconCancelled;
-        private boolean cancelled;
+        final TouchDelegate icon;
+        final Runnable onTap;
+        final float startX, startY;
+        final int slop;
+        MotionEvent deferredDown;
+        boolean forwardedToContainer;
+        boolean iconCancelled;
+        boolean cancelled;
 
-        DeferredSliderTouchGesture(ViewGroup parent, View icon, View slider, Rect bounds, MotionEvent down,
+        DeferredSliderTouchGesture(ViewGroup parent, View icon, Rect bounds, MotionEvent down,
                 Runnable onTap) {
-            this.parent = parent;
-            this.slider = slider;
             this.icon = new TouchDelegate(bounds, icon);
             this.onTap = onTap;
             this.startX = down.getX();
@@ -606,65 +733,6 @@ final class BrightnessAutoToggleHooks {
             this.slop = ViewConfiguration.get(parent.getContext()).getScaledTouchSlop();
             this.deferredDown = MotionEvent.obtain(down);
             parent.requestDisallowInterceptTouchEvent(true);
-        }
-
-        void dispatch(MotionEvent event, boolean active) {
-            int action = event.getActionMasked();
-            boolean finish = action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL;
-            try {
-                if (cancelled) return;
-                boolean cancel = !active || action == MotionEvent.ACTION_CANCEL;
-                boolean moved = Math.abs(event.getX() - startX) > slop
-                        || Math.abs(event.getY() - startY) > slop
-                        || event.getPointerCount() > 1;
-                if (!iconCancelled) {
-                    MotionEvent copy = MotionEvent.obtain(event);
-                    try {
-                        if (cancel || moved) {
-                            copy.setAction(MotionEvent.ACTION_CANCEL);
-                            iconCancelled = true;
-                        }
-                        icon.onTouchEvent(copy);
-                    } finally {
-                        copy.recycle();
-                    }
-                }
-                if (!cancel && moved && !forwardedToSlider) {
-                    forwardedToSlider = true;
-                    if (deferredDown != null) {
-                        forwardToSlider(deferredDown, false);
-                        deferredDown.recycle();
-                        deferredDown = null;
-                    }
-                }
-                if (forwardedToSlider) {
-                    forwardToSlider(event, cancel);
-                } else if (!cancel && !moved && action == MotionEvent.ACTION_UP) {
-                    onTap.run();
-                }
-                if (cancel) {
-                    cancelled = true;
-                    parent.requestDisallowInterceptTouchEvent(false);
-                }
-            } finally {
-                if (finish) {
-                    parent.requestDisallowInterceptTouchEvent(false);
-                }
-            }
-        }
-
-        private void forwardToSlider(MotionEvent source, boolean asCancel) {
-            MotionEvent copy = MotionEvent.obtain(source);
-            try {
-                if (asCancel) copy.setAction(MotionEvent.ACTION_CANCEL);
-                transform.reset();
-                parent.transformMatrixToGlobal(transform);
-                slider.transformMatrixToLocal(transform);
-                copy.transform(transform);
-                slider.dispatchTouchEvent(copy);
-            } finally {
-                copy.recycle();
-            }
         }
 
         void recycle() {
