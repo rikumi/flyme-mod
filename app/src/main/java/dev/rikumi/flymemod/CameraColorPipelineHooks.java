@@ -48,6 +48,7 @@ final class CameraColorPipelineHooks {
 
     private Method setTag;
     private Method getTag;
+    private Method currentModeMethod;
     private CaptureRequest.Key<Integer> hdrEnableKey;
     private CaptureRequest.Key<Integer> hdrCustomTriggerKey;
     private CaptureRequest.Key<Integer> mfnrEnableKey;
@@ -123,7 +124,29 @@ final class CameraColorPipelineHooks {
     }
 
     private boolean disableRawMfnr() {
-        return getBool(ModuleSettings.CAMERA_DISABLE_RAW_MFNR);
+        return shouldDisableRawMfnr(getBool(ModuleSettings.CAMERA_DISABLE_RAW_MFNR), currentModeName());
+    }
+
+    static boolean shouldDisableRawMfnr(boolean settingEnabled, String modeName) {
+        return settingEnabled && !isHighPixelMode(modeName);
+    }
+
+    static boolean isHighPixelMode(String modeName) {
+        return "HIGH_PIXEL".equals(modeName);
+    }
+
+    private String currentModeName() {
+        Method method = currentModeMethod;
+        if (method == null) return null;
+        try {
+            Object mode = method.invoke(null);
+            if (mode instanceof Enum<?>) {
+                return ((Enum<?>) mode).name();
+            }
+            return mode != null ? mode.toString() : null;
+        } catch (Throwable ignored) {
+            return null;
+        }
     }
 
     private boolean disableActionShot() {
@@ -450,6 +473,14 @@ final class CameraColorPipelineHooks {
         }
 
         try {
+            Class<?> modeTypeHelper = loader.loadClass("com.meizu.media.camera.mode.CameraModeType");
+            currentModeMethod = modeTypeHelper.getDeclaredMethod("d");
+            currentModeMethod.setAccessible(true);
+        } catch (ReflectiveOperationException error) {
+            log.accept("Cannot resolve CameraModeType.d()", error);
+        }
+
+        try {
             Class<?> srTypeKt = loader.loadClass("com.meizu.media.camera.util.SuperZoomTypeKt");
             Object srTypeObj = srTypeKt.getDeclaredMethod("getType").invoke(null);
             if (srTypeObj != null) {
@@ -604,7 +635,8 @@ final class CameraColorPipelineHooks {
                             + ", qcomMfnrOff=" + noQcomMfnr
                             + ", superZoomOff=" + noSr
                             + ", nr=" + (nrSelection > 0 ? (nrSelection - 1) : -1)
-                            + ", edge=" + (edgeSelection > 0 ? (edgeSelection - 1) : -1), null);
+                            + ", edge=" + (edgeSelection > 0 ? (edgeSelection - 1) : -1)
+                            + ", mode=" + currentModeName(), null);
                 }
             }
         }
