@@ -43,6 +43,7 @@
         <package android:name="com.android.mms" />
         <package android:name="com.android.permissioncontroller" />
         <package android:name="com.android.phone" />
+        <package android:name="com.android.providers.media.module" />
         <package android:name="com.android.soundrecorder" />
         <package android:name="com.flyme.meizu.store" />
         <package android:name="com.flyme.sceneengine" />

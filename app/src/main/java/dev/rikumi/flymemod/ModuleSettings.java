@@ -18,6 +18,7 @@ public final class ModuleSettings {
     public static final String WIRELESS_DEBUG_THEME_FIX = "wireless_debug_theme_fix";
     public static final String FIX_ZYGOTE_RESTART_UNLOCK = "fix_zygote_restart_unlock";
     public static final String FIX_ZYGOTE_RESTART_PASSWORD = "fix_zygote_restart_password";
+    public static final String FIX_THIRD_PARTY_FILE_MANAGER_DUPLICATES = "fix_third_party_file_manager_duplicates";
     public static final String FINGERPRINT_SUCCESS_HAPTIC = "fingerprint_success_haptic";
     public static final String REMOVE_FINGERPRINT_ANIMATION = "remove_fingerprint_animation";
     public static final String SETTINGS_HOME_FORCE_GOOGLE = "settings_home_force_google";

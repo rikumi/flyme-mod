@@ -321,6 +321,7 @@ public final class SettingsProvider extends ContentProvider {
         columns.add(ModuleSettings.WIRELESS_DEBUG_THEME_FIX);
         columns.add(ModuleSettings.FIX_ZYGOTE_RESTART_UNLOCK);
         columns.add(ModuleSettings.FIX_ZYGOTE_RESTART_PASSWORD);
+        columns.add(ModuleSettings.FIX_THIRD_PARTY_FILE_MANAGER_DUPLICATES);
         columns.add(ModuleSettings.FINGERPRINT_SUCCESS_HAPTIC);
         columns.add(ModuleSettings.REMOVE_FINGERPRINT_ANIMATION);
         columns.add(ModuleSettings.DARK_APP_WHITELIST_MODE);
@@ -549,6 +550,7 @@ public final class SettingsProvider extends ContentProvider {
         values.add(prefs.getBoolean(ModuleSettings.WIRELESS_DEBUG_THEME_FIX, false) ? 1 : 0);
         values.add(prefs.getBoolean(ModuleSettings.FIX_ZYGOTE_RESTART_UNLOCK, false) ? 1 : 0);
         values.add(prefs.getBoolean(ModuleSettings.FIX_ZYGOTE_RESTART_PASSWORD, false) ? 1 : 0);
+        values.add(prefs.getBoolean(ModuleSettings.FIX_THIRD_PARTY_FILE_MANAGER_DUPLICATES, false) ? 1 : 0);
         values.add(prefs.getBoolean(ModuleSettings.FINGERPRINT_SUCCESS_HAPTIC, false) ? 1 : 0);
         values.add(prefs.getBoolean(ModuleSettings.REMOVE_FINGERPRINT_ANIMATION, false) ? 1 : 0);
         values.add(prefs.getBoolean(ModuleSettings.DARK_APP_WHITELIST_MODE, false) ? 1 : 0);

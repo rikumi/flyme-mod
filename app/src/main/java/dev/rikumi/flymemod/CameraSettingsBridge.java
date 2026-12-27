@@ -36,6 +36,7 @@ public final class CameraSettingsBridge extends Application {
                 || ModuleSettings.WIRELESS_DEBUG_THEME_FIX.equals(key)
                 || ModuleSettings.FIX_ZYGOTE_RESTART_UNLOCK.equals(key)
                 || ModuleSettings.FIX_ZYGOTE_RESTART_PASSWORD.equals(key)
+                || ModuleSettings.FIX_THIRD_PARTY_FILE_MANAGER_DUPLICATES.equals(key)
                 || ModuleSettings.FINGERPRINT_SUCCESS_HAPTIC.equals(key)
                 || ModuleSettings.REMOVE_FINGERPRINT_ANIMATION.equals(key)
                 || ModuleSettings.LOCK_CLOCK_FONT.equals(key)
@@ -167,6 +168,7 @@ public final class CameraSettingsBridge extends Application {
         desired.put(ModuleSettings.WIRELESS_DEBUG_THEME_FIX, local.getBoolean(ModuleSettings.WIRELESS_DEBUG_THEME_FIX, false));
         desired.put(ModuleSettings.FIX_ZYGOTE_RESTART_UNLOCK, local.getBoolean(ModuleSettings.FIX_ZYGOTE_RESTART_UNLOCK, false));
         desired.put(ModuleSettings.FIX_ZYGOTE_RESTART_PASSWORD, local.getBoolean(ModuleSettings.FIX_ZYGOTE_RESTART_PASSWORD, false));
+        desired.put(ModuleSettings.FIX_THIRD_PARTY_FILE_MANAGER_DUPLICATES, local.getBoolean(ModuleSettings.FIX_THIRD_PARTY_FILE_MANAGER_DUPLICATES, false));
         boolean hideRootEnvEnabled = local.getBoolean(ModuleSettings.HIDE_ROOT_ENV_APPS_ENABLED, false);
         desired.put(ModuleSettings.HIDE_ROOT_ENV_APPS_ENABLED, hideRootEnvEnabled);
         Set<String> rootEnvPackages = hideRootEnvEnabled

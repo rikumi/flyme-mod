@@ -540,6 +540,7 @@ internal val SETTINGS_GROUPS: Map<String, List<SettingsGroup>> = mapOf(
         SettingsGroup("系统杂项", listOf(
             SwitchItem(ModuleSettings.FIX_ZYGOTE_RESTART_UNLOCK, "修复重启系统服务后解锁卡顿"),
             SwitchItem(ModuleSettings.FIX_ZYGOTE_RESTART_PASSWORD, "修复重启系统服务后强制输入密码"),
+            SwitchItem(ModuleSettings.FIX_THIRD_PARTY_FILE_MANAGER_DUPLICATES, "修复第三方文件管理器文件重复"),
             SwitchItem(ModuleSettings.DARK_SYSTEM_APP_BLACK_BACKGROUND, "深色模式系统应用背景纯黑"),
             ActionItem("landscape_games", "横屏游戏宽度适配") { it.onSelectGameApplications() },
         )),

@@ -25,7 +25,7 @@ public final class ScopeRestartPlan {
         try (BufferedReader reader = new BufferedReader(new InputStreamReader(input, StandardCharsets.UTF_8))) {
             for (String line; (line = reader.readLine()) != null;) {
                 String pkg = line.trim();
-                if (pkg.equals("system")) continue;
+                if (pkg.equals("system") || pkg.equals(MediaProviderDuplicateHooks.PACKAGE_NAME)) continue;
                 if (!pkg.matches("[A-Za-z0-9_]+(?:\\.[A-Za-z0-9_]+)+")) continue;
                 try {
                     PackageInfo info = context.getPackageManager().getPackageInfo(pkg,

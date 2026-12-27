@@ -8,6 +8,7 @@ com.android.mms
 com.android.packageinstaller
 com.android.permissioncontroller
 com.android.phone
+com.android.providers.media.module
 com.android.settings
 com.android.soundrecorder
 com.android.systemui

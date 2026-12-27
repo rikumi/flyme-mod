@@ -533,6 +533,19 @@ public final class XposedInit extends XposedModule {
     }
 
     private void installPackageHooks(String packageName, ClassLoader loader) {
+        if (MediaProviderDuplicateHooks.PACKAGE_NAME.equals(packageName)) {
+            try {
+                SharedPreferences prefs = cameraPreferences();
+                MediaProviderDuplicateHooks.install(loader,
+                        (name, method, hooker, parameters) -> install(loader, name, method, hooker, parameters),
+                        this::deoptimize,
+                        () -> prefs.getBoolean(ModuleSettings.FIX_THIRD_PARTY_FILE_MANAGER_DUPLICATES, false),
+                        (message, error) -> log(error == null ? Log.INFO : Log.ERROR, "FlymeMod", message, error));
+            } catch (ReflectiveOperationException | RuntimeException | LinkageError error) {
+                log(Log.ERROR, "FlymeMod", "Cannot resolve MediaProvider duplicate entry hooks", error);
+            }
+            return;
+        }
         if ("com.flyme.systemuiex".equals(packageName) || "com.android.systemui".equals(packageName)) {
             try {
                 DeviceRightsHooks.installAppProcess(this, loader, packageName,
