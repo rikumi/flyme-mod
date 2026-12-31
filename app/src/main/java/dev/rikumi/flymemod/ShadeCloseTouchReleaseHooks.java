@@ -25,6 +25,12 @@ final class ShadeCloseTouchReleaseHooks {
     private static final String PANEL = "com.android.systemui.shade.NotificationPanelViewController";
     private static final String CENTER = "com.flyme.systemui.controlcenter.phone.CenterController";
 
+    static final int TARGET_NONE = ShadeCloseTouchReleasePolicy.TARGET_NONE;
+    static final int TARGET_PANEL = ShadeCloseTouchReleasePolicy.TARGET_PANEL;
+    static final int TARGET_CENTER = ShadeCloseTouchReleasePolicy.TARGET_CENTER;
+    static final int TARGET_ANY = ShadeCloseTouchReleasePolicy.TARGET_ANY;
+    private static final long PASS_THROUGH_TIMEOUT_MS = 900L;
+
     private final BiConsumer<String, Throwable> log;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
 
@@ -33,21 +39,31 @@ final class ShadeCloseTouchReleaseHooks {
     private final Method windowSetPanelVisible, windowSetControlCenterVisible;
     private final Field stateKeyguardShowing, stateBouncerShowing, stateDozing;
     private final Field stateHeadsUpShowing, stateLiveNotifShowing, stateStatusBarState;
+    private final Field statePanelVisible, stateCenterVisible;
 
-    private final Field panelWindowCtrl, panelBarState, panelHeadsUpPinned;
+    private final Field panelWindowCtrl, panelBarState, panelHeadsUpPinned, panelShowingFilter;
     private final Field panelExpandedHeight, panelExpandedFraction, panelIsFlinging;
-    private final Method panelIsFullyCollapsed, panelIsTracking, panelCancelHeightAnimator, panelSetClosing;
+    private final Method panelIsFullyCollapsed, panelIsTracking, panelIsClosing, panelCancelHeightAnimator, panelSetClosing;
+    private final Method panelOnFlingEnd, panelOnExpandingFinished, panelOnFinishInflate;
 
     private final Field centerKeyguard, centerTracking;
     private final Field centerExpandedHeight, centerExpandedFraction, centerIsFlinging;
     private final Method keyguardIsShowing;
     private final Method centerIsFullyCollapsed, centerCancelHeightAnimator, centerSetIsClosing;
+    private final Method centerOnFlingEnd, centerIsClosing;
 
     private final Field shadeWindowCtrl, shadeStatusBarState;
     private final Method statusBarStateGet;
 
     private WeakReference<Object> activeWindowController = new WeakReference<>(null);
+    private WeakReference<Object> activePanel = new WeakReference<>(null);
+    private WeakReference<Object> activeCenter = new WeakReference<>(null);
     private boolean closingPassThrough;
+    private int closingTarget = TARGET_NONE;
+    private int inFlingDepth;
+    private boolean lastPanelVisible;
+    private boolean lastControlCenterVisible;
+    private final Runnable passThroughWatchdog = () -> clearPassThrough(activeWindowController.get());
 
     ShadeCloseTouchReleaseHooks(ClassLoader loader, BiConsumer<String, Throwable> log)
             throws ReflectiveOperationException {
@@ -68,18 +84,25 @@ final class ShadeCloseTouchReleaseHooks {
         stateHeadsUpShowing = field(winState, "headsUpNotificationShowing");
         stateLiveNotifShowing = optionalField(winState, "liveNotificationListShowing");
         stateStatusBarState = field(winState, "statusBarState");
+        statePanelVisible = optionalField(winState, "panelVisible");
+        stateCenterVisible = optionalField(winState, "centerControllerVisible");
 
         Class<?> panel = loader.loadClass(PANEL);
         panelWindowCtrl = field(panel, "mNotificationShadeWindowController");
         panelBarState = field(panel, "mBarState");
         panelHeadsUpPinned = optionalField(panel, "mHeadsUpPinnedMode");
+        panelShowingFilter = optionalField(panel, "mShowingFilterPanel");
         panelExpandedHeight = optionalField(panel, "mExpandedHeight");
         panelExpandedFraction = optionalField(panel, "mExpandedFraction");
         panelIsFlinging = optionalField(panel, "mIsFlinging");
         panelIsFullyCollapsed = optionalMethod(panel, "isFullyCollapsed");
         panelIsTracking = optionalMethod(panel, "isTracking");
+        panelIsClosing = optionalMethod(panel, "isClosing");
         panelCancelHeightAnimator = optionalMethod(panel, "cancelHeightAnimator");
         panelSetClosing = optionalMethod(panel, "setClosing", boolean.class);
+        panelOnFlingEnd = optionalMethod(panel, "onFlingEnd", boolean.class);
+        panelOnExpandingFinished = optionalMethod(panel, "onExpandingFinished");
+        panelOnFinishInflate = optionalMethod(panel, "onFinishInflate");
 
         Class<?> center = loader.loadClass(CENTER);
         centerKeyguard = field(center, "mKeyguardStateController");
@@ -92,6 +115,8 @@ final class ShadeCloseTouchReleaseHooks {
         centerIsFullyCollapsed = optionalMethod(center, "isFullyCollapsed");
         centerCancelHeightAnimator = optionalMethod(center, "cancelHeightAnimator");
         centerSetIsClosing = optionalMethod(center, "setIsClosing", boolean.class);
+        centerOnFlingEnd = optionalMethod(center, "onFlingEnd");
+        centerIsClosing = optionalMethod(center, "isClosing");
 
         Class<?> shade = loader.loadClass(SHADE_CTRL);
         shadeWindowCtrl = field(shade, "mNotificationShadeWindowController");
@@ -107,7 +132,7 @@ final class ShadeCloseTouchReleaseHooks {
             rememberController(ctrl);
             Object state = chain.getArg(0);
             if (closingPassThrough && shouldClearPassThrough(ctrl, state)) {
-                closingPassThrough = false;
+                resetPassThroughState();
             }
             return chain.proceed();
         }, windowCurrentState.getType());
@@ -135,17 +160,32 @@ final class ShadeCloseTouchReleaseHooks {
             return result;
         }, windowCurrentState.getType());
 
-        for (String visibleSetter : new String[]{"setPanelVisible", "setControlCenterVisible"}) {
-            if (optionalMethod(windowApply.getDeclaringClass(), visibleSetter, boolean.class) != null) {
-                installer.hook(WINDOW_CTRL, visibleSetter, chain -> {
-                    Object ctrl = chain.getThisObject();
-                    rememberController(ctrl);
-                    if (Boolean.TRUE.equals(chain.getArg(0))) {
-                        closingPassThrough = false;
-                    }
-                    return chain.proceed();
-                }, boolean.class);
-            }
+        if (windowSetPanelVisible != null) {
+            installer.hook(WINDOW_CTRL, "setPanelVisible", chain -> {
+                Object ctrl = chain.getThisObject();
+                rememberController(ctrl);
+                boolean visible = Boolean.TRUE.equals(chain.getArg(0));
+                lastPanelVisible = visible;
+                if (closingPassThrough && shouldClearOnVisibilityChange(closingTarget, true, visible,
+                        isCenterVisibleInState(windowCurrentState.get(ctrl)))) {
+                    resetPassThroughState();
+                }
+                return chain.proceed();
+            }, boolean.class);
+        }
+
+        if (windowSetControlCenterVisible != null) {
+            installer.hook(WINDOW_CTRL, "setControlCenterVisible", chain -> {
+                Object ctrl = chain.getThisObject();
+                rememberController(ctrl);
+                boolean visible = Boolean.TRUE.equals(chain.getArg(0));
+                lastControlCenterVisible = visible;
+                if (closingPassThrough && shouldClearOnVisibilityChange(closingTarget, false, visible,
+                        isPanelVisibleInState(windowCurrentState.get(ctrl)))) {
+                    resetPassThroughState();
+                }
+                return chain.proceed();
+            }, boolean.class);
         }
 
         // Reclaim shade window touchability ahead of normal handler messages when launcher
@@ -161,8 +201,16 @@ final class ShadeCloseTouchReleaseHooks {
             }, MotionEvent.class);
         } catch (ClassNotFoundException ignored) {}
 
+        if (panelOnFinishInflate != null) {
+            installer.hook(PANEL, "onFinishInflate", chain -> {
+                rememberPanel(chain.getThisObject());
+                return chain.proceed();
+            });
+        }
+
         installer.hook(PANEL, "startInputFocusTransfer", chain -> {
             Object panel = chain.getThisObject();
+            rememberPanel(panel);
             Object ctrl = panelWindowCtrl.get(panel);
             clearPassThrough(ctrl);
             preparePanelForTransfer(panel, ctrl);
@@ -171,34 +219,77 @@ final class ShadeCloseTouchReleaseHooks {
 
         if (optionalMethod(panelWindowCtrl.getDeclaringClass(), "handleExternalTouch", MotionEvent.class) != null) {
             installer.hook(PANEL, "handleExternalTouch", chain -> {
+                Object panel = chain.getThisObject();
+                rememberPanel(panel);
                 MotionEvent event = (MotionEvent) chain.getArg(0);
                 if (event != null && event.getActionMasked() == MotionEvent.ACTION_DOWN) {
-                    clearPassThrough(panelWindowCtrl.get(chain.getThisObject()));
+                    clearPassThrough(panelWindowCtrl.get(panel));
                 }
                 return chain.proceed();
             }, MotionEvent.class);
         }
 
         installer.hook(PANEL, "onTrackingStarted", chain -> {
-            clearPassThrough(panelWindowCtrl.get(chain.getThisObject()));
+            Object panel = chain.getThisObject();
+            rememberPanel(panel);
+            clearPassThrough(panelWindowCtrl.get(panel));
             return chain.proceed();
         });
 
         installer.hook(PANEL, "fling", chain -> {
             Object panel = chain.getThisObject();
+            rememberPanel(panel);
             Object ctrl = panelWindowCtrl.get(panel);
             boolean expand = Boolean.TRUE.equals(chain.getArg(1));
             if (expand) {
                 clearPassThrough(ctrl);
             } else if (panelBarState.getInt(panel) == 0
-                    && (panelHeadsUpPinned == null || !panelHeadsUpPinned.getBoolean(panel))) {
-                setPassThrough(ctrl);
+                    && (panelHeadsUpPinned == null || !panelHeadsUpPinned.getBoolean(panel))
+                    && (panelShowingFilter == null || !panelShowingFilter.getBoolean(panel))) {
+                setPassThrough(ctrl, TARGET_PANEL);
+            } else {
+                clearPassThrough(ctrl);
             }
-            return chain.proceed();
+            inFlingDepth++;
+            try {
+                return chain.proceed();
+            } finally {
+                inFlingDepth--;
+            }
         }, float.class, boolean.class, float.class, boolean.class);
+
+        if (panelOnFlingEnd != null) {
+            installer.hook(PANEL, "onFlingEnd", chain -> {
+                Object result = chain.proceed();
+                if (closingPassThrough && (closingTarget == TARGET_PANEL || closingTarget == TARGET_ANY)) {
+                    clearPassThrough(panelWindowCtrl.get(chain.getThisObject()));
+                }
+                return result;
+            }, boolean.class);
+        }
+
+        if (panelOnExpandingFinished != null) {
+            installer.hook(PANEL, "onExpandingFinished", chain -> {
+                Object result = chain.proceed();
+                if (closingPassThrough && (closingTarget == TARGET_PANEL || closingTarget == TARGET_ANY)) {
+                    clearPassThrough(panelWindowCtrl.get(chain.getThisObject()));
+                }
+                return result;
+            });
+        }
+
+        if (panelCancelHeightAnimator != null) {
+            installer.hook(PANEL, "cancelHeightAnimator", chain -> {
+                if (inFlingDepth == 0 && closingPassThrough && closingTarget == TARGET_PANEL) {
+                    clearPassThrough(panelWindowCtrl.get(chain.getThisObject()));
+                }
+                return chain.proceed();
+            });
+        }
 
         installer.hook(CENTER, "startInputFocusTransfer", chain -> {
             Object center = chain.getThisObject();
+            rememberCenter(center);
             Object ctrl = activeWindowController.get();
             clearPassThrough(ctrl);
             prepareCenterForTransfer(center, ctrl);
@@ -207,6 +298,7 @@ final class ShadeCloseTouchReleaseHooks {
 
         if (optionalMethod(centerKeyguard.getDeclaringClass(), "handleExternalTouch", MotionEvent.class) != null) {
             installer.hook(CENTER, "handleExternalTouch", chain -> {
+                rememberCenter(chain.getThisObject());
                 MotionEvent event = (MotionEvent) chain.getArg(0);
                 if (event != null && event.getActionMasked() == MotionEvent.ACTION_DOWN) {
                     clearPassThrough(activeWindowController.get());
@@ -216,23 +308,51 @@ final class ShadeCloseTouchReleaseHooks {
         }
 
         installer.hook(CENTER, "onTrackingStarted", chain -> {
+            rememberCenter(chain.getThisObject());
             clearPassThrough(activeWindowController.get());
             return chain.proceed();
         });
 
         installer.hook(CENTER, "fling", chain -> {
             Object center = chain.getThisObject();
+            rememberCenter(center);
             boolean expand = Boolean.TRUE.equals(chain.getArg(1));
             if (expand) {
                 clearPassThrough(activeWindowController.get());
             } else {
                 Object kg = centerKeyguard.get(center);
                 if (kg == null || !Boolean.TRUE.equals(keyguardIsShowing.invoke(kg))) {
-                    setPassThrough(activeWindowController.get());
+                    setPassThrough(activeWindowController.get(), TARGET_CENTER);
+                } else {
+                    clearPassThrough(activeWindowController.get());
                 }
             }
-            return chain.proceed();
+            inFlingDepth++;
+            try {
+                return chain.proceed();
+            } finally {
+                inFlingDepth--;
+            }
         }, float.class, boolean.class);
+
+        if (centerOnFlingEnd != null) {
+            installer.hook(CENTER, "onFlingEnd", chain -> {
+                Object result = chain.proceed();
+                if (closingPassThrough && (closingTarget == TARGET_CENTER || closingTarget == TARGET_ANY)) {
+                    clearPassThrough(activeWindowController.get());
+                }
+                return result;
+            });
+        }
+
+        if (centerCancelHeightAnimator != null) {
+            installer.hook(CENTER, "cancelHeightAnimator", chain -> {
+                if (inFlingDepth == 0 && closingPassThrough && closingTarget == TARGET_CENTER) {
+                    clearPassThrough(activeWindowController.get());
+                }
+                return chain.proceed();
+            });
+        }
 
         installer.hook(SHADE_CTRL, "makeExpandedVisible", chain -> {
             clearPassThrough(shadeWindowCtrl.get(chain.getThisObject()));
@@ -249,23 +369,25 @@ final class ShadeCloseTouchReleaseHooks {
         if (optionalMethod(shadeWindowCtrl.getDeclaringClass(), "animateCollapseShade",
                 int.class, boolean.class, boolean.class, float.class) != null) {
             installer.hook(SHADE_CTRL, "animateCollapseShade", chain -> {
+                Object result = chain.proceed();
                 Object shade = chain.getThisObject();
                 int state = ((Number) statusBarStateGet.invoke(shadeStatusBarState.get(shade))).intValue();
-                if (state == 0) {
-                    setPassThrough(shadeWindowCtrl.get(shade));
+                if (state == 0 && !closingPassThrough && isAnyClosingInProgress()) {
+                    setPassThrough(shadeWindowCtrl.get(shade), TARGET_ANY);
                 }
-                return chain.proceed();
+                return result;
             }, int.class, boolean.class, boolean.class, float.class);
         }
 
         if (optionalMethod(shadeWindowCtrl.getDeclaringClass(), "animateCollapseQsPanel") != null) {
             installer.hook(SHADE_CTRL, "animateCollapseQsPanel", chain -> {
+                Object result = chain.proceed();
                 Object shade = chain.getThisObject();
                 int state = ((Number) statusBarStateGet.invoke(shadeStatusBarState.get(shade))).intValue();
-                if (state == 0) {
-                    setPassThrough(shadeWindowCtrl.get(shade));
+                if (state == 0 && !closingPassThrough && isCenterClosingInProgress()) {
+                    setPassThrough(shadeWindowCtrl.get(shade), TARGET_CENTER);
                 }
-                return chain.proceed();
+                return result;
             });
         }
 
@@ -324,7 +446,19 @@ final class ShadeCloseTouchReleaseHooks {
         }
     }
 
-    private boolean shouldClearPassThrough(Object ctrl, Object state) throws ReflectiveOperationException {
+    private void rememberPanel(Object panel) {
+        if (panel != null && activePanel.get() != panel) {
+            activePanel = new WeakReference<>(panel);
+        }
+    }
+
+    private void rememberCenter(Object center) {
+        if (center != null && activeCenter.get() != center) {
+            activeCenter = new WeakReference<>(center);
+        }
+    }
+
+    private boolean isBlockedByState(Object state) throws ReflectiveOperationException {
         if (state == null) return true;
         if (stateStatusBarState.getInt(state) != 0) return true;
         if (stateKeyguardShowing.getBoolean(state)
@@ -333,26 +467,112 @@ final class ShadeCloseTouchReleaseHooks {
                 || stateHeadsUpShowing.getBoolean(state)) {
             return true;
         }
-        if (stateLiveNotifShowing != null && stateLiveNotifShowing.getBoolean(state)) {
-            return true;
-        }
-        return !Boolean.TRUE.equals(windowIsExpanded.invoke(ctrl, state));
+        return stateLiveNotifShowing != null && stateLiveNotifShowing.getBoolean(state);
     }
 
-    private void setPassThrough(Object ctrl) {
+    private boolean isPanelVisibleInState(Object state) throws IllegalAccessException {
+        if (state != null && statePanelVisible != null) {
+            return statePanelVisible.getBoolean(state);
+        }
+        return lastPanelVisible;
+    }
+
+    private boolean isCenterVisibleInState(Object state) throws IllegalAccessException {
+        if (state != null && stateCenterVisible != null) {
+            return stateCenterVisible.getBoolean(state);
+        }
+        return lastControlCenterVisible;
+    }
+
+    private boolean isPanelOpen(Object state) throws ReflectiveOperationException {
+        if (isPanelVisibleInState(state)) return true;
+        Object panel = activePanel.get();
+        if (panel == null) return false;
+        if (panelIsFullyCollapsed != null && !Boolean.TRUE.equals(panelIsFullyCollapsed.invoke(panel))) {
+            return true;
+        }
+        if (panelExpandedFraction != null && panelExpandedFraction.getFloat(panel) > 0.001f) {
+            return true;
+        }
+        return panelExpandedHeight != null && panelExpandedHeight.getFloat(panel) > 0.5f;
+    }
+
+    private boolean isCenterOpen(Object state) throws ReflectiveOperationException {
+        if (isCenterVisibleInState(state)) return true;
+        Object center = activeCenter.get();
+        if (center == null) return false;
+        if (centerIsFullyCollapsed != null && !Boolean.TRUE.equals(centerIsFullyCollapsed.invoke(center))) {
+            return true;
+        }
+        if (centerExpandedFraction != null && centerExpandedFraction.getFloat(center) > 0.001f) {
+            return true;
+        }
+        return centerExpandedHeight != null && centerExpandedHeight.getFloat(center) > 0.5f;
+    }
+
+    private boolean isCenterClosingInProgress() throws ReflectiveOperationException {
+        Object center = activeCenter.get();
+        if (center == null) return false;
+        if (centerIsFlinging != null && centerIsFlinging.getBoolean(center)) return true;
+        return centerIsClosing != null && Boolean.TRUE.equals(centerIsClosing.invoke(center));
+    }
+
+    private boolean isAnyClosingInProgress() throws ReflectiveOperationException {
+        if (isCenterClosingInProgress()) return true;
+        Object panel = activePanel.get();
+        if (panel == null) return false;
+        if (panelIsFlinging != null && panelIsFlinging.getBoolean(panel)) return true;
+        return panelIsClosing != null && Boolean.TRUE.equals(panelIsClosing.invoke(panel));
+    }
+
+    private boolean shouldClearPassThrough(Object ctrl, Object state) throws ReflectiveOperationException {
+        boolean blocked = isBlockedByState(state);
+        boolean expanded = state != null && Boolean.TRUE.equals(windowIsExpanded.invoke(ctrl, state));
+        boolean panelVisible = isPanelVisibleInState(state);
+        boolean centerVisible = isCenterVisibleInState(state);
+        return shouldClearInApply(closingTarget, blocked, expanded, panelVisible, centerVisible);
+    }
+
+    static boolean shouldAllowPassThrough(int target, boolean panelOpen, boolean centerOpen, boolean blockedByState) {
+        return ShadeCloseTouchReleasePolicy.shouldAllowPassThrough(target, panelOpen, centerOpen, blockedByState);
+    }
+
+    static boolean shouldClearOnVisibilityChange(int closingTarget, boolean isPanel, boolean visible,
+                                                 boolean otherPanelOpen) {
+        return ShadeCloseTouchReleasePolicy.shouldClearOnVisibilityChange(closingTarget, isPanel, visible, otherPanelOpen);
+    }
+
+    static boolean shouldClearInApply(int closingTarget, boolean blockedByState, boolean windowExpanded,
+                                      boolean panelVisible, boolean centerVisible) {
+        return ShadeCloseTouchReleasePolicy.shouldClearInApply(closingTarget, blockedByState, windowExpanded, panelVisible, centerVisible);
+    }
+
+    private void resetPassThroughState() {
+        closingPassThrough = false;
+        closingTarget = TARGET_NONE;
+        mainHandler.removeCallbacks(passThroughWatchdog);
+    }
+
+    private void setPassThrough(Object ctrl, int target) {
         if (ctrl == null || !windowApply.getDeclaringClass().isInstance(ctrl)) return;
         rememberController(ctrl);
         try {
             Object state = windowCurrentState.get(ctrl);
-            if (shouldClearPassThrough(ctrl, state)) {
+            boolean blocked = isBlockedByState(state);
+            boolean expanded = state != null && Boolean.TRUE.equals(windowIsExpanded.invoke(ctrl, state));
+            if (blocked || !expanded || !shouldAllowPassThrough(target, isPanelOpen(state), isCenterOpen(state), false)) {
                 if (closingPassThrough) {
-                    closingPassThrough = false;
-                    windowApply.invoke(ctrl, state);
+                    resetPassThroughState();
+                    if (state != null) windowApply.invoke(ctrl, state);
                 }
                 return;
             }
-            if (!closingPassThrough) {
-                closingPassThrough = true;
+            boolean changed = !closingPassThrough;
+            closingPassThrough = true;
+            closingTarget = target;
+            mainHandler.removeCallbacks(passThroughWatchdog);
+            mainHandler.postDelayed(passThroughWatchdog, PASS_THROUGH_TIMEOUT_MS);
+            if (changed) {
                 windowApply.invoke(ctrl, state);
             }
         } catch (ReflectiveOperationException | RuntimeException error) {
@@ -362,7 +582,7 @@ final class ShadeCloseTouchReleaseHooks {
 
     private void clearPassThrough(Object ctrl) {
         if (!closingPassThrough) return;
-        closingPassThrough = false;
+        resetPassThroughState();
         if (ctrl == null || !windowApply.getDeclaringClass().isInstance(ctrl)) return;
         try {
             Object state = windowCurrentState.get(ctrl);
@@ -382,7 +602,8 @@ final class ShadeCloseTouchReleaseHooks {
                     if (mn.equals("apply") || mn.equals("setPanelVisible") || mn.equals("setControlCenterVisible")
                             || mn.equals("setBackgroundBlurRadius") || mn.equals("setScrimsVisibility")
                             || mn.equals("setNotTouchable") || mn.equals("endMotionEvent")
-                            || mn.equals("fling") || mn.equals("onTrackingStarted")
+                            || mn.equals("fling") || mn.equals("onFlingEnd") || mn.equals("onExpandingFinished")
+                            || mn.equals("cancelHeightAnimator") || mn.equals("onTrackingStarted")
                             || mn.equals("startInputFocusTransfer") || mn.equals("handleExternalTouch")
                             || mn.equals("onStatusBarTouchEvent")
                             || mn.equals("animateCollapseShade") || mn.equals("animateCollapseQsPanel")) {
