@@ -2,10 +2,15 @@ package dev.rikumi.flymemod;
 
 import android.content.SharedPreferences;
 import android.content.ComponentName;
+import android.graphics.Point;
+import android.graphics.Rect;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
+import java.util.Map;
+import java.util.WeakHashMap;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
@@ -32,9 +37,10 @@ final class SmallWindowLimitHooks {
         }
     };
     private final ThreadLocal<Trim> trimming = new ThreadLocal<>();
+    private final Map<Object, Point> rememberedPinPositions = Collections.synchronizedMap(new WeakHashMap<>());
     private Field displayArea;
     private Field activityComponent, launchedFromPackage, taskSupervisor;
-    private Method rootActivity, removeTask;
+    private Method rootActivity, topNonFinishingActivity, removeTask;
     private Method childCount, childAt, asTask, mode, home, deferBack, activityCount, rootTask, parent, moveWindow, position;
     private final ThreadLocal<Boolean> collapsing = new ThreadLocal<>();
     private boolean errorLogged;
@@ -79,6 +85,7 @@ final class SmallWindowLimitHooks {
         Class<?> activity = loader.loadClass(WM + "ActivityRecord");
         rootActivity = task.getDeclaredMethod("getRootActivity");
         rootActivity.setAccessible(true);
+        topNonFinishingActivity = optionalMethod(task, "getTopNonFinishingActivity");
         activityComponent = activity.getDeclaredField("mActivityComponent");
         activityComponent.setAccessible(true);
         launchedFromPackage = activity.getDeclaredField("launchedFromPackage");
@@ -100,67 +107,6 @@ final class SmallWindowLimitHooks {
         Class<?> areaClass = loader.loadClass(WM + "TaskDisplayArea");
         position = areaClass.getMethod("positionChildAt", int.class, container, boolean.class);
         position.setAccessible(true);
-        Method priority = areaClass.getDeclaredMethod("getPriority", container);
-        installer.hook(areaClass.getName(), priority.getName(), chain -> {
-            Object result = chain.proceed();
-            if (!enabled()) return result;
-            Object childTask = asTask.invoke(chain.getArg(0));
-            if (childTask == null) return result;
-            int windowMode = ((Number) mode.invoke(childTask)).intValue();
-            // Native pin priority 2 otherwise prevents an expanded window moving above it.
-            if (windowMode == 12 && ((Number) result).intValue() == 2)
-                return SmallWindowDragOrder.isActive(childTask) ? 2 : 1;
-            if (expandedMode(windowMode) && !Boolean.TRUE.equals(deferBack.invoke(null, childTask))) return 2;
-            return result;
-        }, container);
-        Method topChildren = areaClass.getDeclaredMethod("isAlwaysOnTopChildren", task);
-        installer.hook(areaClass.getName(), topChildren.getName(), chain -> {
-            Object result = chain.proceed();
-            Object childTask = chain.getArg(0);
-            if (enabled() && childTask != null
-                    && expandedMode(((Number) mode.invoke(childTask)).intValue())
-                    && !Boolean.TRUE.equals(deferBack.invoke(null, childTask))) return true;
-            return result;
-        }, task);
-        // Flyme's override calls super before adding defer-back tasks to this group.
-        deoptimize.accept(loader.loadClass(WM + "FlymeTaskDisplayArea")
-                .getDeclaredMethod("isAlwaysOnTopChildren", task));
-        for (String name : new String[]{"findMinPositionForRootTask", "findMaxPositionForRootTask"})
-            deoptimize.accept(areaClass.getDeclaredMethod(name, task));
-        deoptimize.accept(areaClass.getDeclaredMethod("assignRootTaskOrdering",
-                loader.loadClass("android.view.SurfaceControl$Transaction")));
-        Method animationLayer = loader.loadClass(WM + "FlymeTaskDisplayArea")
-                .getDeclaredMethod("getWinAppAnimationLayer", boolean.class, boolean.class);
-        animationLayer.setAccessible(true);
-        mini.getDeclaredMethod("getAnimationLeashParent", task);
-        installer.hook(mini.getName(), "getAnimationLeashParent", chain -> {
-            Object result = chain.proceed();
-            Object target = chain.getArg(0);
-            if (result != null && enabled() && target != null
-                    && expandedMode(((Number) mode.invoke(target)).intValue())
-                    && !Boolean.TRUE.equals(deferBack.invoke(null, target)))
-                return animationLayer.invoke(displayArea.get(chain.getThisObject()), true, true);
-            return result;
-        }, task);
-        Method taskParentSurface = container.getMethod("getParentSurfaceControl");
-        taskParentSurface.setAccessible(true);
-        Method subtype = loader.loadClass(WM + "FlymeTaskExt")
-                .getDeclaredMethod("getWindowSubtype", container);
-        subtype.setAccessible(true);
-        task.getDeclaredMethod("getAnimationLeashParent");
-        installer.hook(task.getName(), "getAnimationLeashParent", chain -> {
-            Object target = chain.getThisObject();
-            if (enabled() && ((Number) mode.invoke(target)).intValue() == 12
-                    && ((Number) subtype.invoke(null, target)).intValue() == 0) {
-
-                Object surface = taskParentSurface.invoke(target);
-                if (surface != null) return surface;
-            }
-            return chain.proceed();
-        });
-        for (Method method : loader.loadClass(WM + "SurfaceAnimator").getDeclaredMethods())
-            if (method.getName().equals("createAnimationLeash")
-                    || method.getName().equals("startAnimation")) deoptimize.accept(method);
         for (Method method : new Method[]{childCount, childAt, asTask, parent, rootTask,
                 mode, home, activityCount}) method.setAccessible(true);
         String[] predicates = {"FlymeWindowControllerBase", "FlymeMiniWindowControllerImpl",
@@ -177,9 +123,6 @@ final class SmallWindowLimitHooks {
         Method switchFront = mini.getDeclaredMethod("postSwitchTasksByNewFrontTask", task, task,
                 int.class, boolean.class, int.class, boolean.class);
         Class<?> factory = loader.loadClass(WM + "FlymeFeatureFactory");
-        deoptimize.accept(factory.getDeclaredMethod("getAnimationLeashParent", task));
-        deoptimize.accept(loader.loadClass(WM + "FlymeFreeFormWindowControllerImpl")
-                .getDeclaredMethod("getAnimationLeashParent", task));
         Method invisible = factory.getDeclaredMethod("isWindowContainerWillInvisible", container, container);
         Class<?> resultOne = loader.loadClass("flyme.hook.Inject$ResultOne");
         Field visibilityResult = resultOne.getField("arg1");
@@ -197,15 +140,22 @@ final class SmallWindowLimitHooks {
                 visibilityResult.set(chain.getArg(0), false);
             return result;
         }, resultOne, container, container);
-        installer.hook(mini.getName(), "shouldToBack", chain -> {
-            Object result = chain.proceed();
-            Object incoming = chain.getArg(0), old = chain.getArg(1);
-            if (Boolean.TRUE.equals(result) && enabled() && isFloating(incoming) && isFloating(old)
-                    && !Boolean.TRUE.equals(deferBack.invoke(null, old))
-                    && ((Number) activityCount.invoke(old)).intValue() > 0
-                    && keep(chain.getThisObject(), incoming, old)) return false;
-            return result;
-        }, task, task);
+        for (String name : new String[]{"FlymeMiniWindowControllerImpl", "FlymeFreeFormWindowControllerImpl",
+                "FlymeWindowControllerBase"}) {
+            Method target = optionalMethod(loader.loadClass(WM + name), "shouldToBack", task, task);
+            if (target == null) continue;
+            installer.hook(WM + name, "shouldToBack", chain -> {
+                Object result = chain.proceed();
+                Object incoming = chain.getArg(0), old = chain.getArg(1);
+                if (Boolean.TRUE.equals(result) && enabled() && isFloating(incoming) && isFloating(old)
+                        && !isMoreApps(old)
+                        && !Boolean.TRUE.equals(deferBack.invoke(null, old))
+                        && ((Number) activityCount.invoke(old)).intValue() > 0
+                        && keep(chain.getThisObject(), incoming, old)) return false;
+                return result;
+            }, task, task);
+            deoptimize.accept(target);
+        }
 
         for (String name : new String[]{"FlymeMiniWindowControllerImpl", "FlymeFreeFormWindowControllerImpl"}) {
             installer.hook(WM + name, "onTaskMoveToFront", chain -> {
@@ -287,58 +237,91 @@ final class SmallWindowLimitHooks {
         deoptimize.accept(loader.loadClass(WM + "FlymeWeltWindowControllerImpl")
                 .getDeclaredMethod("moveWindowTaskToBackIfNeed"));
         installPlacement(loader, installer, deoptimize);
-        log.accept("Flyme small-window limit hooks registered: concurrent pin visibility, expanded-window handoff and automatic eviction paths covered", null);
+        log.accept("Flyme small-window limit hooks registered: native pin ordering, per-task placement, and auxiliary picker exclusion active", null);
     }
 
     private void installPlacement(ClassLoader loader, SignalHooks.Installer installer,
                                   Consumer<Method> deoptimize) throws ReflectiveOperationException {
-        Class<?> task=loader.loadClass(WM+"Task"), pin=loader.loadClass(WM+"FlymePinWindowControllerImpl");
-        Class<?> info=loader.loadClass(WM+"FlymePinWindowInfo"), window=loader.loadClass(WM+"FlymeWindowInfo");
-        Method getInfo=loader.loadClass(WM+"FlymeTaskExt").getDeclaredMethod("getWindowInfo",task);
+        Class<?> task = loader.loadClass(WM + "Task");
+        Class<?> pin = loader.loadClass(WM + "FlymePinWindowControllerImpl");
+        Class<?> info = loader.loadClass(WM + "FlymePinWindowInfo");
+        Class<?> window = loader.loadClass(WM + "FlymeWindowInfo");
+        Method getInfo = loader.loadClass(WM + "FlymeTaskExt").getDeclaredMethod("getWindowInfo", task);
         getInfo.setAccessible(true);
-        Method visible=window.getMethod("getVisibleBound");visible.setAccessible(true);
-        Method drag=info.getDeclaredMethod("getDragBound");drag.setAccessible(true);
-        Method move=info.getDeclaredMethod("updatePosition",int.class,int.class,boolean.class);move.setAccessible(true);
-        Method hidden=loader.loadClass(WM+"FlymeFloatWindowInfo").getDeclaredMethod("isHidden");hidden.setAccessible(true);
-        Method getDisplay=task.getMethod("getDisplayContent");getDisplay.setAccessible(true);
-        Method metrics=loader.loadClass(WM+"DisplayContent").getMethod("getDisplayMetrics");metrics.setAccessible(true);
-        ThreadLocal<Object> entering=new ThreadLocal<>();
-        installer.hook(pin.getName(),"updateWindowModeInfo",chain->{
-            Object previous=entering.get();
-            if(enabled() && (Boolean)chain.getArg(2) && (Integer)chain.getArg(1)!=12)
-                entering.set(chain.getArg(0));
-            try {return chain.proceed();}
-            finally {if(previous==null)entering.remove();else entering.set(previous);}
-        },task,int.class,boolean.class,boolean.class);
-        installer.hook(pin.getName(),"createWindowInfo",chain->{
-            Object result=chain.proceed(), incoming=chain.getArg(0);
-            if(!enabled() || entering.get()!=incoming || !info.isInstance(result))return result;
+        Method visible = window.getMethod("getVisibleBound"); visible.setAccessible(true);
+        Method drag = info.getDeclaredMethod("getDragBound"); drag.setAccessible(true);
+        Method move = info.getDeclaredMethod("updatePosition", int.class, int.class, boolean.class); move.setAccessible(true);
+        Method hidden = loader.loadClass(WM + "FlymeFloatWindowInfo").getDeclaredMethod("isHidden"); hidden.setAccessible(true);
+        Method getDisplay = task.getMethod("getDisplayContent"); getDisplay.setAccessible(true);
+        Method metrics = loader.loadClass(WM + "DisplayContent").getMethod("getDisplayMetrics"); metrics.setAccessible(true);
+        ThreadLocal<Object> entering = new ThreadLocal<>();
+        installer.hook(pin.getName(), "updateWindowModeInfo", chain -> {
+            Object targetTask = chain.getArg(0);
+            boolean enter = Boolean.TRUE.equals(chain.getArg(2));
+            if (enabled() && !enter && targetTask != null) {
+                try {
+                    Object existing = getInfo.invoke(null, targetTask);
+                    if (info.isInstance(existing) && !Boolean.TRUE.equals(hidden.invoke(existing))) {
+                        Rect current = (Rect) visible.invoke(existing);
+                        Rect safe = (Rect) drag.invoke(existing);
+                        if (current != null && !current.isEmpty() && safe != null && Rect.intersects(current, safe)) {
+                            rememberedPinPositions.put(targetTask, new Point(current.left, current.top));
+                        }
+                    }
+                } catch (ReflectiveOperationException | RuntimeException error) { reportCountingError(error); }
+            }
+            Object previous = entering.get();
+            if (enabled() && enter && ((Number) chain.getArg(1)).intValue() != 12)
+                entering.set(targetTask);
+            try { return chain.proceed(); }
+            finally { if (previous == null) entering.remove(); else entering.set(previous); }
+        }, task, int.class, boolean.class, boolean.class);
+        installer.hook(pin.getName(), "createWindowInfo", chain -> {
+            Object result = chain.proceed(), incoming = chain.getArg(0);
+            if (!enabled() || entering.get() != incoming || !info.isInstance(result)) return result;
             try {
-                android.graphics.Rect bounds=(android.graphics.Rect)visible.invoke(result);
-                android.graphics.Rect safe=(android.graphics.Rect)drag.invoke(result);
-                Object area=displayArea.get(chain.getThisObject());
-                for(int i=((Number)childCount.invoke(area)).intValue()-1;i>=0;i--){
-                    Object other=asTask.invoke(childAt.invoke(area,i));
-                    if(other==null || other==incoming || (Integer)mode.invoke(other)!=12)continue;
-                    Object old=getInfo.invoke(null,other);
-                    if(!info.isInstance(old) || Boolean.TRUE.equals(hidden.invoke(old)))continue;
-                    android.graphics.Rect last=(android.graphics.Rect)visible.invoke(old);
-                    if(!android.graphics.Rect.intersects(last,safe))continue;
-                    float density=((android.util.DisplayMetrics)metrics.invoke(getDisplay.invoke(incoming))).density;
-                    int x=Math.max(safe.left,Math.min(safe.right-bounds.width(),last.left));
-                    int y=nextPinTop(last.bottom,bounds.height(),safe.top,safe.bottom,Math.round(8*density));
-                    move.invoke(result,x,y,true);
-                    break;
+                Rect bounds = (Rect) visible.invoke(result);
+                Rect safe = (Rect) drag.invoke(result);
+                if (bounds == null || bounds.isEmpty() || safe == null || safe.isEmpty()) return result;
+                Object area = displayArea.get(chain.getThisObject());
+                List<Rect> occupied = new ArrayList<>();
+                for (int i = ((Number) childCount.invoke(area)).intValue() - 1; i >= 0; i--) {
+                    Object other = asTask.invoke(childAt.invoke(area, i));
+                    if (other == null || other == incoming || ((Number) mode.invoke(other)).intValue() != 12) continue;
+                    Object old = getInfo.invoke(null, other);
+                    if (!info.isInstance(old) || Boolean.TRUE.equals(hidden.invoke(old))) continue;
+                    Rect last = (Rect) visible.invoke(old);
+                    if (last == null || last.isEmpty() || !Rect.intersects(last, safe)) continue;
+                    rememberedPinPositions.put(other, new Point(last.left, last.top));
+                    occupied.add(new Rect(last));
                 }
-            } catch(ReflectiveOperationException|RuntimeException error){reportCountingError(error);}
+                Point remembered = rememberedPinPositions.get(incoming);
+                float density = ((android.util.DisplayMetrics) metrics.invoke(getDisplay.invoke(incoming))).density;
+                int gap = Math.round(8 * density);
+                int[] target = choosePinPosition(bounds, remembered == null ? 0 : remembered.x,
+                        remembered == null ? 0 : remembered.y, remembered != null, occupied, safe, gap);
+                if (target[0] != bounds.left || target[1] != bounds.top) {
+                    move.invoke(result, target[0], target[1], true);
+                }
+                rememberedPinPositions.put(incoming, new Point(target[0], target[1]));
+            } catch (ReflectiveOperationException | RuntimeException error) { reportCountingError(error); }
             return result;
-        },task,int.class,int.class,int.class);
-        deoptimize.accept(pin.getDeclaredMethod("updateWindowModeInfo",task,int.class,boolean.class,boolean.class));
+        }, task, int.class, int.class, int.class);
+        deoptimize.accept(pin.getDeclaredMethod("updateWindowModeInfo", task, int.class, boolean.class, boolean.class));
     }
 
-    static int nextPinTop(int previousBottom,int height,int top,int bottom,int gap){
-        int next=Math.max(top,previousBottom+gap);
-        return (long)next+height<=bottom?next:top;
+    static int[] choosePinPosition(Rect nativeBounds, int rememberedX, int rememberedY, boolean hasRemembered,
+                                   List<Rect> occupied, Rect safe, int gap) {
+        List<SmallWindowPolicy.Box> boxes = new ArrayList<>(occupied.size());
+        for (Rect r : occupied) boxes.add(new SmallWindowPolicy.Box(r.left, r.top, r.right, r.bottom));
+        return SmallWindowPolicy.choosePinPosition(
+                new SmallWindowPolicy.Box(nativeBounds.left, nativeBounds.top, nativeBounds.right, nativeBounds.bottom),
+                rememberedX, rememberedY, hasRemembered, boxes,
+                new SmallWindowPolicy.Box(safe.left, safe.top, safe.right, safe.bottom), gap);
+    }
+
+    static int nextPinTop(int previousBottom, int height, int top, int bottom, int gap) {
+        return SmallWindowPolicy.nextPinTop(previousBottom, height, top, bottom, gap);
     }
 
     private void collapseOtherExpanded(Object controller, Object incoming) {
@@ -361,15 +344,14 @@ final class SmallWindowLimitHooks {
             }
             collapsing.set(true);
             try {
-
                 for (Object candidate : expanded) {
                     if (isMoreApps(candidate)) {
-
                         removeTask.invoke(taskSupervisor.get(candidate), candidate, false, true,
                                 "flyme-mod-more-apps-selected");
                     } else moveWindow.invoke(controller, candidate, 12, 0, true, true);
                 }
-                // Shrinking can reorder children. Reapply native ordering with the new priorities.
+                // Shrinking can reorder children. Reapply native ordering with native priorities
+                // (pin windows remain above the expanded window).
                 position.invoke(area, Integer.MAX_VALUE, incoming, false);
             } finally { collapsing.remove(); }
         } catch (ReflectiveOperationException | RuntimeException error) {
@@ -377,10 +359,18 @@ final class SmallWindowLimitHooks {
         }
     }
 
-    static boolean expandedMode(int mode) { return mode == 11 || mode == 1035; }
+    static boolean expandedMode(int mode) { return SmallWindowPolicy.expandedMode(mode); }
 
     private boolean isMoreApps(Object task) throws ReflectiveOperationException {
-        Object activity = rootActivity.invoke(task);
+        if (task == null) return false;
+        if (isMoreAppsActivity(rootActivity.invoke(task))) return true;
+        if (topNonFinishingActivity != null) {
+            return isMoreAppsActivity(topNonFinishingActivity.invoke(task));
+        }
+        return false;
+    }
+
+    private boolean isMoreAppsActivity(Object activity) throws IllegalAccessException {
         if (activity == null) return false;
         ComponentName component = (ComponentName) activityComponent.get(activity);
         return component != null && isMoreAppsComponent(component.getPackageName(), component.getClassName(),
@@ -388,10 +378,7 @@ final class SmallWindowLimitHooks {
     }
 
     static boolean isMoreAppsComponent(String packageName, String className, String launchedFrom) {
-        return "com.flyme.systemuitools".equals(packageName)
-                && ("com.flyme.systemuitools.windowmode.views.MoreAppWindow".equals(className)
-                    || ("com.flyme.systemuitools".equals(launchedFrom)
-                        && "com.flyme.systemuitools.windowmode.views.SlideLaunchAppSettings".equals(className)));
+        return SmallWindowPolicy.isMoreAppsComponent(packageName, className, launchedFrom);
     }
 
     private boolean enabled() {
@@ -418,6 +405,7 @@ final class SmallWindowLimitHooks {
             if (lowerTask == null || upperTask == null) return false;
             Object old = rootTask.invoke(lowerTask), incoming = rootTask.invoke(upperTask);
             if (old == incoming || !isFloating(old) || !isFloating(incoming)
+                    || isMoreApps(old)
                     || Boolean.TRUE.equals(deferBack.invoke(null, old))) return false;
             Object area = parent.invoke(old);
             return area != null && area == parent.invoke(incoming) && keepInArea(area, incoming, old);
@@ -445,21 +433,32 @@ final class SmallWindowLimitHooks {
         }, value -> {
             try { return (Boolean) home.invoke(value); }
             catch (ReflectiveOperationException error) { throw new IllegalStateException(error); }
+        }, value -> {
+            try { return isMoreApps(value); }
+            catch (ReflectiveOperationException error) { throw new IllegalStateException(error); }
         });
     }
 
-    static boolean floatingMode(int mode) { return mode == 11 || mode == 12 || mode == 1035 || mode == 268; }
+    static boolean floatingMode(int mode) { return SmallWindowPolicy.floatingMode(mode); }
 
     static boolean retain(List<Object> ordered, Object incoming, Object candidate, int limit,
                           ToIntFunction<Object> mode, Predicate<Object> home) {
-        if (candidate == incoming) return true;
-        int rank = 1;
-        for (Object task : ordered) {
-            if (home.test(task)) break;
-            if (task == incoming || !floatingMode(mode.applyAsInt(task))) continue;
-            rank++;
-            if (task == candidate) return rank <= limit;
+        return retain(ordered, incoming, candidate, limit, mode, home, ignored -> false);
+    }
+
+    static boolean retain(List<Object> ordered, Object incoming, Object candidate, int limit,
+                          ToIntFunction<Object> mode, Predicate<Object> home,
+                          Predicate<Object> auxiliary) {
+        return SmallWindowPolicy.retain(ordered, incoming, candidate, limit, mode, home, auxiliary);
+    }
+
+    private static Method optionalMethod(Class<?> type, String name, Class<?>... params) {
+        try {
+            Method m = type.getDeclaredMethod(name, params);
+            m.setAccessible(true);
+            return m;
+        } catch (NoSuchMethodException ignored) {
+            return null;
         }
-        return false;
     }
 }

@@ -34,8 +34,8 @@ final class SmallWindowInputHooks {
         }
     };
     private Method count, child, asTask, taskArea, windowRoot, windowInfo, subtype, visible, hidden,
-            bounds, position, mode, deferBack;
-    private Class<?> pinInfo, floatInfoClass;
+            bounds, position, mode;
+    private Class<?> pinInfo;
     private Field controllerArea, controllerWms, globalLock, handle, replaceCrop, touchRegion;
     private Method clearCrop, layout, reparent, show;
     private boolean reported;
@@ -76,9 +76,7 @@ final class SmallWindowInputHooks {
         Class<?> inputHandle = loader.loadClass("android.view.InputWindowHandle");
         Class<?> base = loader.loadClass(WM + "FlymeWindowControllerBase");
         Class<?> ext = loader.loadClass(WM + "FlymeTaskExt");
-        deferBack = accessible(ext.getDeclaredMethod("isDeferBack", task));
         Class<?> floatInfo = loader.loadClass(WM + "FlymeFloatWindowInfo");
-        floatInfoClass = floatInfo;
         mode = accessible(task.getMethod("getWindowingMode"));
         pinInfo = loader.loadClass(WM + "FlymePinWindowInfo");
         count = container.getMethod("getChildCount"); child = container.getMethod("getChildAt", int.class);
@@ -148,10 +146,7 @@ final class SmallWindowInputHooks {
                     try { return chain.proceed(); }
                     finally {
                         if (finish) {
-                            Object selected = SmallWindowDragOrder.end(displayArea);
-                            try {
-                                if (limitEnabled && selected != null) restoreExpanded(displayArea);
-                            } catch (ReflectiveOperationException | RuntimeException error) { report(error); }
+                            SmallWindowDragOrder.end(displayArea);
                         }
                     }
                 }
@@ -262,19 +257,6 @@ final class SmallWindowInputHooks {
 
     private boolean enabled() { return limitEnabled; }
 
-    private void restoreExpanded(Object area) throws ReflectiveOperationException {
-
-        for (int i = ((Number) count.invoke(area)).intValue() - 1; i >= 0; i--) {
-            Object task = asTask.invoke(child.invoke(area, i));
-            if (task != null && Boolean.TRUE.equals(visible.invoke(task))
-                    && SmallWindowLimitHooks.expandedMode(((Number) mode.invoke(task)).intValue())
-                    && !Boolean.TRUE.equals(deferBack.invoke(null, task))) {
-                position.invoke(area, Integer.MAX_VALUE, task, false);
-                break;
-            }
-        }
-    }
-
     private List<Pin> pins(Object area) throws ReflectiveOperationException {
         List<Pin> pins = new ArrayList<>();
         if (area == null) return pins;
@@ -295,18 +277,8 @@ final class SmallWindowInputHooks {
         List<Pin> pins = pins(area);
         if (pins.isEmpty()) return;
         Region region = new Region();
+        // With native Z-order, pin windows stay above expanded windows and keep their full touch area.
         for (Pin pin : pins) region.op(pin.bounds, Region.Op.UNION);
-        for (int i = ((Number) count.invoke(area)).intValue() - 1; i >= 0; i--) {
-            Object task = asTask.invoke(child.invoke(area, i));
-            if (task == null || !Boolean.TRUE.equals(visible.invoke(task))
-                    || !SmallWindowLimitHooks.expandedMode(((Number) mode.invoke(task)).intValue())) continue;
-            Object info = windowInfo.invoke(null, task);
-            if (floatInfoClass.isInstance(info) && !Boolean.TRUE.equals(hidden.invoke(info)))
-                region.op((Rect) bounds.invoke(info), Region.Op.DIFFERENCE);
-        }
-        // The dragged pin is above expanded windows until UP/CANCEL, including overlap.
-        for (Pin pin : pins)
-            if (SmallWindowDragOrder.isActive(pin.task)) region.op(pin.bounds, Region.Op.UNION);
         Rect frame = region.getBounds();
         // InputWindowHandle regions are local to the input surface, not display coordinates.
         region.translate(-frame.left, -frame.top);
