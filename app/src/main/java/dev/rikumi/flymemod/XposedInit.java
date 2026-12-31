@@ -266,6 +266,7 @@ public final class XposedInit extends XposedModule {
     private volatile boolean notificationLiquidGlassEnabled;
     private ColorOsMaterialHooks activeColorOsMaterialHooks;
     private LauncherContourHooks activeLauncherContourHooks;
+    private FolderAppearanceHooks activeFolderAppearanceHooks;
     private boolean notificationContourEnabled, mbackSystemTimeoutEnabled, mbackMissingAssistantHomeEnabled;
     private MBackRippleHooks activeMBackRippleHooks;
     private GestureBarWidthHooks activeGestureBarWidthHooks;
@@ -810,10 +811,12 @@ public final class XposedInit extends XposedModule {
                 log(Log.ERROR, "FlymeMod", "Cannot resolve launcher icon label gap", error);
             }
             try {
-                new FolderAppearanceHooks(loader, this::loadSettings,
+                activeFolderAppearanceHooks = new FolderAppearanceHooks(loader, this::loadSettings,
                         () -> folderRestoreColorEnabled, () -> folderRadiusEnabled, () -> folderRadiusDp,
-                        (message, error) -> log(Log.ERROR, "FlymeMod", message, error)).install(
-                        (name, method, hooker, parameters) -> install(loader, name, method, hooker, parameters));
+                        (message, error) -> log(Log.ERROR, "FlymeMod", message, error));
+                activeFolderAppearanceHooks.install(
+                        (name, method, hooker, parameters) -> install(loader, name, method, hooker, parameters),
+                        this::deoptimize);
             } catch (ReflectiveOperationException | RuntimeException | LinkageError e) {
                 log(Log.ERROR, "FlymeMod", "Cannot resolve Flyme folder appearance", e);
             }
@@ -3914,6 +3917,7 @@ public final class XposedInit extends XposedModule {
             if (button != null) button.requestLayout();
         if (activeColorOsMaterialHooks != null) activeColorOsMaterialHooks.refresh();
         if (activeLauncherContourHooks != null) activeLauncherContourHooks.refresh();
+        if (activeFolderAppearanceHooks != null) activeFolderAppearanceHooks.refresh();
         boolean activeThemeChanged = previousWhiteActive != whiteActiveEnabled
                 || previousStyle != controlCenterStyle || previousActiveColor != customActiveColor
                 || previousDarken != darkenEnabled;
