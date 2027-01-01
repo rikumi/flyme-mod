@@ -51,6 +51,8 @@ import top.yukonga.miuix.kmp.theme.lightColorScheme
 
 private const val PAGE_TRANSITION_MS = 240
 private const val DISABLED_APPS_ID = "disabled_apps"
+private const val BATTERY_OPT_PAGE = "battery_opt"
+private const val PRIVACY_PROTECT_PAGE = "privacy_protect"
 private const val CAMERA_ADVANCED_PIPELINE_PAGE = "camera_advanced_pipeline"
 private const val FULLY_HIDDEN_APPS_PAGE = "fully_hidden_apps"
 private const val ROOT_ENV_APPS_PAGE = "root_env_apps"
@@ -120,6 +122,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        repairRemovedThirdPartyOpsAsync(this)
         readPageRequest()
         setContent {
             val preferences = remember { ModuleSettings.preferences(this) }
@@ -194,6 +197,7 @@ private fun SettingsScreen(
         mutableStateOf(
             requestedCategory?.takeIf { page ->
                 page == ABOUT_PAGE || page == LICENSES_PAGE
+                    || page == BATTERY_OPT_PAGE || page == PRIVACY_PROTECT_PAGE
                     || page == CAMERA_ADVANCED_PIPELINE_PAGE || page == FULLY_HIDDEN_APPS_PAGE
                     || page == ROOT_ENV_APPS_PAGE
                     || CATEGORIES.any { it.id == page }
@@ -212,7 +216,12 @@ private fun SettingsScreen(
         }
     }
     LaunchedEffect(pageRequest) {
-        if (requestedCategory != null && CATEGORIES.any { it.id == requestedCategory }) {
+        if (requestedCategory != null && (
+                requestedCategory == BATTERY_OPT_PAGE ||
+                    requestedCategory == PRIVACY_PROTECT_PAGE ||
+                    CATEGORIES.any { it.id == requestedCategory }
+            )
+        ) {
             openCategoryId = requestedCategory
         }
     }
@@ -268,6 +277,10 @@ private fun SettingsScreen(
                 onOpenLicenses = { openCategoryId = LICENSES_PAGE },
                 onSettingsImported = { importRefreshKey++ },
             )
+        } else if (pageId == BATTERY_OPT_PAGE) {
+            BatteryOptimizationScreen(onBack = { openCategoryId = null })
+        } else if (pageId == PRIVACY_PROTECT_PAGE) {
+            PrivacyProtectionScreen(onBack = { openCategoryId = null })
         } else if (pageId == LICENSES_PAGE) {
             OpenSourceScreen(onBack = { openCategoryId = ABOUT_PAGE })
         } else if (pageId == CAMERA_ADVANCED_PIPELINE_PAGE) {
@@ -375,6 +388,24 @@ private fun HomeScreen(resumeRequest: Int, onOpenCategory: (String) -> Unit) {
                 }
             }
             FluixCard {
+                FluixCategoryRow(
+                    icon = R.drawable.ic_coloros_category_battery_opt,
+                    iconForeground = SettingsHomeColors.greenForeground,
+                    colorosIcon = true,
+                    title = "耗电优化",
+                    titleTag = "BETA",
+                    onClick = { onOpenCategory(BATTERY_OPT_PAGE) },
+                )
+                FluixItemDivider(startInset = FLUIX_CATEGORY_TEXT_START)
+                FluixCategoryRow(
+                    icon = R.drawable.ic_coloros_category_privacy_opt,
+                    iconForeground = SettingsHomeColors.cyanForeground,
+                    colorosIcon = true,
+                    title = "隐私防护",
+                    titleTag = "BETA",
+                    onClick = { onOpenCategory(PRIVACY_PROTECT_PAGE) },
+                )
+                FluixItemDivider(startInset = FLUIX_CATEGORY_TEXT_START)
                 FluixCategoryRow(
                     icon = R.drawable.ic_coloros_category_info,
                     iconForeground = SettingsHomeColors.blueForeground,

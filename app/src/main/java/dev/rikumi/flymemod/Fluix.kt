@@ -92,8 +92,10 @@ import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.RectangleShape
@@ -122,8 +124,13 @@ import android.os.VibrationEffect
 import android.os.Vibrator
 import android.view.HapticFeedbackConstants
 import top.yukonga.miuix.kmp.theme.miuixShape
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -278,6 +285,96 @@ fun FluixSmallTitle(
             fontWeight = FontWeight.Medium,
         ),
         modifier = modifier.padding(start = 34.dp, end = 32.dp, top = 12.dp, bottom = 6.dp),
+    )
+}
+
+@Composable
+internal fun FluixSmallTitleWithAction(
+    text: String,
+    actionText: String,
+    actionEnabled: Boolean = true,
+    onActionClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(start = 34.dp, end = 24.dp, top = 12.dp, bottom = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        BasicText(
+            text = text,
+            style = TextStyle(
+                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Medium,
+            ),
+            modifier = Modifier.weight(1f),
+        )
+        BasicText(
+            text = actionText,
+            style = TextStyle(
+                color = if (actionEnabled) {
+                    MiuixTheme.colorScheme.primary
+                } else {
+                    MiuixTheme.colorScheme.primary.copy(alpha = 0.38f)
+                },
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Medium,
+            ),
+            modifier = Modifier
+                .clip(RoundedCornerShape(6.dp))
+                .clickable(enabled = actionEnabled, onClick = onActionClick)
+                .padding(horizontal = 6.dp, vertical = 2.dp),
+        )
+    }
+}
+
+@Composable
+internal fun FluixCutoutTag(
+    text: String,
+    modifier: Modifier = Modifier,
+) {
+    val bgColor = MiuixTheme.colorScheme.onSurface.copy(alpha = 0.46f)
+    val textMeasurer = rememberTextMeasurer()
+    val density = LocalDensity.current
+    val textStyle = remember {
+        TextStyle(
+            fontSize = 9.5.sp,
+            lineHeight = 11.sp,
+            fontWeight = FontWeight.Bold,
+            letterSpacing = 0.4.sp,
+            platformStyle = PlatformTextStyle(includeFontPadding = false),
+        )
+    }
+    val layoutResult = remember(text, textStyle, textMeasurer) {
+        textMeasurer.measure(text = text, style = textStyle, maxLines = 1)
+    }
+    val hPad = 4.5.dp
+    val vPad = 1.5.dp
+    val tagWidth = with(density) { layoutResult.size.width.toDp() } + hPad * 2
+    val tagHeight = with(density) { layoutResult.size.height.toDp() } + vPad * 2
+    Box(
+        modifier = modifier
+            .size(width = tagWidth, height = tagHeight)
+            .semantics { contentDescription = text }
+            .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+            .drawBehind {
+                val radius = 3.5.dp.toPx()
+                drawRoundRect(
+                    color = bgColor,
+                    cornerRadius = CornerRadius(radius, radius),
+                )
+                drawText(
+                    textLayoutResult = layoutResult,
+                    color = Color.Black,
+                    topLeft = Offset(
+                        x = (size.width - layoutResult.size.width) / 2f,
+                        y = (size.height - layoutResult.size.height) / 2f,
+                    ),
+                    blendMode = BlendMode.Clear,
+                )
+            },
     )
 }
 
@@ -485,19 +582,31 @@ fun FluixTopAppBar(
     modifier: Modifier = Modifier,
     navigationIcon: @Composable () -> Unit = {},
     actions: @Composable RowScope.() -> Unit = {},
+    titleTag: String? = null,
 ) {
     FluixTopBarFrame(
         startPadding = FLUIX_TOP_BAR_START,
         modifier = modifier,
     ) {
         navigationIcon()
-        BasicText(
-            text = title,
-            style = fluixTopBarTitleStyle(),
+        Row(
             modifier = Modifier
                 .weight(1f)
                 .padding(start = FLUIX_TOP_BAR_TITLE_GAP),
-        )
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            BasicText(
+                text = title,
+                style = fluixTopBarTitleStyle(),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false),
+            )
+            if (titleTag != null) {
+                Spacer(Modifier.width(6.dp))
+                FluixCutoutTag(text = titleTag)
+            }
+        }
         actions()
     }
 }
@@ -598,6 +707,7 @@ internal fun FluixCategoryRow(
     modifier: Modifier = Modifier,
     subtitle: String? = null,
     colorosIcon: Boolean = false,
+    titleTag: String? = null,
 ) {
     val onSurface = MiuixTheme.colorScheme.onSurface
     val summary = MiuixTheme.colorScheme.onSurfaceVariantSummary
@@ -626,7 +736,19 @@ internal fun FluixCategoryRow(
             )
         }
         Column(modifier = Modifier.weight(1f).padding(start = FLUIX_CATEGORY_ICON_GAP)) {
-            BasicText(text = title, style = MiuixTheme.textStyles.body1.copy(color = onSurface))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                BasicText(
+                    text = title,
+                    style = MiuixTheme.textStyles.body1.copy(color = onSurface),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                if (titleTag != null) {
+                    Spacer(Modifier.width(6.dp))
+                    FluixCutoutTag(text = titleTag)
+                }
+            }
             if (!subtitle.isNullOrBlank()) BasicText(
                 text = subtitle,
                 style = MiuixTheme.textStyles.body2.copy(color = summary),
@@ -784,9 +906,11 @@ private fun fluixSwitchTick(): () -> Unit {
 fun FluixSwitch(
     checked: Boolean,
     modifier: Modifier = Modifier,
+    enabled: Boolean = true,
 ) {
     val primary = MiuixTheme.colorScheme.primary
-    val trackOff = MiuixTheme.colorScheme.onSurfaceVariantSummary.copy(alpha = 0.3f)
+    val trackOn = if (enabled) primary else primary.copy(alpha = 0.38f)
+    val trackOff = MiuixTheme.colorScheme.onSurfaceVariantSummary.copy(alpha = if (enabled) 0.3f else 0.16f)
     val thumbTarget: Float by animateFloatAsState(
         targetValue = if (checked) 1f else 0f,
         label = "fluix_switch_thumb",
@@ -796,7 +920,7 @@ fun FluixSwitch(
         val h = size.height
         val r = FLUIX_SWITCH_RADIUS.toPx()
         drawRoundRect(
-            color = if (checked) primary else trackOff,
+            color = if (checked) trackOn else trackOff,
             cornerRadius = CornerRadius(r, r),
         )
         val thumbR = FLUIX_SWITCH_THUMB_R.toPx()
@@ -806,7 +930,7 @@ fun FluixSwitch(
         val offX = padX + thumbR
         val cx = offX + (onX - offX) * thumbTarget
         drawCircle(
-            color = Color.White,
+            color = if (enabled) Color.White else Color.White.copy(alpha = 0.85f),
             radius = thumbR,
             center = Offset(cx, h / 2f),
         )
@@ -823,6 +947,7 @@ fun FluixSwitchPreference(
     onTitleClick: (() -> Unit)? = null,
     leftTrailingContent: @Composable RowScope.() -> Unit = {},
     showDivider: Boolean = false,
+    enabled: Boolean = true,
 ) {
     val density = LocalDensity.current
     var rowHeightPx by remember { mutableStateOf(0) }
@@ -834,7 +959,7 @@ fun FluixSwitchPreference(
         modifier = modifier
             .fillMaxWidth()
             .onSizeChanged { rowHeightPx = it.height }
-            .clickable {
+            .clickable(enabled = enabled) {
                 tick()
                 onCheckedChange(!checked)
             },
@@ -852,7 +977,7 @@ fun FluixSwitchPreference(
                     .fillMaxHeight()
                     .then(
                         if (onTitleClick != null) {
-                            Modifier.clickable { onTitleClick() }
+                            Modifier.clickable(enabled = enabled) { onTitleClick() }
                         } else {
                             Modifier
                         },
@@ -875,7 +1000,13 @@ fun FluixSwitchPreference(
                     ) {
                         BasicText(
                             text = title,
-                            style = MiuixTheme.textStyles.body1.copy(color = MiuixTheme.colorScheme.onSurface),
+                            style = MiuixTheme.textStyles.body1.copy(
+                                color = if (enabled) {
+                                    MiuixTheme.colorScheme.onSurface
+                                } else {
+                                    MiuixTheme.colorScheme.onSurface.copy(alpha = 0.55f)
+                                },
+                            ),
                         )
                         if (!subtitle.isNullOrBlank()) {
                             BasicText(
@@ -910,6 +1041,7 @@ fun FluixSwitchPreference(
             ) {
                 FluixSwitch(
                     checked = checked,
+                    enabled = enabled,
                 )
             }
         }

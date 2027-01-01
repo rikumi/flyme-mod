@@ -1,0 +1,95 @@
+# Flyme 12 / 魅族国内版隐私与遥测域名屏蔽清单
+# 格式：每行一条 `0.0.0.0 <域名>`；行首加 `#` 可快速注释放行。
+# 修改后无需重启，可在 KernelSU 管理器中点击本模块的「操作 / Action」即时重载。
+#
+# 必留放行项（未收入本清单）：
+# - 魅族推送与账号核心：api-push.meizu.com / api-push2.meizu.com / upush.meizu.com / i.flyme.cn
+# - 应用商店与天气核心：api-app.meizu.com / app.meizu.com / service.meizu.com
+# - 查找手机与语音助手：find.meizu.com / finder.flyme.cn / findphone.meizu.com / aicy-llm.flyme.cn / voice.meizu.com
+
+# ==============================================================================
+# 第一部分：魅族 / Flyme UXIP 埋点与统计总线
+# ==============================================================================
+0.0.0.0 uxip.meizu.com
+0.0.0.0 uxip-config.meizu.com
+0.0.0.0 uxip-res.meizu.com
+0.0.0.0 rv-uxip.meizu.com
+0.0.0.0 rv-uxip-config.meizu.com
+0.0.0.0 rv-uxip-res.meizu.com
+0.0.0.0 uxip.flyme.com
+0.0.0.0 uxip-config.flyme.com
+0.0.0.0 uxip-res.flyme.com
+0.0.0.0 uxip.in.meizu.com
+0.0.0.0 uxip-config.in.meizu.com
+0.0.0.0 uxip-res.in.meizu.com
+0.0.0.0 unisoc-uxip.meizu.com
+0.0.0.0 unisoc-uxip-config.meizu.com
+0.0.0.0 unisoc-uxip-res.meizu.com
+
+# ==============================================================================
+# 第二部分：数据采集、行为画像、推送统计与安全云查杀
+# ==============================================================================
+0.0.0.0 norma-external-collect.meizu.com
+0.0.0.0 mic-collect.flyme.com
+0.0.0.0 push-statics.meizu.com
+0.0.0.0 push-statics2.meizu.com
+0.0.0.0 sagitta.meizu.com
+0.0.0.0 hades.meizu.com
+0.0.0.0 onemind.meizu.com
+0.0.0.0 onemind.mzres.com
+0.0.0.0 picker.meizu.com
+0.0.0.0 safe.meizu.com
+0.0.0.0 safe-hk.meizu.com
+0.0.0.0 safe-res.in.meizu.com
+0.0.0.0 safe-apk.mzres.com
+0.0.0.0 hostsafe.meizu.com
+0.0.0.0 lichee.meizu.com
+
+# ==============================================================================
+# 第三部分：信息流、推荐、广告与运营追踪
+# ==============================================================================
+0.0.0.0 api-flow.flyme.cn
+0.0.0.0 t-flow.flyme.cn
+0.0.0.0 t-e.flyme.cn
+0.0.0.0 t-u.flyme.cn
+0.0.0.0 dw-open-iflow.meizu.com
+0.0.0.0 open-iflow.meizu.com
+0.0.0.0 dw-reader.meizu.com
+0.0.0.0 reader.meizu.com
+0.0.0.0 reader-web.mzres.com
+0.0.0.0 bro.flyme.cn
+0.0.0.0 u.in.meizu.com
+0.0.0.0 ad.meizu.com
+0.0.0.0 aide.meizu.com
+0.0.0.0 aries.meizu.com
+0.0.0.0 cal.meizu.com
+
+# ==============================================================================
+# 第四部分：系统内嵌第三方统计 SDK、运营商自注册与芯片商遥测
+# ==============================================================================
+# --- 腾讯灯塔（Flyme 多款系统应用内嵌） ---
+0.0.0.0 otheve.beacon.qq.com
+0.0.0.0 oth.eve.mdt.qq.com
+0.0.0.0 oth.str.mdt.qq.com
+0.0.0.0 android.bugly.qq.com
+0.0.0.0 rq.bugly.qq.com
+
+# --- 高通云遥测（com.qti.qcc） ---
+0.0.0.0 qcc.qualcomm.cn
+0.0.0.0 qcc.qualcomm.com
+
+# --- 运营商自注册（com.meizu.regservice / ctm.apk） ---
+0.0.0.0 dmyk.richinfo.cn
+0.0.0.0 dm.richinfo.cn
+0.0.0.0 api.dmyk.richinfo.cn
+0.0.0.0 api.dm.richinfo.cn
+
+# --- 百度网络定位与风控上报（MeizuNetworkLocation / MzSecurity 内嵌） ---
+# 若日常使用百度地图 App 出现网络定位异常，可注释掉以下定位行。
+0.0.0.0 loc.map.baidu.com
+0.0.0.0 ofloc.map.baidu.com
+0.0.0.0 cnloc.map.baidu.com
+0.0.0.0 daup.map.baidu.com
+0.0.0.0 itsdata.map.baidu.com
+0.0.0.0 mshield.baidu.com
+0.0.0.0 sdkss.shitu.baidu.com

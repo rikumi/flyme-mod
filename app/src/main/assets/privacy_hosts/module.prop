@@ -1,0 +1,6 @@
+id=flymemod_privacy_hosts
+name=Flyme Mod Privacy Hosts
+version=1.0
+versionCode=1
+author=Flyme Mod
+description=Bind-mount custom privacy hosts on Flyme to block Meizu/Flyme UXIP telemetry, feeds, ads, carrier self-registration, and chip vendor analytics.
