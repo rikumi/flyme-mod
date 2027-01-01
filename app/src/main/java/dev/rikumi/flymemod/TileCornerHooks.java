@@ -29,7 +29,7 @@ final class TileCornerHooks {
     private final BiConsumer<String, Throwable> log;
     private final Class<?> tileClass, squareClass, customClass, smoothClass, connectivityClass, brightnessSliderClass,
             deviceClass, mediaClass;
-    private final Field tileBackground, customBackground, customBackgroundColor, smoothRadius, smoothness, smoothPath, press, cellWidth, albumArt;
+    private final Field tileBackground, customBackground, customBackgroundColor, smoothRadius, smoothness, smoothPath, press, cellWidth, albumArt, sliderSeekBar;
     private final Method updateSmooth, updateBitmap, generatePath, smoothSetRadius, smoothOutline;
     private final java.lang.reflect.Constructor<?> smoothCtor;
     private final int qsIconSize;
@@ -49,9 +49,12 @@ final class TileCornerHooks {
         squareClass = loader.loadClass("com.flyme.systemui.qs.tileimpl.SquareQSTileViewImpl");
         customClass = loader.loadClass("com.flyme.systemui.qs.tileimpl.FlymeCustomQSTileView");
         connectivityClass = loader.loadClass("com.flyme.systemui.qs.tileimpl.ConnectivityQSTileViewImpl");
-        deviceClass = loader.loadClass("com.flyme.systemui.qs.tileimpl.DeviceCenterQSTileViewImpl");
+        deviceClass = StepOsCompat.tryLoadClass(loader, "com.flyme.systemui.qs.tileimpl.DeviceCenterQSTileViewImpl");
         mediaClass = loader.loadClass("com.flyme.systemui.qs.media.QsMediaView");
         brightnessSliderClass = loader.loadClass("com.android.systemui.settings.brightness.BrightnessSliderView");
+        Field seekBarF = null;
+        try { seekBarF = brightnessSliderClass.getField("mSlider"); } catch (NoSuchFieldException ignored) {}
+        sliderSeekBar = seekBarF;
         press = tileClass.getField("drawableForDisplayPressState");
         cellWidth = loader.loadClass("com.flyme.systemui.controlcenter.qs.UnifiedTileLayout").getField("mCellWidth");
         grids = new LayoutScopedViewLookup(cellWidth.getDeclaringClass());
@@ -59,21 +62,42 @@ final class TileCornerHooks {
         tileBackground = tileClass.getField("backgroundDrawable");
         customBackground = customClass.getField("backgroundDrawable");
         customBackgroundColor = customClass.getField("backgroundColor");
-        smoothClass = loader.loadClass("com.android.systemui.qs.CustomSmoothCornerDrawable");
-        smoothCtor = smoothClass.getConstructor();
-        smoothSetRadius = smoothClass.getMethod("setRadius", float.class);
+        smoothClass = StepOsCompat.tryLoadClass(loader, "com.android.systemui.qs.CustomSmoothCornerDrawable");
+        if (smoothClass != null) {
+            smoothCtor = smoothClass.getConstructor();
+            smoothSetRadius = smoothClass.getMethod("setRadius", float.class);
+            smoothRadius = smoothClass.getField("radius");
+            smoothness = smoothClass.getField("smoothness");
+            smoothPath = smoothClass.getField("path");
+            updateSmooth = smoothClass.getMethod("updatePathAndBitmap");
+            updateBitmap = smoothClass.getMethod("updateCachedBitmap");
+        } else {
+            smoothCtor = null;
+            smoothSetRadius = null;
+            smoothRadius = null;
+            smoothness = null;
+            smoothPath = null;
+            updateSmooth = null;
+            updateBitmap = null;
+        }
         smoothOutline = loader.loadClass("com.flyme.systemui.utils.SystemUICommonUtils")
                 .getMethod("setViewSmoothCorner", View.class, float.class);
-        smoothRadius = smoothClass.getField("radius"); smoothness = smoothClass.getField("smoothness");
-        smoothPath = smoothClass.getField("path");
-        updateSmooth = smoothClass.getMethod("updatePathAndBitmap");
-        updateBitmap = smoothClass.getMethod("updateCachedBitmap");
         generatePath = loader.loadClass("com.meizu.common.util.SmoothCornerPathGenerator")
                 .getMethod("genSmoothCornerPath", float.class, float.class, float.class, float.class,
                         float.class, float.class, boolean.class);
     }
 
     boolean isEnabled() { return enabled.getAsBoolean(); }
+
+    boolean isStepOs() { return smoothClass == null; }
+
+    boolean isActive() { return isEnabled() || isStepOs(); }
+
+    private int effectivePercent() {
+        int value = !isEnabled() && isStepOs() ? 50 : percentage.getAsInt();
+        return Math.max(ModuleSettings.TILE_CORNER_PERCENT_MIN,
+                Math.min(ModuleSettings.TILE_CORNER_PERCENT_MAX, value));
+    }
 
     void installSmoothCustomCards(ClassLoader loader, SignalHooks.Installer installer) throws ReflectiveOperationException {
         Class<?> tileApi = loader.loadClass("com.android.systemui.plugins.qs.QSTile");
@@ -95,7 +119,7 @@ final class TileCornerHooks {
     }
 
     private boolean isSmoothCustomCard(View view) {
-        return deviceClass.isInstance(view) || mediaClass.isInstance(view);
+        return (deviceClass != null && deviceClass.isInstance(view)) || mediaClass.isInstance(view);
     }
 
     private float defaultCornerRadius(View view) {
@@ -122,7 +146,7 @@ final class TileCornerHooks {
         try {
             float defaultRadius = defaultCornerRadius(view);
             Drawable currentBg = (Drawable) customBackground.get(view);
-            if (!smoothClass.isInstance(currentBg)) {
+            if (smoothClass != null && !smoothClass.isInstance(currentBg)) {
                 Drawable viewBg = view.getBackground();
                 if (viewBg instanceof LayerDrawable layers) {
                     int bgId = backgroundLayerId(view);
@@ -138,7 +162,7 @@ final class TileCornerHooks {
                     customBackground.set(view, surface);
                 }
             }
-            if (!isEnabled()) {
+            if (!isActive()) {
                 smoothOutline.invoke(null, view, defaultRadius);
             }
             observe(view);
@@ -148,7 +172,7 @@ final class TileCornerHooks {
     }
     float radius(View view, float width, float height) {
         if (circleSmallTiles.getAsBoolean() && squareClass.isInstance(view)) return Math.min(width, height)/2f;
-        return Math.min(Math.min(width,height)/2f, cellSide(view) * Math.max(ModuleSettings.TILE_CORNER_PERCENT_MIN,Math.min(ModuleSettings.TILE_CORNER_PERCENT_MAX,percentage.getAsInt()))/100f);
+        return Math.min(Math.min(width,height)/2f, cellSide(view) * effectivePercent()/100f);
     }
     float cellSide(View view) {
         float side = 0;
@@ -173,7 +197,7 @@ final class TileCornerHooks {
         return side;
     }
     float smoothing(float radius, float width, float height) {
-        int percent = Math.max(ModuleSettings.TILE_CORNER_PERCENT_MIN, Math.min(ModuleSettings.TILE_CORNER_PERCENT_MAX, percentage.getAsInt()));
+        int percent = effectivePercent();
         return radius <= 0f || percent == 0 ? 0f : Math.max(0f, Math.min(.2f,
                 Math.min(50f / percent - 1f, Math.min(width, height) / (2f*radius) - 1f)));
     }
@@ -194,7 +218,8 @@ final class TileCornerHooks {
         if (view.isAttachedToWindow()) state.onViewAttachedToWindow(view);
     }
     void observePanel(View panel) throws ReflectiveOperationException {
-        for (String field : new String[]{"mConnectivityTilesWrapper", "mBrightnessSlider", "mVolumeSlider"})
+        observe((View) panel.getClass().getField("mConnectivityTilesWrapper").get(panel), 1);
+        for (String field : new String[]{"mBrightnessSlider", "mVolumeSlider"})
             observe((View) panel.getClass().getField(field).get(panel));
     }
     void observeNetwork(View card) {
@@ -216,11 +241,37 @@ final class TileCornerHooks {
         } else if (drawable instanceof StateListDrawable list) {
             for (int i=0; i<list.getStateCount(); i++) shape(list.getStateDrawable(i), radius, smoothing, active);
         } else if (drawable instanceof DrawableWrapper wrapper) shape(wrapper.getDrawable(), radius, smoothing, active);
-        else if (drawable instanceof GradientDrawable gradient && gradient.getShape() == GradientDrawable.RECTANGLE) {
+        else if (drawable.getClass().getName().equals("stepos.view.effects.StepOSViewEffects$InWindowGlassHost")) {
+            try {
+                Field origF = StepOsCompat.declaredField(drawable.getClass(), "originalBackground", null);
+                Object orig = origF.get(drawable);
+                if (orig instanceof Drawable origDrawable) {
+                    shape(origDrawable, radius, smoothing, active);
+                }
+                Field gdF = StepOsCompat.declaredField(drawable.getClass(), "glassDrawable", null);
+                Object gd = gdF.get(drawable);
+                if (gd != null && active) {
+                    Class<?> gdCls = gd.getClass();
+                    for (String rf : new String[]{"rTL", "rTR", "rBL", "rBR"}) {
+                        Field f = StepOsCompat.declaredField(gdCls, rf, null);
+                        f.setFloat(gd, radius);
+                    }
+                    try {
+                        Method md = gdCls.getDeclaredMethod("markDirty");
+                        md.setAccessible(true);
+                        md.invoke(gd);
+                    } catch (NoSuchMethodException ignored) {}
+                    if (gd instanceof Drawable gdDrawable) gdDrawable.invalidateSelf();
+                }
+            } catch (ReflectiveOperationException | RuntimeException ignored) {}
+        } else if (drawable instanceof GradientDrawable gradient && gradient.getShape() == GradientDrawable.RECTANGLE) {
             if (active) {
                 if (!originals.containsKey(drawable)) originals.put(drawable, new Shape(gradient.getCornerRadius(), 0, gradient.getCornerRadii()));
-                if (gradient.getCornerRadii() != null || gradient.getCornerRadius() != radius) {
-                    gradient.mutate(); gradient.setCornerRadius(radius);
+                // When the view clips to a smooth-corner convex path, keep the fill rectangular so
+                // circular corners never cut inside the G2 smooth curve near tangent transitions.
+                float targetR = smoothing > 0f ? 0f : radius;
+                if (gradient.getCornerRadii() != null || gradient.getCornerRadius() != targetR) {
+                    gradient.mutate(); gradient.setCornerRadius(targetR);
                 }
             } else {
                 Shape saved = originals.remove(drawable);
@@ -229,7 +280,7 @@ final class TileCornerHooks {
                     else gradient.setCornerRadii(saved.corners);
                 }
             }
-        } else if (smoothClass.isInstance(drawable)) {
+        } else if (smoothClass != null && smoothClass.isInstance(drawable)) {
             Shape saved = originals.get(drawable);
             if (active && saved == null) {
                 saved = new Shape(smoothRadius.getFloat(drawable), smoothness.getFloat(drawable), null);
@@ -290,14 +341,14 @@ final class TileCornerHooks {
         @Override public boolean onPreDraw() {
             View view = owner.get();
             if (view == null || !view.isShown()) return true;
-            if (!isEnabled() && !applied) return true;
+            if (!isActive() && !applied) return true;
             update();
             return true;
         }
         void update() {
             View view = owner.get(); if (view == null || failed) return;
             boolean split = networkStyle.getAsInt() != 0;
-            boolean active = isEnabled() && !(circleSmallTiles.getAsBoolean() && squareClass.isInstance(view))
+            boolean active = isActive() && !(circleSmallTiles.getAsBoolean() && squareClass.isInstance(view))
                     && !(networkRole == 1 && split) && !(networkRole == 2 && !split);
             if (!active && !applied) return;
             int w = view.getWidth(), h = view.getHeight();
@@ -308,9 +359,13 @@ final class TileCornerHooks {
                 Drawable fill = isTile ? (Drawable) tileBackground.get(view)
                         : customClass.isInstance(view) ? (Drawable) customBackground.get(view) : background;
                 Drawable pressDrawable = isTile ? (Drawable) press.get(view) : null;
-                boolean natural = smoothClass.isInstance(fill) || brightnessSliderClass.isInstance(view)
-                        || isSmoothCustomCard(view);
-                if (!natural && fill instanceof LayerDrawable layers) {
+                boolean stepOsNatural = smoothClass == null
+                        && !(circleSmallTiles.getAsBoolean() && squareClass.isInstance(view))
+                        && (isTile || customClass.isInstance(view) || connectivityClass.isInstance(view)
+                        || networkRole == 2 || brightnessSliderClass.isInstance(view));
+                boolean natural = (smoothClass != null && smoothClass.isInstance(fill)) || brightnessSliderClass.isInstance(view)
+                        || isSmoothCustomCard(view) || stepOsNatural;
+                if (!natural && smoothClass != null && fill instanceof LayerDrawable layers) {
                     natural = smoothClass.isInstance(layers.findDrawableByLayerId(backgroundId));
                 }
                 View media = mediaOwner.get();
@@ -334,6 +389,25 @@ final class TileCornerHooks {
                 if (fill != background) shape(fill, r, s, active);
                 // QS press-state drawables are separate from the normal fill.
                 if (isTile) shape(pressDrawable, r, s, active);
+                if (brightnessSliderClass.isInstance(view) && sliderSeekBar != null) {
+                    Object innerSlider = sliderSeekBar.get(view);
+                    if (innerSlider instanceof View sv) {
+                        try {
+                            Drawable pd = (Drawable) sv.getClass().getMethod("getProgressDrawable").invoke(sv);
+                            if (pd != null) shape(pd, r, s, active);
+                        } catch (ReflectiveOperationException ignored) {}
+                        if (active) {
+                            sv.setOutlineProvider(provider);
+                            sv.setClipToOutline(true);
+                            sv.invalidateOutline();
+                            if (sv.getParent() instanceof View wrapper && wrapper != view) {
+                                wrapper.setOutlineProvider(provider);
+                                wrapper.setClipToOutline(true);
+                                wrapper.invalidateOutline();
+                            }
+                        }
+                    }
+                }
                 lastBg = background; lastFill = fill; lastPress = pressDrawable;
                 if (active) {
                     if (!applied || view.getOutlineProvider() != provider) {

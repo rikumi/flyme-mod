@@ -95,8 +95,31 @@ final class TileDialogHooks {
     }
 
     private static int themeBlue(View view) {
-        int id = view.getResources().getIdentifier("qs_square_tile_active_bg_color", "color", "com.android.systemui");
-        return view.getContext().getColor(id);
+        int color = resolveColor(view, "qs_square_tile_active_bg_color");
+        if (color != 0 && !isTooLightForWhiteText(color)) return color;
+        for (String fallback : new String[] {
+                "qs_icon_bg_active",
+                "fd_sys_color_primary_blue",
+                "qs_glass_icon_accent_blue",
+                "custom_tile_loading_fg"
+        }) {
+            int candidate = resolveColor(view, fallback);
+            if (candidate != 0 && !isTooLightForWhiteText(candidate)) return candidate;
+        }
+        return 0xFF206CFF;
+    }
+
+    private static int resolveColor(View view, String name) {
+        int id = view.getResources().getIdentifier(name, "color", "com.android.systemui");
+        return id == 0 ? 0 : view.getContext().getColor(id);
+    }
+
+    private static boolean isTooLightForWhiteText(int color) {
+        double r = Color.red(color) / 255.0;
+        double g = Color.green(color) / 255.0;
+        double b = Color.blue(color) / 255.0;
+        double luminance = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+        return luminance > 0.72;
     }
 
     private static boolean dialogLoading(View view) {
@@ -123,9 +146,10 @@ final class TileDialogHooks {
         final int footerHeight, buttonHeight, compactHeight;
         final int left, top, right, bottom, start, end;
         final GradientDrawable surface = new GradientDrawable(), capsule = new GradientDrawable();
-        final Drawable ripple;
+        final RippleDrawable ripple;
         boolean applied;
         int previousColor = Integer.MIN_VALUE;
+        int previousCapsuleColor = Integer.MIN_VALUE;
 
         Surface(Window window, View root, View footer, TextView button) {
             this.window = window; this.root = root; this.footer = footer; this.button = button;
@@ -149,11 +173,13 @@ final class TileDialogHooks {
                     Math.min(footerHeight - 8 * density, height))));
             surface.setCornerRadius(radius);
             capsule.setCornerRadius(10000f);
-            int activeId = root.getResources().getIdentifier("qs_square_tile_active_bg_color", "color", "com.android.systemui");
-            capsule.setColor(root.getContext().getColor(activeId));
+            int accent = themeBlue(root);
+            capsule.setColor(accent);
+            previousCapsuleColor = accent;
             GradientDrawable mask = new GradientDrawable();
             mask.setColor(Color.WHITE); mask.setCornerRadius(10000f);
-            ripple = new RippleDrawable(ColorStateList.valueOf(0x33ffffff), capsule, mask);
+            ripple = new RippleDrawable(ColorStateList.valueOf(
+                    isTooLightForWhiteText(accent) ? 0x1f000000 : 0x33ffffff), capsule, mask);
         }
 
         void bind() {
@@ -169,12 +195,20 @@ final class TileDialogHooks {
             boolean enabled = light.getAsBoolean();
             int fill = enabled ? color.getAsInt() : Color.TRANSPARENT;
             if (previousColor != fill) { surface.setColor(fill); previousColor = fill; }
+            int accent = themeBlue(root);
+            boolean lightCapsule = isTooLightForWhiteText(accent);
+            if (previousCapsuleColor != accent) {
+                capsule.setColor(accent);
+                ripple.setColor(ColorStateList.valueOf(lightCapsule ? 0x1f000000 : 0x33ffffff));
+                previousCapsuleColor = accent;
+                if (applied) button.setTextColor(lightCapsule ? Color.BLACK : Color.WHITE);
+            }
             if (enabled == applied) return;
             applied = enabled;
             if (enabled) {
                 window.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
                 footer.setBackground(null);
-                button.setTextColor(Color.WHITE); button.setBackground(ripple);
+                button.setTextColor(lightCapsule ? Color.BLACK : Color.WHITE); button.setBackground(ripple);
                 footerParams.height = compactHeight; buttonParams.height = compactHeight;
                 int margin = Math.round(12 * root.getResources().getDisplayMetrics().density);
                 footerParams.setMargins(margin, top, margin, margin);

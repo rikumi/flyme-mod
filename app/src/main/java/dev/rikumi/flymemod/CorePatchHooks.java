@@ -11,10 +11,13 @@ import io.github.libxposed.api.XposedModule;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.security.MessageDigest;
 import java.security.cert.Certificate;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.WeakHashMap;
 import java.util.function.BiConsumer;
 import java.util.function.Supplier;
 
@@ -34,6 +37,11 @@ final class CorePatchHooks {
     private static final int PARSE_FAILED_NO_CERTIFICATES = -103;
     private static final String FALLBACK_SIGNATURE =
             "308203c6308202aea003020102021426d148b7c65944abcf3a683b4c3dd3b139c4ec85300d06092a864886f70d01010b05003074310b3009060355040613025553311330110603550408130a43616c69666f726e6961311630140603550407130d4d6f756e7461696e205669657731143012060355040a130b476f6f676c6520496e632e3110300e060355040b1307416e64726f69643110300e06035504031307416e64726f6964301e170d3139303130323138353233385a170d3439303130323138353233385a3074310b3009060355040613025553311330110603550408130a43616c69666f726e6961311630140603550407130d4d6f756e7461696e205669657731143012060355040a130b476f6f676c6520496e632e3110300e060355040b1307416e64726f69643110300e06035504031307416e64726f696430820122300d06092a864886f70d01010105000382010f003082010a028201010087fcde48d9beaeba37b733a397ae586fb42b6c3f4ce758dc3ef1327754a049b58f738664ece587994f1c6362f98c9be5fe82c72177260c390781f74a10a8a6f05a6b5ca0c7c5826e15526d8d7f0e74f2170064896b0cf32634a388e1a975ed6bab10744d9b371cba85069834bf098f1de0205cdee8e715759d302a64d248067a15b9beea11b61305e367ac71b1a898bf2eec7342109c9c5813a579d8a1b3e6a3fe290ea82e27fdba748a663f73cca5807cff1e4ad6f3ccca7c02945926a47279d1159599d4ecf01c9d0b62e385c6320a7a1e4ddc9833f237e814b34024b9ad108a5b00786ea15593a50ca7987cbbdc203c096eed5ff4bf8a63d27d33ecc963990203010001a350304e300c0603551d13040530030101ff301d0603551d0e04160414a361efb002034d596c3a60ad7b0332012a16aee3301f0603551d23041830168014a361efb002034d596c3a60ad7b0332012a16aee3300d06092a864886f70d01010b0500038201010022ccb684a7a8706f3ee7c81d6750fd662bf39f84805862040b625ddf378eeefae5a4f1f283deea61a3c7f8e7963fd745415153a531912b82b596e7409287ba26fb80cedba18f22ae3d987466e1fdd88e440402b2ea2819db5392cadee501350e81b8791675ea1a2ed7ef7696dff273f13fb742bb9625fa12ce9c2cb0b7b3d94b21792f1252b1d9e4f7012cb341b62ff556e6864b40927e942065d8f0f51273fcda979b8832dd5562c79acf719de6be5aee2a85f89265b071bf38339e2d31041bc501d5e0c034ab1cd9c64353b10ee70b49274093d13f733eb9d3543140814c72f8e003f301c7a00b1872cc008ad55e26df2e8f07441002c4bcb7dc746745f0db";
+
+    private static final String STEPAOS_PORT_CERT_SHA256 =
+            "3ff3c10592dc835f5bb547ae1c2ff3e166645a43bc25060ba21e60d4264af0a1";
+    private static final Map<Object, Boolean> sTrustedPortCertCache =
+            Collections.synchronizedMap(new WeakHashMap<>());
 
     private static volatile long sFieldOffsetOffset = -1L;
 
@@ -287,6 +295,48 @@ final class CorePatchHooks {
         return false;
     }
 
+    private static boolean isTrustedStepAosPortSigningDetails(Object sd) {
+        if (sd == null) return false;
+        Boolean cached = sTrustedPortCertCache.get(sd);
+        if (cached != null) return cached;
+        boolean matched = false;
+        try {
+            Signature[] sigs = null;
+            try {
+                Method m = sd.getClass().getMethod("getSignatures");
+                Object res = m.invoke(sd);
+                if (res instanceof Signature[]) sigs = (Signature[]) res;
+            } catch (Throwable ignored) {}
+            if (sigs == null) {
+                try {
+                    Field f = sd.getClass().getDeclaredField("mSignatures");
+                    f.setAccessible(true);
+                    Object res = f.get(sd);
+                    if (res instanceof Signature[]) sigs = (Signature[]) res;
+                } catch (Throwable ignored) {}
+            }
+            if (sigs != null && sigs.length > 0) {
+                MessageDigest md = MessageDigest.getInstance("SHA-256");
+                for (Signature sig : sigs) {
+                    if (sig == null) continue;
+                    byte[] digest = md.digest(sig.toByteArray());
+                    StringBuilder sb = new StringBuilder(digest.length * 2);
+                    for (byte b : digest) {
+                        sb.append(Character.forDigit((b >> 4) & 0xf, 16));
+                        sb.append(Character.forDigit(b & 0xf, 16));
+                    }
+                    if (STEPAOS_PORT_CERT_SHA256.equals(sb.toString())) {
+                        matched = true;
+                        break;
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        sTrustedPortCertCache.put(sd, matched);
+        return matched;
+    }
+
     private static void installSigningDetailsHooks(XposedModule module,
                                                    ClassLoader loader,
                                                    Supplier<SharedPreferences> prefsSupplier,
@@ -300,7 +350,9 @@ final class CorePatchHooks {
             module.hook(checkCapability).intercept(chain -> {
                 if (isEnabled(prefsSupplier, KEY_BYPASS_SIGNATURE)) {
                     int flags = (Integer) chain.getArg(1);
-                    if (flags != 4 && flags != 16) {
+                    if ((flags != 4 && flags != 16)
+                            || isTrustedStepAosPortSigningDetails(chain.getThisObject())
+                            || isTrustedStepAosPortSigningDetails(chain.getArg(0))) {
                         return Boolean.TRUE;
                     }
                 }
@@ -311,7 +363,9 @@ final class CorePatchHooks {
             module.hook(checkCapabilityRecover).intercept(chain -> {
                 if (isEnabled(prefsSupplier, KEY_BYPASS_SIGNATURE)) {
                     int flags = (Integer) chain.getArg(1);
-                    if (flags != 4 && flags != 16) {
+                    if ((flags != 4 && flags != 16)
+                            || isTrustedStepAosPortSigningDetails(chain.getThisObject())
+                            || isTrustedStepAosPortSigningDetails(chain.getArg(0))) {
                         return Boolean.TRUE;
                     }
                 }
@@ -322,6 +376,10 @@ final class CorePatchHooks {
                 Method hasCommonAncestor = signingDetailsClazz.getDeclaredMethod("hasCommonAncestor", signingDetailsClazz);
                 module.hook(hasCommonAncestor).intercept(chain -> {
                     if (isEnabled(prefsSupplier, KEY_BYPASS_SIGNATURE)) {
+                        if (isTrustedStepAosPortSigningDetails(chain.getThisObject())
+                                || isTrustedStepAosPortSigningDetails(chain.getArg(0))) {
+                            return Boolean.TRUE;
+                        }
                         for (StackTraceElement el : Thread.currentThread().getStackTrace()) {
                             if ("verifySignatures".equals(el.getMethodName())) {
                                 return Boolean.TRUE;
@@ -330,6 +388,21 @@ final class CorePatchHooks {
                     }
                     return chain.proceed();
                 });
+            }
+
+            for (String mName : new String[]{"hasAncestorOrSelf", "signaturesMatchExactly"}) {
+                try {
+                    Method m = signingDetailsClazz.getDeclaredMethod(mName, signingDetailsClazz);
+                    module.hook(m).intercept(chain -> {
+                        if (isEnabled(prefsSupplier, KEY_BYPASS_SIGNATURE)
+                                && (isTrustedStepAosPortSigningDetails(chain.getThisObject())
+                                || isTrustedStepAosPortSigningDetails(chain.getArg(0)))) {
+                            return Boolean.TRUE;
+                        }
+                        return chain.proceed();
+                    });
+                } catch (Throwable ignored) {
+                }
             }
         } catch (Throwable t) {
             logger.accept("CorePatch SigningDetails hook failed", t);

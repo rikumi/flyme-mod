@@ -59,7 +59,7 @@ final class ColorOsMaterialHooks {
         notificationBackgroundClass = loader.loadClass("com.android.systemui.statusbar.notification.row.NotificationBackgroundView");
         mediaClass = loader.loadClass("com.flyme.systemui.media.controls.ui.view.MediaCarouseTransitionLayout");
         brightnessSliderClass = loader.loadClass("com.android.systemui.settings.brightness.BrightnessSliderView");
-        smoothDrawableClass = loader.loadClass("com.android.systemui.qs.CustomSmoothCornerDrawable");
+        smoothDrawableClass = StepOsCompat.tryLoadClass(loader, "com.android.systemui.qs.CustomSmoothCornerDrawable");
         notificationStackClass = loader.loadClass("com.android.systemui.statusbar.notification.stack.NotificationStackScrollLayout");
         childNeedsClipping = notificationOutline.getMethod("childNeedsClipping",View.class);
         customChildClipPath = notificationOutline.getMethod("getCustomClipPath",View.class);
@@ -316,11 +316,13 @@ final class ColorOsMaterialHooks {
     private void invalidateNotificationContours(View row) throws ReflectiveOperationException {
         invalidateMediaWithin(row);
 
-        for (String name : new String[]{"mBackgroundNormal", "mBackgroundFlyme"})
-            if (field(row,name) instanceof View background) background.invalidate();
-        Object collapsed = field(row,"mGroupCollapse");
-        if (collapsed != null && field(collapsed,"mBackgroundFlyme") instanceof View background)
-            background.invalidate();
+        for (String name : new String[]{"mBackgroundNormal", "mBackgroundFlyme", "mBackgroundStepOS"})
+            if (optionalField(row, name) instanceof View background) background.invalidate();
+        Object collapsed = optionalField(row, "mGroupCollapse");
+        if (collapsed != null) {
+            for (String name : new String[]{"mBackgroundFlyme", "mBackgroundStepOS"})
+                if (optionalField(collapsed, name) instanceof View background) background.invalidate();
+        }
     }
 
     private final class ButtonStyle implements View.OnAttachStateChangeListener, View.OnLayoutChangeListener {
@@ -757,7 +759,7 @@ final class ColorOsMaterialHooks {
                         : Math.min(radius(view, surface), Math.min(bounds.width(), bounds.height()) / 2f);
                 RuntimeShader shader;
                 boolean slider = isBrightnessSlider;
-                boolean naturalCard = surface != null && smoothDrawableClass.isInstance(surface);
+                boolean naturalCard = smoothDrawableClass != null && surface != null && smoothDrawableClass.isInstance(surface);
                 boolean notification = isNotificationBg;
                 if (notification) {
                     Drawable notificationBackground = (Drawable) field(view, "mBackground");

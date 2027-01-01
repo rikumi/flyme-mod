@@ -25,10 +25,15 @@ final class SmallWindowPolicy {
     }
 
     static boolean isMoreAppsComponent(String packageName, String className, String launchedFrom) {
-        return "com.flyme.systemuitools".equals(packageName)
-                && ("com.flyme.systemuitools.windowmode.views.MoreAppWindow".equals(className)
+        if ("com.flyme.systemuitools".equals(packageName)) {
+            return "com.flyme.systemuitools.windowmode.views.MoreAppWindow".equals(className)
                     || ("com.flyme.systemuitools".equals(launchedFrom)
-                        && "com.flyme.systemuitools.windowmode.views.SlideLaunchAppSettings".equals(className)));
+                        && "com.flyme.systemuitools.windowmode.views.SlideLaunchAppSettings".equals(className));
+        }
+        return "com.stepos.systemuitools".equals(packageName)
+                && ("com.stepos.systemuitools.windowmode.views.MoreAppWindow".equals(className)
+                    || ("com.stepos.systemuitools".equals(launchedFrom)
+                        && "com.stepos.systemuitools.windowmode.views.SlideLaunchAppSettings".equals(className)));
     }
 
     static boolean retain(List<Object> ordered, Object incoming, Object candidate, int limit,

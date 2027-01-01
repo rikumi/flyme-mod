@@ -113,6 +113,10 @@ public final class XposedInit extends XposedModule {
     private NotificationAppearanceHooks activeNotificationAppearanceHooks;
     private NotificationRemovalLayerHooks activeNotificationRemovalLayerHooks;
     private boolean notificationReadLayerFixEnabled;
+    private StepOsMBackHooks activeStepOsMBackHooks;
+    private StepOsRuntimeHooks activeStepOsRuntimeHooks;
+    private boolean nativeStepOsSystemUi;
+    private boolean lockscreenDisableStepOsLighting, stepOsMBackSupportEnabled;
     private boolean nativeNotificationExpansionEnabled;
     private boolean headsUpWidthEnabled;
     private HeadsUpWidthHooks activeHeadsUpWidthHooks;
@@ -334,25 +338,26 @@ public final class XposedInit extends XposedModule {
     @Override public void onPackageReady(PackageReadyParam param) {
         String packageName = param.getPackageName();
         if (HookSafety.isProtected(packageName)) return;
+        ClassLoader loader = StepOsCompat.wrapClassLoader(packageName, param.getClassLoader());
         hookPackageName = packageName;
-        hookClassLoader = param.getClassLoader();
+        hookClassLoader = loader;
         installEnabledHooks();
         watchHookSettings();
         if (themeColorHooks == null && DarkBackgroundTargets.contains(packageName)) {
             try {
                 themeColorHooks = new ThemeColorHooks(packageName, cameraPreferences(),
                         (message, error) -> log(error == null ? Log.INFO : Log.ERROR, "FlymeMod", message, error));
-                themeColorHooks.install(param.getClassLoader(), this::installDrawingHook, this::deoptimize);
+                themeColorHooks.install(loader, this::installDrawingHook, this::deoptimize);
             } catch (RuntimeException | LinkageError error) {
                 log(Log.ERROR, "FlymeMod", "Cannot initialize appearance background hooks", error);
             }
         }
-        installPackageHooks(packageName, param.getClassLoader());
+        installPackageHooks(packageName, loader);
         if ("com.meizu.assistant".equals(packageName)) {
             try {
                 new AssistantWidgetCloneHooks((message, error) -> log(error == null ? Log.INFO : Log.ERROR,
-                        "FlymeMod", message, error)).install(param.getClassLoader(),
-                        (name, method, hooker, parameters) -> install(param.getClassLoader(), name, method, hooker, parameters));
+                        "FlymeMod", message, error)).install(loader,
+                        (name, method, hooker, parameters) -> install(loader, name, method, hooker, parameters));
             } catch (ReflectiveOperationException | RuntimeException error) {
                 log(Log.ERROR, "FlymeMod", "Cannot install Assistant widget configuration copy", error);
             }
@@ -420,7 +425,7 @@ public final class XposedInit extends XposedModule {
                 icons.installSystemUi(loader, iconInstaller);
             if ("com.android.settings".equals(packageName))
                 icons.installSettings(loader, iconInstaller, this::deoptimize);
-            if ("com.meizu.flyme.launcher".equals(packageName))
+            if (StepOsCompat.isLauncherPackage(packageName, loader))
                 new SystemIconPackLauncherHooks(cameraPreferences(),
                         (message, error) -> log(Log.ERROR, "FlymeMod", message, error))
                         .install(loader, iconInstaller, this::deoptimize);
@@ -431,7 +436,7 @@ public final class XposedInit extends XposedModule {
     }
 
     @Override public void onSystemServerStarting(SystemServerStartingParam param) {
-        ClassLoader loader = param.getClassLoader();
+        ClassLoader loader = StepOsCompat.wrapClassLoader("android", param.getClassLoader());
         if (SystemFontHooks.isActive(getRemotePreferences(SystemFontHooks.PREFS))) {
             SystemFontHooks.hook(this, loader);
         } else {
@@ -531,6 +536,14 @@ public final class XposedInit extends XposedModule {
         } catch (ReflectiveOperationException | RuntimeException | LinkageError error) {
             log(Log.ERROR, "FlymeMod", "Cannot resolve Flyme landscape game width hooks", error);
         }
+        try {
+            StepOsSystemServerCompatHooks.install(loader,
+                    (name, method, hooker, parameters) -> install(loader, name, method, hooker, parameters),
+                    this::deoptimize,
+                    (message, error) -> log(error == null ? Log.INFO : Log.ERROR, "FlymeMod", message, error));
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError error) {
+            log(Log.ERROR, "FlymeMod", "Cannot resolve StepAOS system_server compatibility hooks", error);
+        }
     }
 
     private void installPackageHooks(String packageName, ClassLoader loader) {
@@ -547,7 +560,7 @@ public final class XposedInit extends XposedModule {
             }
             return;
         }
-        if ("com.flyme.systemuiex".equals(packageName) || "com.android.systemui".equals(packageName)) {
+        if (StepOsCompat.isSystemUiExPackage(packageName) || "com.android.systemui".equals(packageName)) {
             try {
                 DeviceRightsHooks.installAppProcess(this, loader, packageName,
                         () -> getRemotePreferences(CameraSettingsBridge.REMOTE_FILE),
@@ -555,9 +568,9 @@ public final class XposedInit extends XposedModule {
             } catch (RuntimeException | LinkageError error) {
                 log(Log.ERROR, "FlymeMod", "Cannot initialize device rights app hooks for " + packageName, error);
             }
-            if ("com.flyme.systemuiex".equals(packageName)) return;
+            if (StepOsCompat.isSystemUiExPackage(packageName)) return;
         }
-        if ("com.flyme.systemuitools".equals(packageName)) {
+        if (StepOsCompat.isSystemUiToolsPackage(packageName)) {
             try {
                 new WeltWindowHandles(getRemotePreferences(CameraSettingsBridge.REMOTE_FILE),
                         (message,error) -> log(error == null ? Log.INFO : Log.ERROR,"FlymeMod",message,error))
@@ -582,7 +595,7 @@ public final class XposedInit extends XposedModule {
                 log(Log.ERROR, "FlymeMod", "Cannot resolve fingerprint animation settings", error);
             }
         }
-        if ("com.meizu.flyme.sdkstage".equals(packageName)) {
+        if (StepOsCompat.isSdkStagePackage(packageName)) {
             try {
                 new NightModeAppHooks(getRemotePreferences(CameraSettingsBridge.REMOTE_FILE),
                         (message, error) -> log(error == null ? Log.INFO : Log.ERROR, "FlymeMod", message, error))
@@ -593,7 +606,7 @@ public final class XposedInit extends XposedModule {
             }
             return;
         }
-        if ("com.meizu.media.gallery".equals(packageName)) {
+        if (StepOsCompat.isGalleryPackage(packageName)) {
             try {
                 new GalleryPreviewHooks(getRemotePreferences(CameraSettingsBridge.REMOTE_FILE),
                         (message, error) -> log(error == null ? Log.INFO : Log.ERROR, "FlymeMod", message, error))
@@ -604,7 +617,7 @@ public final class XposedInit extends XposedModule {
             }
             return;
         }
-        if ("com.meizu.media.camera".equals(packageName)) {
+        if (StepOsCompat.isCameraPackage(packageName)) {
             try {
                 CameraHooks hooks = new CameraHooks(getRemotePreferences(CameraSettingsBridge.REMOTE_FILE), (message, error) -> log(error == null ? Log.INFO : Log.ERROR, "FlymeMod", message, error));
                 SignalHooks.Installer installer = (name, method, hooker, parameters) -> install(loader, name, method, hooker, parameters);
@@ -623,7 +636,7 @@ public final class XposedInit extends XposedModule {
             }
             return;
         }
-        if ("com.meizu.flyme.weather".equals(packageName)) {
+        if (StepOsCompat.isWeatherPackage(packageName)) {
             try {
                 activeWeatherRecommendationHooks = new WeatherRecommendationHooks((message, error) -> log(Log.ERROR, "FlymeMod", message, error));
                 activeWeatherRecommendationHooks.install(loader,
@@ -640,7 +653,7 @@ public final class XposedInit extends XposedModule {
             }
             return;
         }
-        if ("com.meizu.mstore".equals(packageName)) {
+        if (StepOsCompat.isStorePackage(packageName)) {
             try {
                 activeStoreLayoutHooks = new StoreLayoutHooks((message, error) -> log(Log.ERROR, "FlymeMod", message, error));
                 activeStoreLayoutHooks.install(loader,
@@ -666,7 +679,7 @@ public final class XposedInit extends XposedModule {
             }
             return;
         }
-        if ("com.meizu.flyme.launcher".equals(packageName)) {
+        if (StepOsCompat.isLauncherPackage(packageName, loader)) {
             initializeAsyncLauncherSettings();
             try {
                 LauncherPullDownOffsetHooks.installLauncher(loader,
@@ -774,13 +787,17 @@ public final class XposedInit extends XposedModule {
                 new FolderHooks(loader,
                         (name, method, hooker, parameters) -> install(loader, name, method, hooker, parameters),
                         () -> folderPagingEnabled, () -> folderCenterEnabled, this::deoptimize).install();
-            } catch (ReflectiveOperationException e) {
+            } catch (ReflectiveOperationException | RuntimeException | LinkageError e) {
                 log(Log.ERROR, "FlymeMod", "Cannot resolve Flyme folder classes", e);
             }
             try {
                 new LauncherIconPackPreviewHooks(loader, this::loadSettings, () -> fixIconPackPreview,
                         (message,error) -> log(error==null?Log.INFO:Log.ERROR,"FlymeMod",message,error)).install(
                         (name,method,hooker,parameters) -> install(loader,name,method,hooker,parameters),this::deoptimize);
+            } catch(ReflectiveOperationException | RuntimeException | LinkageError error) {
+                log(Log.ERROR,"FlymeMod","Cannot resolve launcher icon pack previews",error);
+            }
+            try {
                 new LauncherPreviewContourHooks(loader, this::loadSettings, () -> iconContourEnabled,
                         (message,error) -> log(error==null?Log.INFO:Log.ERROR,"FlymeMod",message,error)).install(
                         (name,method,hooker,parameters) -> install(loader,name,method,hooker,parameters),this::deoptimize);
@@ -822,7 +839,8 @@ public final class XposedInit extends XposedModule {
             }
             return;
         }
-        if("com.flyme.systemuieditor".equals(packageName)) {
+        if (StepOsCompat.isSystemUiEditorPackage(packageName)) {
+            if (StepOsCompat.isStepOsPackage(packageName)) return;
             android.content.SharedPreferences editorPrefs = getRemotePreferences(CameraSettingsBridge.REMOTE_FILE);
             try {
                 new ClockPreviewFontHooks(loader, editorPrefs,
@@ -990,24 +1008,32 @@ public final class XposedInit extends XposedModule {
             log(Log.ERROR, "FlymeMod", "Cannot resolve status-bar lyric clock hooks", error);
         }
         try {
-            activeClockFontHooks = new ClockFontHooks(loader, this::loadSettings, () -> lockClockFont, () -> lockClockFont,
+            activeClockFontHooks = new ClockFontHooks(loader, this::loadSettings,
+                    () -> nativeStepOsSystemUi ? 0 : lockClockFont,
+                    () -> nativeStepOsSystemUi ? 0 : lockClockFont,
                     () -> statusBarClockFont, () -> controlCenterClockFont,
                     () -> statusBarClockWeight, () -> controlCenterClockWeight,
-                    () -> lockClockMonospace, () -> lockClockMonospace,
+                    () -> !nativeStepOsSystemUi && lockClockMonospace,
+                    () -> !nativeStepOsSystemUi && lockClockMonospace,
                     () -> statusBarClockMonospace, () -> controlCenterClockMonospace,
-                    () -> clockFontWeight, () -> lockClockSpacing, () -> lockClockSpacing,
+                    () -> nativeStepOsSystemUi ? 0 : clockFontWeight,
+                    () -> nativeStepOsSystemUi ? 0 : lockClockSpacing,
+                    () -> nativeStepOsSystemUi ? 0 : lockClockSpacing,
                     () -> statusBarClockSpacing,
-                    () -> lockClockSpacingEnabled, () -> lockClockSpacingEnabled,
+                    () -> !nativeStepOsSystemUi && lockClockSpacingEnabled,
+                    () -> !nativeStepOsSystemUi && lockClockSpacingEnabled,
                     () -> statusBarClockSpacingEnabled,
                     () -> controlCenterClockDateUpEnabled,
-                    () -> controlCenterClockDateUpDistance, () -> controlCenterButtonsUpEnabled,
+                    () -> controlCenterClockDateUpDistance, () -> controlCenterButtonsUpEnabled && !nativeStepOsSystemUi,
                     () -> controlCenterButtonsUpDistance, () -> hideLunarEnabled,
                     (message, error) -> log(Log.ERROR, "FlymeMod", message, error));
             activeClockFontHooks.setSingleLineHeader(() -> controlCenterSingleLineEnabled);
             activeClockFontHooks.setHeaderButtonBackground(() -> controlCenterButtonBackgroundEnabled, () -> combinedFilterSettingsEnabled,
                     () -> lightEnabled ? lightBackgroundColor() : 0x33000000);
+            activeClockFontHooks.setHeaderRightAlignEdge(this::scaledHeaderRightEdge);
             activeClockFontHooks.install(
-                    (name, method, hooker, parameters) -> install(loader, name, method, hooker, parameters));
+                    (name, method, hooker, parameters) -> install(loader, name, method, hooker, parameters),
+                    this::deoptimize);
         } catch (ReflectiveOperationException | RuntimeException | LinkageError error) {
             log(Log.ERROR, "FlymeMod", "Cannot resolve Flyme clock font classes", error);
         }
@@ -1188,6 +1214,20 @@ public final class XposedInit extends XposedModule {
         } catch (ReflectiveOperationException error) {
             log(Log.ERROR, "FlymeMod", "Cannot resolve mBack assistant fallback", error);
         }
+        nativeStepOsSystemUi = StepOsCompat.isStepOsSystemUi(loader);
+        if (nativeStepOsSystemUi) {
+            try {
+                activeStepOsMBackHooks = new StepOsMBackHooks(loader, this::loadSettings,
+                        () -> stepOsMBackSupportEnabled,
+                        (message, error) -> log(error == null ? Log.INFO : Log.ERROR, "FlymeMod", message, error));
+                activeStepOsMBackHooks.install(loader,
+                        (name, method, hooker, parameters) -> install(loader, name, method, hooker, parameters),
+                        (ctor, hooker) -> hook(ctor).intercept(hooker),
+                        this::deoptimize);
+            } catch (ReflectiveOperationException | RuntimeException error) {
+                log(Log.ERROR, "FlymeMod", "Cannot resolve StepAOS mBack hooks", error);
+            }
+        }
         try {
             new MBackTimeoutHooks(loader, this::loadSettings, () -> mbackSystemTimeoutEnabled,
                     (message, error) -> log(error == null ? Log.INFO : Log.ERROR, "FlymeMod", message, error)).install(
@@ -1245,7 +1285,7 @@ public final class XposedInit extends XposedModule {
         }
         try {
             activeColorOsMaterialHooks = new ColorOsMaterialHooks(loader, this::loadSettings,
-                    () -> colorOsContourEnabled, () -> networkSplitStyle != 0, () -> notificationContourEnabled,
+                    () -> colorOsContourEnabled && !isControlCenterStepOsActive(), () -> networkSplitStyle != 0, () -> notificationContourEnabled,
                     () -> notificationLightOpacity, () -> notificationDarkOpacity, activeTileCornerHooks,
                     view -> notificationCustomCornersEnabled && activeNotificationAppearanceHooks != null
                             ? activeNotificationAppearanceHooks.radius(view) : Double.NaN,
@@ -1511,12 +1551,18 @@ public final class XposedInit extends XposedModule {
                     if (activeOutsideSmallTileLabelHooks != null) {
                         activeOutsideSmallTileLabelHooks.invalidateVisibleOverlays();
                     }
+                    if (activeStepOsRuntimeHooks != null) {
+                        activeStepOsRuntimeHooks.invalidateAnimatedOverlayHosts();
+                    }
                 });
             }
             if (activeSecondaryExpansionHooks != null) {
                 activeSecondaryExpansionHooks.setOnRenderListener(() -> {
                     if (activeOutsideSmallTileLabelHooks != null) {
                         activeOutsideSmallTileLabelHooks.invalidateVisibleOverlays();
+                    }
+                    if (activeStepOsRuntimeHooks != null) {
+                        activeStepOsRuntimeHooks.invalidateAnimatedOverlayHosts();
                     }
                 });
             }
@@ -1530,11 +1576,12 @@ public final class XposedInit extends XposedModule {
             activeSplitNetworkCardHooks = new SplitNetworkCardHooks(loader, this::loadSettings,
                     () -> networkSplitStyle, () -> optimize2x1TextEnabled, this::applyIconColor,
                     (message, error) -> log(Log.ERROR, "FlymeMod", message, error));
-            if (activeColorOsMaterialHooks != null)
-                activeSplitNetworkCardHooks.setContourListener(card -> {
-                    activeColorOsMaterialHooks.updateNetworkRows(card);
-                    if (activeTileCornerHooks != null) activeTileCornerHooks.observeNetwork(card);
-                });
+            activeSplitNetworkCardHooks.setContourListener(card -> {
+                if (activeColorOsMaterialHooks != null) activeColorOsMaterialHooks.updateNetworkRows(card);
+                if (activeTileCornerHooks != null) activeTileCornerHooks.observeNetwork(card);
+                if (activeTileBackdropHooks != null) activeTileBackdropHooks.observe(card);
+                if (activeStepOsRuntimeHooks != null) activeStepOsRuntimeHooks.syncSplitNetworkCard(card, networkSplitStyle != 0);
+            });
             activeSplitNetworkCardHooks.install(
                     (name, method, hooker, parameters) -> install(loader, name, method, hooker, parameters));
             activeFoldIdleMediaHooks = new FoldIdleMediaHooks(loader, this::loadSettings,
@@ -1668,7 +1715,7 @@ public final class XposedInit extends XposedModule {
                     if (qs == null) return original;
                     View container = (View) (mQsGetContainer != null ? mQsGetContainer.invoke(qs) : qs.getClass().getMethod("getContainer").invoke(qs));
                     if (container == null || !(clsQsContainer != null ? clsQsContainer.isInstance(container)
-                            : container.getClass().getName().equals(PHONE + "MzQSContainerImpl"))) return original;
+                            : StepOsCompat.matchesClass(container, PHONE + "MzQSContainerImpl"))) return original;
                     loadSettings(container.getContext());
                     if (!scaleEnabled && !combinedNotificationWidthEnabled) return original;
                     if (container.getResources().getConfiguration().orientation
@@ -1803,6 +1850,22 @@ public final class XposedInit extends XposedModule {
             return result;
         }, Drawable.class);
         installWhiteActive(loader);
+        installStepOsCompatFixes(loader);
+        if (nativeStepOsSystemUi) {
+            try {
+                activeStepOsRuntimeHooks = new StepOsRuntimeHooks(loader,
+                        () -> colorOsContourEnabled,
+                        () -> lockscreenDisableStepOsLighting,
+                        () -> lightEnabled || tileBackgroundColorEnabled || whiteActiveEnabled,
+                        activeTileCornerHooks,
+                        (method, hooker) -> hook(method).intercept(hooker),
+                        this::deoptimize,
+                        (message, error) -> log(error == null ? Log.INFO : Log.ERROR, "FlymeMod", message, error));
+                activeStepOsRuntimeHooks.install();
+            } catch (RuntimeException | LinkageError error) {
+                log(Log.ERROR, "FlymeMod", "Cannot initialize StepAOS runtime hooks", error);
+            }
+        }
         try {
             activeEarphoneNoiseHooks=new EarphoneNoiseHooks(loader,()->earphoneNoiseControlEnabled,()->heyMelodyNoiseControlEnabled,
                     (message,error)->log(error==null?Log.INFO:Log.ERROR,"FlymeMod",message,error));
@@ -2623,7 +2686,13 @@ public final class XposedInit extends XposedModule {
             log(Log.ERROR, "FlymeMod", "Cannot resolve blur/scale methods", error);
         }
         // The root wallpaper render effect is a second, independent blur path.
-        install(loader, "com.flyme.systemui.utils.MzBlurUtils", "setFlymeBlurEffect", chain -> {
+        String blurEffectMethod = "setFlymeBlurEffect";
+        try {
+            Class<?> blurCls = loader.loadClass("com.flyme.systemui.utils.MzBlurUtils");
+            blurEffectMethod = StepOsCompat.declaredMethod(blurCls, "setFlymeBlurEffect",
+                    "setStepOSBlurEffect", View.class, boolean.class, float.class).getName();
+        } catch (ReflectiveOperationException ignored) {}
+        install(loader, "com.flyme.systemui.utils.MzBlurUtils", blurEffectMethod, chain -> {
             View view = (View) chain.getArg(0);
             loadSettings(view.getContext());
             boolean useNotificationBlur = separateNotificationBlurActive;
@@ -2632,7 +2701,7 @@ public final class XposedInit extends XposedModule {
             if (!customBlur || !Boolean.TRUE.equals(chain.getArg(1))) return chain.proceed();
             int id = cachedRootContainerId;
             if (id < 0) {
-                id = view.getResources().getIdentifier("mz_root_container", "id", "com.android.systemui");
+                id = StepOsCompat.resolveId(view.getResources(), "mz_root_container", "id", "com.android.systemui");
                 cachedRootContainerId = id;
             }
             if (id == 0 || view.getId() != id) return chain.proceed();
@@ -2690,10 +2759,10 @@ public final class XposedInit extends XposedModule {
             npvcDimColor = npvc.getField("mDimColor");
             npvcSurface = npvc.getField("mBackgroundSurface");
             keyguardIsShowing = Class.forName("com.android.systemui.statusbar.policy.KeyguardStateController", false, loader).getMethod("isShowing");
-            Class<?> centerCls = Class.forName(PHONE + "CenterController", false, loader);
+            Class<?> centerCls = loader.loadClass(PHONE + "CenterController");
             centerCtx = centerCls.getField("mContext");
             centerBehind = centerCls.getField("mBehindView");
-            qsStatusView = Class.forName("com.flyme.systemui.controlcenter.qs.QSStatusBarController", false, loader).getField("mView");
+            qsStatusView = loader.loadClass("com.flyme.systemui.controlcenter.qs.QSStatusBarController").getField("mView");
         } catch (ReflectiveOperationException ignored) {}
         Field fNpvcView = npvcView, fNpvcKeyguard = npvcKeyguard, fNpvcDimColor = npvcDimColor, fNpvcSurface = npvcSurface;
         Method mNpvcUpdateDim = npvcUpdateDim, mNpvcBarState = npvcBarState, mKeyguardIsShowing = keyguardIsShowing;
@@ -2923,21 +2992,33 @@ public final class XposedInit extends XposedModule {
     private boolean hasCircularCardActivation(View view) {
         if (isConnectivityCard(view)) return true;
         if (clsDeviceCenterCard != null ? clsDeviceCenterCard.isInstance(view)
-                : view.getClass().getName().equals("com.flyme.systemui.qs.tileimpl.DeviceCenterQSTileViewImpl")) return true;
+                : StepOsCompat.matchesClass(view, "com.flyme.systemui.qs.tileimpl.DeviceCenterQSTileViewImpl")) return true;
         try {
             String spec = (String) (fldTileSpec != null ? fldTileSpec.get(view) : view.getClass().getField("tileSpec").get(view));
             // The first state update sets tileSpec only after choosing colors.
             Object icon = mthTileGetIcon != null ? mthTileGetIcon.invoke(view) : view.getClass().getMethod("getIcon").invoke(view);
             Object state = fldQsIconState != null ? fldQsIconState.get(icon) : icon.getClass().getField("mIconState").get(icon);
             if (state != null) spec = (String) (fldTileStateSpec != null ? fldTileStateSpec.get(state) : state.getClass().getField("spec").get(state));
-            return "dnd".equals(spec) || "controls".equals(spec)
-                    || DndTileService.SPEC.equals(spec) || DndTileService.FULL_SPEC.equals(spec);
+            if ("dnd".equals(spec) || "controls".equals(spec)
+                    || "wifi".equals(spec) || "bt".equals(spec) || "bluetooth".equals(spec)
+                    || DndTileService.SPEC.equals(spec) || DndTileService.FULL_SPEC.equals(spec)) {
+                return true;
+            }
+            // On StepAOS expanded QS, standalone wide cards (e.g. Wi-Fi/BT) carry a circular icon
+            // background (mAddCircleIconBg == true) so activation tints the icon circle, not the card.
+            if (nativeStepOsSystemUi && icon != null
+                    && !StepOsCompat.matchesClass(view, "com.flyme.systemui.qs.tileimpl.SquareQSTileViewImpl")) {
+                boolean hasCircle = fldQsCircleIconBg != null ? fldQsCircleIconBg.getBoolean(icon)
+                        : icon.getClass().getField("mAddCircleIconBg").getBoolean(icon);
+                if (hasCircle) return true;
+            }
+            return false;
         } catch (ReflectiveOperationException | RuntimeException ignored) { return false; }
     }
 
     private boolean isConnectivityCard(View view) {
         return clsConnectivityCard != null ? clsConnectivityCard.isInstance(view)
-                : view.getClass().getName().equals("com.flyme.systemui.qs.tileimpl.ConnectivityQSTileViewImpl");
+                : StepOsCompat.matchesClass(view, "com.flyme.systemui.qs.tileimpl.ConnectivityQSTileViewImpl");
     }
 
     private void updateCenterBackground(View scrim, boolean active) throws ReflectiveOperationException {
@@ -2947,13 +3028,15 @@ public final class XposedInit extends XposedModule {
                     : scrim.getClass().getMethod("getDrawableMZ").invoke(scrim));
             originalCenterBackgrounds.put(scrim, original);
             if (mthScrimSetDrawable != null) mthScrimSetDrawable.invoke(scrim, new ColorDrawable(DARK_BACKGROUND));
-            else scrim.getClass().getMethod("setDrawableMz", Drawable.class).invoke(scrim, new ColorDrawable(DARK_BACKGROUND));
+            else StepOsCompat.method(scrim.getClass(), "setDrawableMz", "setDrawableStepOS", Drawable.class)
+                    .invoke(scrim, new ColorDrawable(DARK_BACKGROUND));
         } else if (!active && originalCenterBackgrounds.containsKey(scrim)) {
             // Restore before letting the original day-mode tint animation proceed.
             Drawable original = originalCenterBackgrounds.remove(scrim);
             if (original != null) {
                 if (mthScrimSetDrawable != null) mthScrimSetDrawable.invoke(scrim, original);
-                else scrim.getClass().getMethod("setDrawableMz", Drawable.class).invoke(scrim, original);
+                else StepOsCompat.method(scrim.getClass(), "setDrawableMz", "setDrawableStepOS", Drawable.class)
+                        .invoke(scrim, original);
             }
         }
     }
@@ -2994,10 +3077,10 @@ public final class XposedInit extends XposedModule {
     }
 
     private View findQsContainer(View view) {
-        if (clsQsContainer != null ? clsQsContainer.isInstance(view) : view.getClass().getName().equals(PHONE + "MzQSContainerImpl")) return view;
+        if (clsQsContainer != null ? clsQsContainer.isInstance(view) : StepOsCompat.matchesClass(view, PHONE + "MzQSContainerImpl")) return view;
         int id = cachedQsContainerId;
         if (id < 0) {
-            id = view.getResources().getIdentifier("mz_quick_settings_container", "id", "com.android.systemui");
+            id = StepOsCompat.resolveId(view.getResources(), "mz_quick_settings_container", "id", "com.android.systemui");
             cachedQsContainerId = id;
         }
         return id == 0 ? null : view.getRootView().findViewById(id);
@@ -3008,7 +3091,7 @@ public final class XposedInit extends XposedModule {
         if (area != null && area.mini.get() != null && area.pager.get() != null) return area;
         int miniId = cachedMiniPanelId;
         if (miniId < 0) {
-            miniId = container.getResources().getIdentifier("mz_quick_settings_panel_mini", "id", "com.android.systemui");
+            miniId = StepOsCompat.resolveId(container.getResources(), "mz_quick_settings_panel_mini", "id", "com.android.systemui");
             cachedMiniPanelId = miniId;
         }
         int pagerId = cachedPagerId;
@@ -3075,6 +3158,512 @@ public final class XposedInit extends XposedModule {
     private int notificationTargetWidth(View container) {
         int contentWidth = miniPanelContentWidth(container);
         return contentWidth > 0 ? Math.round(contentWidth * operationScale(container)) : 0;
+    }
+
+    private boolean isControlCenterStepOsActive() {
+        return nativeStepOsSystemUi;
+    }
+
+    private float scaledHeaderRightEdge(View header) {
+        if (!scaleEnabled || header == null || header.getWidth() <= 0) return -1f;
+        View container = findQsContainer(header);
+        if (container == null || container.getWidth() <= 0) return -1f;
+        int contentWidth = Math.max(miniPanelContentWidth(container), expandedPanelContentWidth(container));
+        if (contentWidth <= 0) return -1f;
+        float scale = operationScale(container);
+        if (scale <= 1.001f) return -1f;
+        float center = header.getWidth() / 2f;
+        float edge = center + (contentWidth * scale) / 2f;
+        return Math.min(header.getWidth(), edge);
+    }
+
+    private void installStepOsCompatFixes(ClassLoader loader) {
+        if (!nativeStepOsSystemUi) return;
+
+        // 1. Align StepAOS BrightnessSliderView (brightness & volume sliders) corners, inset and track background with Flyme Mod.
+        Class<?> sliderViewCls = StepOsCompat.tryLoadClass(loader, "com.android.systemui.settings.brightness.BrightnessSliderView");
+        if (sliderViewCls != null) {
+            Field sliderField = null;
+            Method applyRoundOutline = null;
+            Method smoothOutlineM = null;
+            try { sliderField = sliderViewCls.getField("mSlider"); } catch (NoSuchFieldException ignored) {}
+            try {
+                applyRoundOutline = sliderViewCls.getDeclaredMethod("applyRoundOutline", View.class, float.class);
+                applyRoundOutline.setAccessible(true);
+            } catch (NoSuchMethodException ignored) {}
+            try {
+                smoothOutlineM = loader.loadClass("com.flyme.systemui.utils.SystemUICommonUtils")
+                        .getMethod("setViewSmoothCorner", View.class, float.class);
+            } catch (ReflectiveOperationException ignored) {}
+
+            // Deoptimize callers that may inline final methods like getSliderCornerRadius().
+            for (Method m : sliderViewCls.getDeclaredMethods()) {
+                String n = m.getName();
+                if ("applyStepOSSliderStyle".equals(n) || "changeSliderBgColor".equals(n)
+                        || "applyGlassSliderTrack".equals(n) || "refreshSliderClip".equals(n)
+                        || "applyCapsuleClip".equals(n) || "onAttachedToWindow".equals(n)) {
+                    try { deoptimize(m); } catch (Throwable ignored) {}
+                }
+            }
+
+            final Field fSlider = sliderField;
+            final Method mRoundOutline = applyRoundOutline;
+            final Method mSmoothOutline = smoothOutlineM;
+
+            try {
+                Method getCorner = sliderViewCls.getDeclaredMethod("getSliderCornerRadius");
+                hook(getCorner).intercept(chain -> {
+                    View view = (View) chain.getThisObject();
+                    loadSettings(view.getContext());
+                    if (activeTileCornerHooks != null && activeTileCornerHooks.isActive()) {
+                        int w = view.getWidth(), h = view.getHeight();
+                        if ((w <= 0 || h <= 0) && fSlider != null && fSlider.get(view) instanceof View sv) {
+                            w = sv.getWidth();
+                            h = sv.getHeight();
+                        }
+                        if (w > 0 && h > 0) {
+                            return activeTileCornerHooks.radius(view, w, h);
+                        }
+                    }
+                    return chain.proceed();
+                });
+            } catch (NoSuchMethodException ignored) {}
+
+            try {
+                Method getProgCorner = sliderViewCls.getDeclaredMethod("getProgressCornerRadius", float.class);
+                hook(getProgCorner).intercept(chain -> {
+                    View view = (View) chain.getThisObject();
+                    loadSettings(view.getContext());
+                    if (lightEnabled || tileBackgroundColorEnabled || tileCornersEnabled) {
+                        return chain.getArg(0);
+                    }
+                    return chain.proceed();
+                });
+            } catch (NoSuchMethodException ignored) {}
+
+            try {
+                Method applyHostInset = sliderViewCls.getDeclaredMethod("applyGlassProgressHostInset", boolean.class);
+                hook(applyHostInset).intercept(chain -> {
+                    View view = (View) chain.getThisObject();
+                    loadSettings(view.getContext());
+                    if ((lightEnabled || tileBackgroundColorEnabled || tileCornersEnabled)
+                            && Boolean.TRUE.equals(chain.getArg(0))) {
+                        return chain.proceed(new Object[]{Boolean.FALSE});
+                    }
+                    return chain.proceed();
+                });
+            } catch (NoSuchMethodException ignored) {}
+
+            try {
+                Method applyInsetDrawable = sliderViewCls.getDeclaredMethod("applyGlassProgressInsetDrawable", Drawable.class);
+                hook(applyInsetDrawable).intercept(chain -> {
+                    View view = (View) chain.getThisObject();
+                    loadSettings(view.getContext());
+                    if (lightEnabled || tileBackgroundColorEnabled || tileCornersEnabled) {
+                        return null;
+                    }
+                    return chain.proceed();
+                });
+            } catch (NoSuchMethodException ignored) {}
+
+            try {
+                Method applyCapsule = sliderViewCls.getDeclaredMethod("applyCapsuleClip", float.class);
+                hook(applyCapsule).intercept(chain -> {
+                    View view = (View) chain.getThisObject();
+                    loadSettings(view.getContext());
+                    if (activeTileCornerHooks != null && activeTileCornerHooks.isActive()) {
+                        int w = view.getWidth(), h = view.getHeight();
+                        if (w > 0 && h > 0) {
+                            float r = activeTileCornerHooks.radius(view, w, h);
+                            if (mSmoothOutline != null) {
+                                try { mSmoothOutline.invoke(null, view, r); } catch (ReflectiveOperationException ignored) {}
+                            }
+                            view.setClipToOutline(true);
+                            if (fSlider != null && fSlider.get(view) instanceof View sv) {
+                                sv.setClipToOutline(true);
+                                if (mRoundOutline != null) {
+                                    try { mRoundOutline.invoke(null, sv, r); } catch (ReflectiveOperationException ignored) {}
+                                }
+                            }
+                            int wrapId = view.getResources().getIdentifier("slider_wrapper", "id", "com.android.systemui");
+                            View wrapper = wrapId != 0 ? view.findViewById(wrapId) : null;
+                            if (wrapper instanceof android.view.ViewGroup wg) {
+                                wg.setClipChildren(true);
+                                wg.setClipToOutline(true);
+                                if (mRoundOutline != null) {
+                                    try { mRoundOutline.invoke(null, wg, r); } catch (ReflectiveOperationException ignored) {}
+                                }
+                            }
+                            activeTileCornerHooks.observe(view);
+                            return null;
+                        }
+                    }
+                    return chain.proceed();
+                });
+            } catch (NoSuchMethodException ignored) {}
+
+            try {
+                Method applyTrack = sliderViewCls.getDeclaredMethod("applyGlassSliderTrack");
+                hook(applyTrack).intercept(chain -> {
+                    View view = (View) chain.getThisObject();
+                    loadSettings(view.getContext());
+                    if (lightEnabled || tileBackgroundColorEnabled || whiteActiveEnabled) {
+                        if (fSlider != null && fSlider.get(view) instanceof View sv) {
+                            Drawable pd = (Drawable) sv.getClass().getMethod("getProgressDrawable").invoke(sv);
+                            if (pd != null) tintSliderDrawable(pd);
+                            if (activeTileBackdropHooks != null) activeTileBackdropHooks.observe(sv);
+                        }
+                        if (activeTileCornerHooks != null) activeTileCornerHooks.observe(view);
+                        return null;
+                    }
+                    return chain.proceed();
+                });
+            } catch (NoSuchMethodException ignored) {}
+
+            try {
+                Method applyStyle = sliderViewCls.getDeclaredMethod("applyStepOSSliderStyle", boolean.class);
+                hook(applyStyle).intercept(chain -> {
+                    Object res = chain.proceed();
+                    View view = (View) chain.getThisObject();
+                    loadSettings(view.getContext());
+                    if (lightEnabled || tileBackgroundColorEnabled || whiteActiveEnabled || tileCornersEnabled) {
+                        if (fSlider != null && fSlider.get(view) instanceof View sv) {
+                            Drawable pd = (Drawable) sv.getClass().getMethod("getProgressDrawable").invoke(sv);
+                            if (pd != null && (lightEnabled || whiteActiveEnabled)) tintSliderDrawable(pd);
+                            if (activeTileBackdropHooks != null) activeTileBackdropHooks.observe(sv);
+                        }
+                        if (activeTileCornerHooks != null) activeTileCornerHooks.observe(view);
+                    }
+                    return res;
+                });
+            } catch (NoSuchMethodException ignored) {}
+        }
+
+        // 2. Restore Flyme / FlymeMod circle icon backgrounds & active icon colors on StepAOS wide GlassQSTileViewImpl.
+        Class<?> iconCls = StepOsCompat.tryLoadClass(loader, "com.android.systemui.qs.tileimpl.QSIconViewImpl");
+        Method iconSetForcedBg = null, iconSetForcedColor = null, iconGetCircleBg = null, iconSetCircleBg = null;
+        if (iconCls != null) {
+            try {
+                iconSetForcedBg = iconCls.getDeclaredMethod("setForcedCircleIconBg", Integer.class, Integer.class);
+                hook(iconSetForcedBg).intercept(chain -> {
+                    loadSettings(((View) chain.getThisObject()).getContext());
+                    return chain.proceed(new Object[]{null, null});
+                });
+            } catch (NoSuchMethodException ignored) {}
+            try {
+                iconSetForcedColor = iconCls.getDeclaredMethod("setForcedIconColor", Integer.class);
+                hook(iconSetForcedColor).intercept(chain -> {
+                    loadSettings(((View) chain.getThisObject()).getContext());
+                    return chain.proceed(new Object[]{null});
+                });
+            } catch (NoSuchMethodException ignored) {}
+            try {
+                Method setActiveOverride = iconCls.getDeclaredMethod("setActiveColorOverride", Integer.class);
+                hook(setActiveOverride).intercept(chain -> {
+                    loadSettings(((View) chain.getThisObject()).getContext());
+                    if (whiteActiveEnabled) {
+                        return chain.proceed(new Object[]{null});
+                    }
+                    return chain.proceed();
+                });
+            } catch (NoSuchMethodException ignored) {}
+            try { iconGetCircleBg = iconCls.getMethod("getCircleIconBgColor", String.class, int.class); } catch (NoSuchMethodException ignored) {}
+            try { iconSetCircleBg = iconCls.getMethod("setCircleIconBg", int.class); } catch (NoSuchMethodException ignored) {}
+        }
+
+        Class<?> glassTileCls = StepOsCompat.tryLoadClass(loader, "com.stepos.systemui.qs.tileimpl.GlassQSTileViewImpl");
+        if (glassTileCls != null) {
+            final Method mSetForcedBg = iconSetForcedBg;
+            final Method mSetForcedColor = iconSetForcedColor;
+            final Method mGetCircleBg = iconGetCircleBg;
+            final Method mSetCircleBg = iconSetCircleBg;
+            try {
+                Method getIconM = glassTileCls.getMethod("getIcon");
+                Method applyCircleM = glassTileCls.getDeclaredMethod("applyGlassIconCircle", String.class, int.class);
+                hook(applyCircleM).intercept(chain -> {
+                    View tile = (View) chain.getThisObject();
+                    loadSettings(tile.getContext());
+                    Object icon = getIconM.invoke(tile);
+                    if (icon != null && iconCls != null && iconCls.isInstance(icon)) {
+                        if (mSetForcedBg != null) mSetForcedBg.invoke(icon, null, null);
+                        if (mGetCircleBg != null && mSetCircleBg != null) {
+                            String spec = (String) chain.getArg(0);
+                            int st = (Integer) chain.getArg(1);
+                            int col = (Integer) mGetCircleBg.invoke(icon, spec, st);
+                            mSetCircleBg.invoke(icon, col);
+                        }
+                    }
+                    return null;
+                });
+            } catch (ReflectiveOperationException ignored) {}
+            try {
+                Method getIconM = glassTileCls.getMethod("getIcon");
+                Method applyAccentM = glassTileCls.getDeclaredMethod("applyWideTileAccent", String.class);
+                hook(applyAccentM).intercept(chain -> {
+                    View tile = (View) chain.getThisObject();
+                    loadSettings(tile.getContext());
+                    Object icon = getIconM.invoke(tile);
+                    if (icon != null && iconCls != null && iconCls.isInstance(icon) && mSetForcedColor != null) {
+                        mSetForcedColor.invoke(icon, new Object[]{null});
+                    }
+                    return null;
+                });
+            } catch (ReflectiveOperationException ignored) {}
+        }
+
+        // 3. Keep native Flyme/FlymeMod tile background fill intact when light or dynamic backdrop is enabled.
+        Class<?> tileGlassHostKt = StepOsCompat.tryLoadClass(loader, "com.stepos.systemui.qs.tileimpl.TileGlassHostKt");
+        if (tileGlassHostKt != null) {
+            try {
+                Method shouldClear = tileGlassHostKt.getDeclaredMethod("shouldClearTileBgForGlass", View.class);
+                hook(shouldClear).intercept(chain -> {
+                    View v = (View) chain.getArg(0);
+                    if (v != null) loadSettings(v.getContext());
+                    if (lightEnabled || tileBackgroundColorEnabled || whiteActiveEnabled) {
+                        return Boolean.FALSE;
+                    }
+                    return chain.proceed();
+                });
+            } catch (NoSuchMethodException ignored) {}
+        }
+
+        // 4. Sync StepAOS MotionGlass corner radius with TileCornerHooks (eliminates double corners)
+        //    and prevent outer split ConnectivityQSTileViewImpl shell from receiving a glass overlay.
+        Class<?> motionGlassCls = StepOsCompat.tryLoadClass(loader, "com.stepos.motionglass.MotionGlass");
+        Class<?> glassParamsCls = StepOsCompat.tryLoadClass(loader, "com.stepos.motionglass.config.GlassParams");
+        Class<?> qsTileViewCls = StepOsCompat.tryLoadClass(loader, "com.android.systemui.plugins.qs.QSTileView");
+        Class<?> qsMediaViewCls = StepOsCompat.tryLoadClass(loader, "com.stepos.systemui.qs.media.QsMediaView");
+        Class<?> connectivityCls = StepOsCompat.tryLoadClass(loader, "com.stepos.systemui.qs.tileimpl.ConnectivityQSTileViewImpl");
+        if (motionGlassCls != null && glassParamsCls != null) {
+            try {
+                Method applyClear2 = motionGlassCls.getDeclaredMethod("applyClear2", View.class, glassParamsCls, float.class);
+                hook(applyClear2).intercept(chain -> {
+                    View host = (View) chain.getArg(0);
+                    if (host == null) return chain.proceed();
+                    loadSettings(host.getContext());
+                    boolean isSplitRow = activeStepOsRuntimeHooks != null && activeStepOsRuntimeHooks.isSplitNetworkRow(host);
+                    View target = isSplitRow ? host
+                            : StepOsRuntimeHooks.findQsCardTarget(host, qsTileViewCls, qsMediaViewCls, sliderViewCls, connectivityCls);
+                    if (target == null) return chain.proceed();
+                    if (!isSplitRow && networkSplitStyle != 0 && isConnectivityCard(target)) {
+                        return null;
+                    }
+                    if (activeTileCornerHooks != null && activeTileCornerHooks.isActive()) {
+                        int w = host.getWidth() > 0 ? host.getWidth() : target.getWidth();
+                        int h = host.getHeight() > 0 ? host.getHeight() : target.getHeight();
+                        if (w > 0 && h > 0) {
+                            activeTileCornerHooks.observe(target);
+                            float r = activeTileCornerHooks.radius(target, w, h);
+                            Object[] args = chain.getArgs().toArray();
+                            args[2] = r;
+                            return chain.proceed(args);
+                        }
+                    }
+                    return chain.proceed();
+                });
+            } catch (NoSuchMethodException ignored) {}
+        }
+
+        // 5. Override StepAOS UnifiedQSTileView capsule corner enforcement on expanded control center
+        //    so 2x1 cards (Wi-Fi/Bluetooth) and sliders match TileCornerHooks radius instead of pill radius.
+        Class<?> unifiedTileCls = StepOsCompat.tryLoadClass(loader, "com.stepos.systemui.controlcenter.qs.UnifiedQSTileView");
+        if (unifiedTileCls != null) {
+            try {
+                Field contentContainerF = StepOsCompat.declaredField(unifiedTileCls, "mContentContainer", null);
+                for (Method m : unifiedTileCls.getDeclaredMethods()) {
+                    String n = m.getName();
+                    if ("onSizeChanged".equals(n) || "applyCapsuleCornerIfPossible".equals(n)
+                            || "setContentCornerRadius".equals(n) || "currentContentCornerRadiusPx".equals(n)) {
+                        try { deoptimize(m); } catch (Throwable ignored) {}
+                    }
+                }
+                Method setContentRadiusM = unifiedTileCls.getDeclaredMethod("setContentCornerRadius", float.class);
+                setContentRadiusM.setAccessible(true);
+                Method currentCornerM = unifiedTileCls.getDeclaredMethod("currentContentCornerRadiusPx");
+                hook(currentCornerM).intercept(chain -> {
+                    View unified = (View) chain.getThisObject();
+                    loadSettings(unified.getContext());
+                    if (activeTileCornerHooks != null && activeTileCornerHooks.isActive()) {
+                        int w = unified.getWidth(), h = unified.getHeight();
+                        View child = firstChildOfContainer(contentContainerF, unified);
+                        if (w > 0 && h > 0 && child != null) {
+                            activeTileCornerHooks.observe(child);
+                            return activeTileCornerHooks.radius(child, w, h);
+                        }
+                    }
+                    return chain.proceed();
+                });
+                hook(setContentRadiusM).intercept(chain -> {
+                    View unified = (View) chain.getThisObject();
+                    loadSettings(unified.getContext());
+                    if (activeTileCornerHooks != null && activeTileCornerHooks.isActive()) {
+                        int w = unified.getWidth(), h = unified.getHeight();
+                        View child = firstChildOfContainer(contentContainerF, unified);
+                        if (w > 0 && h > 0 && child != null) {
+                            activeTileCornerHooks.observe(child);
+                            if (activeTileBackdropHooks != null) activeTileBackdropHooks.observe(child);
+                            float r = activeTileCornerHooks.radius(child, w, h);
+                            return chain.proceed(new Object[]{r});
+                        }
+                    }
+                    return chain.proceed();
+                });
+                Method applyCapsuleM = unifiedTileCls.getDeclaredMethod("applyCapsuleCornerIfPossible");
+                hook(applyCapsuleM).intercept(chain -> {
+                    View unified = (View) chain.getThisObject();
+                    loadSettings(unified.getContext());
+                    if (activeTileCornerHooks != null && activeTileCornerHooks.isActive()) {
+                        int w = unified.getWidth(), h = unified.getHeight();
+                        View child = firstChildOfContainer(contentContainerF, unified);
+                        if (w > 0 && h > 0 && child != null) {
+                            activeTileCornerHooks.observe(child);
+                            if (activeTileBackdropHooks != null) activeTileBackdropHooks.observe(child);
+                            float r = activeTileCornerHooks.radius(child, w, h);
+                            setContentRadiusM.invoke(unified, r);
+                            return null;
+                        }
+                    }
+                    return chain.proceed();
+                });
+            } catch (ReflectiveOperationException ignored) {}
+        }
+
+        // 6. Deoptimize QSTileViewImpl and StepAOS tile color callers so getBackgroundColorForState
+        //    and shouldClearTileBgForGlass hooks are never inlined away by ART.
+        Class<?> tileImplCls = StepOsCompat.tryLoadClass(loader, "com.android.systemui.qs.tileimpl.QSTileViewImpl");
+        if (tileImplCls != null) {
+            for (Method m : tileImplCls.getDeclaredMethods()) {
+                String n = m.getName();
+                if ("handleStateChanged".equals(n) || "updateTileColor".equals(n)
+                        || "updateResources".equals(n) || "getBackgroundColorForState$default".equals(n)) {
+                    try { deoptimize(m); } catch (Throwable ignored) {}
+                }
+            }
+        }
+        for (String clsName : new String[]{
+                "com.stepos.systemui.qs.tileimpl.SquareQSTileViewImpl",
+                "com.stepos.systemui.qs.tileimpl.GlassQSTileViewImpl",
+                "com.stepos.systemui.qs.tileimpl.StepOSCustomQSTileView"}) {
+            Class<?> subCls = StepOsCompat.tryLoadClass(loader, clsName);
+            if (subCls == null) continue;
+            for (Method m : subCls.getDeclaredMethods()) {
+                String n = m.getName();
+                if (n.startsWith("getActiveColor") || n.startsWith("getInactiveColor")
+                        || n.startsWith("getUnavailableColor") || "resolveBackgroundColorForGlass".equals(n)) {
+                    try { deoptimize(m); } catch (Throwable ignored) {}
+                }
+            }
+        }
+
+        // 7. Fix StepAOS QSStatusBar topMargin mismatch: QSAlgorithm subtracts R.dimen.status_bar_header_height_keyguard
+        //    (92px) while QSStatusBar sets its own height to Utils.getStatusBarHeaderHeightKeyguard (124px cutout height),
+        //    causing the top-right status icon cluster to sink 32px lower and overlap the Flyme settings button.
+        Class<?> qsAlgoCompCls = StepOsCompat.tryLoadClass(loader,
+                "com.stepos.systemui.controlcenter.qs.QSAlgorithm$Companion");
+        Class<?> qsStatusBarCls = StepOsCompat.tryLoadClass(loader,
+                "com.stepos.systemui.controlcenter.qs.QSStatusBar");
+        Class<?> utilsCls = StepOsCompat.tryLoadClass(loader, "com.android.systemui.util.Utils");
+        if (qsStatusBarCls != null) {
+            try { deoptimize(qsStatusBarCls.getDeclaredMethod("updateResources")); } catch (Throwable ignored) {}
+        }
+        if (qsAlgoCompCls != null && utilsCls != null) {
+            try {
+                Method getActualHeightM = utilsCls.getMethod("getStatusBarHeaderHeightKeyguard", Context.class);
+                Method calcMarginM = qsAlgoCompCls.getDeclaredMethod("calculateQSStatusBarTopMargin", Context.class);
+                hook(calcMarginM).intercept(chain -> {
+                    int orig = (Integer) chain.proceed();
+                    Context ctx = (Context) chain.getArg(0);
+                    if (ctx == null) return orig;
+                    try {
+                        int dimenId = ctx.getResources().getIdentifier(
+                                "status_bar_header_height_keyguard", "dimen", "com.android.systemui");
+                        if (dimenId == 0) return orig;
+                        int dimenH = ctx.getResources().getDimensionPixelSize(dimenId);
+                        int actualH = (Integer) getActualHeightM.invoke(null, ctx);
+                        if (actualH > dimenH) {
+                            return Math.max(0, orig - (actualH - dimenH));
+                        }
+                    } catch (Throwable ignored) {}
+                    return orig;
+                });
+            } catch (NoSuchMethodException ignored) {}
+        }
+
+        // 7. Fix StepAOS StepOSDateView locale date format (StepAOS zh-rCN resources wrongly used "EEE,%s"
+        //    producing "周五,1月1日" instead of Flyme's locale-proper "1月1日 周五").
+        Class<?> stepDateCls = StepOsCompat.tryLoadClass(loader, "com.stepos.keyguard.clock.StepOSDateView");
+        if (stepDateCls != null) {
+            try {
+                Field fmtF = StepOsCompat.declaredField(stepDateCls, "mDateFormat", null);
+                Field locF = StepOsCompat.declaredField(stepDateCls, "mCurrentLocale", null);
+                Field force24F = StepOsCompat.declaredField(stepDateCls, "mForceToUse24", null);
+                Method updateClockM = stepDateCls.getDeclaredMethod("updateClock");
+                hook(updateClockM).intercept(chain -> {
+                    android.widget.TextView tv = (android.widget.TextView) chain.getThisObject();
+                    java.util.Locale locale = java.util.Locale.getDefault();
+                    Object curFmt = fmtF.get(tv);
+                    Object curLoc = locF.get(tv);
+                    if (curFmt == null || !locale.equals(curLoc)) {
+                        boolean is24 = android.text.format.DateFormat.is24HourFormat(tv.getContext())
+                                || force24F.getBoolean(tv);
+                        String pattern;
+                        if ("zh".equals(locale.getLanguage())) {
+                            String md = android.text.format.DateFormat.getBestDateTimePattern(locale, "MMMd");
+                            String country = locale.getCountry();
+                            boolean compact = "HK".equalsIgnoreCase(country) || "TW".equalsIgnoreCase(country);
+                            String main = compact ? (is24 ? "%sEEE" : "%sEEE a") : (is24 ? "%s EEE" : "%s EEE a");
+                            pattern = String.format(locale, main, md);
+                        } else {
+                            pattern = android.text.format.DateFormat.getBestDateTimePattern(
+                                    locale, is24 ? "EEEMMMd" : "EEEMMMda");
+                        }
+                        locF.set(tv, locale);
+                        fmtF.set(tv, new java.text.SimpleDateFormat(pattern, locale));
+                    }
+                    return chain.proceed();
+                });
+            } catch (ReflectiveOperationException ignored) {}
+        }
+
+        Class<?> tileGlassCls = StepOsCompat.tryLoadClass(loader, "com.stepos.motionglass.TileGlass");
+        if (tileGlassCls != null) {
+            try {
+                Field tileViewRefF = StepOsCompat.declaredField(tileGlassCls, "tileViewRef", null);
+                Method syncM = tileGlassCls.getDeclaredMethod("sync");
+                hook(syncM).intercept(chain -> {
+                    Object tg = chain.getThisObject();
+                    Object ref = tileViewRefF.get(tg);
+                    if (ref instanceof java.lang.ref.WeakReference<?> w && w.get() instanceof View v) {
+                        loadSettings(v.getContext());
+                        if (networkSplitStyle != 0 && isConnectivityCard(v)) {
+                            return null;
+                        }
+                    }
+                    return chain.proceed();
+                });
+            } catch (ReflectiveOperationException ignored) {}
+        }
+    }
+
+    private static View firstChildOfContainer(Field containerField, View unified) {
+        try {
+            Object container = containerField.get(unified);
+            if (container instanceof ViewGroup vg && vg.getChildCount() > 0) {
+                return vg.getChildAt(0);
+            }
+        } catch (ReflectiveOperationException ignored) {}
+        return null;
+    }
+
+    private static void suspendTileGlass(View view, Field glassField, Method suspend, Method release) {
+        if (view == null || glassField == null) return;
+        try {
+            Object g = glassField.get(view);
+            if (g == null) return;
+            // releaseNow() resets suspended=false, so invoke releaseNow() first and suspendEffect() second.
+            if (release != null) release.invoke(g);
+            if (suspend != null) suspend.invoke(g);
+        } catch (ReflectiveOperationException | RuntimeException ignored) {}
     }
 
     private void refreshPrivacySpaceCache(Context context) {
@@ -3187,11 +3776,16 @@ public final class XposedInit extends XposedModule {
 
     private void installWallpaperStartupFix(ClassLoader loader) {
         Field monitorContext = null, monitorAdjust = null, monitorHandler = null;
+        boolean hasAdjustGetter = false;
         try {
             Class<?> cls = loader.loadClass("com.flyme.keyguard.settings.SettingsUpdateMonitor");
             monitorContext = cls.getField("mContext");
             monitorAdjust = cls.getField("mAdjustWallpaperEnable");
             monitorHandler = cls.getField("mHandler");
+            try {
+                cls.getDeclaredMethod("isAdjustWallpaperDarkEnabled");
+                hasAdjustGetter = true;
+            } catch (NoSuchMethodException ignored) {}
         } catch (ReflectiveOperationException ignored) {}
         Field fContext = monitorContext, fAdjust = monitorAdjust, fHandler = monitorHandler;
         install(loader, "com.flyme.keyguard.settings.SettingsUpdateMonitor", "init", chain -> {
@@ -3201,6 +3795,7 @@ public final class XposedInit extends XposedModule {
             requestWallpaperStartupSettings();
             return result;
         });
+        if (!hasAdjustGetter) return;
         install(loader, "com.flyme.keyguard.settings.SettingsUpdateMonitor",
                 "isAdjustWallpaperDarkEnabled", chain -> {
             Object monitor = chain.getThisObject();
@@ -3765,13 +4360,13 @@ public final class XposedInit extends XposedModule {
             Class<?> scrimCls = tryLoadClass(loader, "com.android.systemui.scrim.ScrimView");
             if (scrimCls != null) {
                 mthScrimGetDrawable = scrimCls.getMethod("getDrawableMZ");
-                mthScrimSetDrawable = scrimCls.getMethod("setDrawableMz", Drawable.class);
+                mthScrimSetDrawable = StepOsCompat.method(scrimCls, "setDrawableMz", "setDrawableStepOS", Drawable.class);
             }
         } catch (ReflectiveOperationException ignored) {}
     }
 
     private static Class<?> tryLoadClass(ClassLoader loader, String name) {
-        try { return Class.forName(name, false, loader); }
+        try { return loader.loadClass(name); }
         catch (ClassNotFoundException | LinkageError ignored) { return null; }
     }
 
@@ -3916,6 +4511,8 @@ public final class XposedInit extends XposedModule {
         for (View button : new ArrayList<>(conversationExpandButtonMargins.keySet()))
             if (button != null) button.requestLayout();
         if (activeColorOsMaterialHooks != null) activeColorOsMaterialHooks.refresh();
+        if (activeStepOsMBackHooks != null) activeStepOsMBackHooks.refresh();
+        if (activeStepOsRuntimeHooks != null) activeStepOsRuntimeHooks.refresh();
         if (activeLauncherContourHooks != null) activeLauncherContourHooks.refresh();
         if (activeFolderAppearanceHooks != null) activeFolderAppearanceHooks.refresh();
         boolean activeThemeChanged = previousWhiteActive != whiteActiveEnabled
@@ -4051,6 +4648,10 @@ public final class XposedInit extends XposedModule {
                 mbackMissingAssistantHomeEnabled = mbackAssistantColumn >= 0 && cursor.getInt(mbackAssistantColumn) != 0;
                 int contourColumn = cursor.getColumnIndex(ModuleSettings.TILES_CONTOUR);
                 colorOsContourEnabled = contourColumn >= 0 && cursor.getInt(contourColumn) != 0;
+                int lockLightCol = cursor.getColumnIndex(ModuleSettings.LOCKSCREEN_DISABLE_STEPOS_LIGHTING);
+                lockscreenDisableStepOsLighting = lockLightCol >= 0 && cursor.getInt(lockLightCol) != 0;
+                int stepMBackCol = cursor.getColumnIndex(ModuleSettings.STEPOS_MBACK_SUPPORT);
+                stepOsMBackSupportEnabled = stepMBackCol >= 0 && cursor.getInt(stepMBackCol) != 0;
                 int liquidGlassColumn = cursor.getColumnIndex(ModuleSettings.EXPERIMENTAL_LIQUID_GLASS);
                 experimentalLiquidGlassEnabled = liquidGlassColumn >= 0 && cursor.getInt(liquidGlassColumn) != 0;
                 int notifLiquidGlassColumn = cursor.getColumnIndex(ModuleSettings.NOTIFICATION_EXPERIMENTAL_LIQUID_GLASS);
@@ -4459,7 +5060,7 @@ public final class XposedInit extends XposedModule {
     private void install(ClassLoader loader, String name, String method, XposedInterface.Hooker hooker,
                          Class<?>... parameters) {
         try {
-            Method target = Class.forName(name, false, loader).getDeclaredMethod(method, parameters);
+            Method target = loader.loadClass(name).getDeclaredMethod(method, parameters);
             installDrawingHook(target, hooker);
         } catch (ReflectiveOperationException | RuntimeException | LinkageError e) {
             log(Log.ERROR, "FlymeMod", "Cannot hook " + name + "#" + method, e);

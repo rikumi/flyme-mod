@@ -23,6 +23,7 @@ import java.util.function.Consumer;
 
 final class WeltWindowHandles {
     private static final String BAR="com.flyme.systemuitools.windowmode.views.A";
+    private static final String STEPOS_BAR="com.stepos.systemuitools.windowmode.views.U";
     private final SharedPreferences preferences;
     private final BiConsumer<String,Throwable> log;
     private final Handler main=new Handler(Looper.getMainLooper());
@@ -40,6 +41,7 @@ final class WeltWindowHandles {
     private Field controllerMode;
     private Field nativePinBar,nativeWeltBar,barShown;
     private Method showTask;
+    private boolean initModeFirst;
     private boolean started, reported;
     private String lastState;
     private final Map<Integer,Integer> nativeTasks=new java.util.concurrent.ConcurrentHashMap<>();
@@ -53,39 +55,56 @@ final class WeltWindowHandles {
         this.preferences=preferences;this.log=log;
     }
     void install(ClassLoader loader,SignalHooks.Installer installer,Consumer<Method> deoptimize) throws ReflectiveOperationException {
-        barClass=loader.loadClass(BAR);
-        controllerMode=barClass.getDeclaredField("q0");controllerMode.setAccessible(true);
-        initialize=barClass.getDeclaredMethod("t0",Context.class,int.class);
-        toggle=barClass.getDeclaredMethod("b1",boolean.class);
-        update=barClass.getDeclaredMethod("h1",Rect.class);
-        rootView=barClass.getDeclaredField("i");rootView.setAccessible(true);
-        layoutParams=barClass.getDeclaredField("h");layoutParams.setAccessible(true);
+        Class<?> stepOsBar=StepOsCompat.tryLoadClass(loader,STEPOS_BAR);
+        boolean stepOs=stepOsBar!=null;
+        barClass=stepOs?stepOsBar:loader.loadClass(BAR);
+        String barClassName=barClass.getName();
+        String initMethodName=stepOs?"l":"t0";
+        String boundsMethodName=stepOs?"k":"s0";
+        String titleMethodName=stepOs?"y":"l0";
+        initModeFirst=stepOs;
+
+        controllerMode=barClass.getDeclaredField(stepOs?"m0":"q0");controllerMode.setAccessible(true);
+        initialize=stepOs
+                ?barClass.getDeclaredMethod("l",int.class,Context.class)
+                :barClass.getDeclaredMethod("t0",Context.class,int.class);
+        toggle=barClass.getDeclaredMethod(stepOs?"t":"b1",boolean.class);
+        update=barClass.getDeclaredMethod(stepOs?"A":"h1",Rect.class);
+        rootView=barClass.getDeclaredField(stepOs?"d":"i");rootView.setAccessible(true);
+        layoutParams=barClass.getDeclaredField(stepOs?"c":"h");layoutParams.setAccessible(true);
         Class<?> info=loader.loadClass("android.app.TaskInfo");
         taskDisplay=info.getField("displayId");
         taskConfiguration=info.getField("configuration");
         windowConfiguration=android.content.res.Configuration.class.getField("windowConfiguration");
         rawMode=loader.loadClass("android.app.WindowConfiguration").getMethod("getWindowingMode");
-        Class<?> ext=loader.loadClass("flyme.view.WindowManagerExt");
+        Class<?> stepOsWm = StepOsCompat.tryLoadClass(loader, "stepos.app.StepOSWindowManager");
+        Class<?> flymeWm = StepOsCompat.tryLoadClass(loader, "flyme.view.WindowManagerExt");
+        Class<?> ext = (stepOs && stepOsWm != null) ? stepOsWm : (flymeWm != null ? flymeWm : stepOsWm);
+        if (ext == null) throw new ClassNotFoundException("WindowManagerExt / StepOSWindowManager");
         virtualMode=ext.getMethod("getVirtualWindowingModeByTask",int.class,int.class);
         bounds=ext.getMethod("getWindowModeBound",int.class,int.class,int.class);
         restore=ext.getMethod("goBackPreviousWindowMode",int.class,int.class,int.class);
         move=ext.getMethod("moveWindowModeBound",int.class,int.class,int.class,Rect.class,float[].class,float[].class,boolean.class);
         fling=ext.getMethod("flingWindowMode",int.class,int.class,int.class,float.class,float.class,Point.class);
-        Method instance=ext.getMethod("getInstance",Context.class);
+        boolean instanceTakesContext = hasMethod(ext, "getInstance", Context.class);
+        Method instance = instanceTakesContext ? ext.getMethod("getInstance", Context.class) : ext.getMethod("getInstance");
+
+        Class<?> hookExt = (stepOs && stepOsWm != null) ? stepOsWm : ext;
 
         Class<?> windowMode=loader.loadClass("com.flyme.systemuitools.windowmode.WindowMode");
-        Field nativeBar=windowMode.getDeclaredField("o");nativeBar.setAccessible(true);
+        Field nativeBar=windowMode.getDeclaredField(stepOs?"miniModeWindowFusion":"o");nativeBar.setAccessible(true);
         nativeWeltBar=nativeBar;
-        nativePinBar=windowMode.getDeclaredField("m");nativePinBar.setAccessible(true);
-        barShown=barClass.getDeclaredField("m");barShown.setAccessible(true);
+        nativePinBar=windowMode.getDeclaredField(stepOs?"miniModeWindow":"m");nativePinBar.setAccessible(true);
+        barShown=barClass.getDeclaredField(stepOs?"g":"m");barShown.setAccessible(true);
         showTask=ext.getMethod("updateWindowModeShowState",int.class,int.class,int.class,boolean.class,boolean.class);
-        Field barContext=barClass.getDeclaredField("f");barContext.setAccessible(true);
+        Field barContext=barClass.getDeclaredField(stepOs?"a":"f");barContext.setAccessible(true);
         main.post(new Runnable(){public void run(){
             if(started)return;
             try {
-                Context ready=(Context)barContext.get(nativeBar.get(null));
+                Object nativeController=nativeBar.get(null);
+                Context ready=nativeController!=null?(Context)barContext.get(nativeController):null;
                 if(ready!=null){
-                    context=ready;extension=instance.invoke(null,context);started=true;
+                    context=ready;extension=instanceTakesContext?instance.invoke(null,context):instance.invoke(null);started=true;
                     log.accept("Welt handles started from native controller context",null);
                     main.removeCallbacks(tick);main.post(tick);return;
                 }
@@ -95,7 +114,9 @@ final class WeltWindowHandles {
             main.postDelayed(this,1000);
         }});
         for(Method method:windowMode.getDeclaredMethods())deoptimize.accept(method);
-        Class<?> listener=loader.loadClass("com.flyme.systemuitools.windowmode.utils.h");
+        Class<?> listener=loader.loadClass(stepOs
+                ?"com.stepos.systemuitools.windowmode.utils.e"
+                :"com.flyme.systemuitools.windowmode.utils.h");
         Field listenerMode=listener.getDeclaredField("c");listenerMode.setAccessible(true);
         listener.getDeclaredMethod("invoke",Object.class,Method.class,Object[].class);
         installer.hook(listener.getName(),"invoke",chain->{
@@ -113,26 +134,29 @@ final class WeltWindowHandles {
         },Object.class,Method.class,Object[].class);
 
         for(Method method:barClass.getDeclaredMethods()) {
-            installer.hook(BAR,method.getName(),chain->{
+            installer.hook(barClassName,method.getName(),chain->{
                 Object owner=chain.getThisObject();
                 if(owner==null && method.getParameterCount()>0 && method.getParameterTypes()[0]==barClass)
                     owner=chain.getArg(0);
                 Entry entry=(enabled() || clearing)?owners.get(owner):null, previous=current.get();
                 if(entry!=null)current.set(entry);
                 try {
-                    if(entry!=null && method.getName().equals("s0"))
+                    if(entry!=null && method.getName().equals(boundsMethodName))
                         return entry.task>0?new Rect(entry.bounds):null;
                     Object result=chain.proceed();
-                    if(entry!=null && method.getName().equals("l0")
+                    if(entry!=null && method.getName().equals(titleMethodName)
                             && owner!=nativePinBar.get(null) && owner!=nativeWeltBar.get(null)) {
-
-                        ((WindowManager.LayoutParams)layoutParams.get(owner))
-                                .setTitle("Flyme Mod Welt task "+entry.task);
+                        WindowManager.LayoutParams lp=(WindowManager.LayoutParams)layoutParams.get(owner);
+                        if(lp!=null) lp.setTitle("Flyme Mod Welt task "+entry.task);
                     }
-                    if(entry==null && method.getName().equals("t0") && (Integer)chain.getArg(1)==268 && !started){
-                        context=(Context)chain.getArg(0);extension=instance.invoke(null,context);
-                        started=true;main.post(tick);
-                        log.accept("Welt handles started from native initialization",null);
+                    if(entry==null && method.getName().equals(initMethodName) && !started){
+                        int initMode=(Integer)chain.getArg(initModeFirst?0:1);
+                        if(initMode==268){
+                            context=(Context)chain.getArg(initModeFirst?1:0);
+                            extension=instanceTakesContext?instance.invoke(null,context):instance.invoke(null);
+                            started=true;main.post(tick);
+                            log.accept("Welt handles started from native initialization",null);
+                        }
                     }
                     if(method.getParameterCount()==1 && method.getParameterTypes()[0]==android.content.Intent.class)
                         requestRefresh();
@@ -142,53 +166,63 @@ final class WeltWindowHandles {
             deoptimize.accept(method);
         }
 
-        installer.hook(windowMode.getName(),"M0",chain->{
+        installer.hook(windowMode.getName(),stepOs?"updateFloatingWindowRectChange":"M0",chain->{
             int mode=(Integer)chain.getArg(1);
             if(enabled() && started && (mode==12 || mode==268)){reconcile();requestRefresh();return null;}
             return chain.proceed();
         },Rect.class,int.class);
-        installer.hook(windowMode.getName(),"m0",chain->{
+        installer.hook(windowMode.getName(),stepOs?"handleMiniModeWindow":"m0",chain->{
             int mode=(Integer)chain.getArg(0);
             if(enabled() && started && (mode==12 || mode==268)){reconcile();requestRefresh();return null;}
             return chain.proceed();
         },int.class,boolean.class,long.class);
-        installer.hook(windowMode.getName(),"o0",chain->{
+        installer.hook(windowMode.getName(),stepOs?"handleMiniWindowFlingToTarget":"o0",chain->{
             if(enabled() && started){requestRefresh();return null;}
             return chain.proceed();
         },Rect.class,Rect.class);
-        installer.hook(ext.getName(),"updateWindowModeShowState",chain->{
-            Entry entry=current.get();
-            if(entry!=null && entry.task>0){
-                showTask.invoke(extension,0,entry.task,entry.mode,chain.getArg(1),false);
-                requestRefresh();return null;
-            }
-            return chain.proceed();
-        },int.class,boolean.class);
+        if(hasMethod(hookExt,"updateWindowModeShowState",int.class,boolean.class)){
+            installer.hook(hookExt.getName(),"updateWindowModeShowState",chain->{
+                Entry entry=current.get();
+                if(entry!=null && entry.task>0){
+                    showTask.invoke(extension,0,entry.task,entry.mode,chain.getArg(1),false);
+                    requestRefresh();return null;
+                }
+                return chain.proceed();
+            },int.class,boolean.class);
+        }
         preferences.registerOnSharedPreferenceChangeListener(preferenceChanges);
-        installer.hook(ext.getName(),"goBackPreviousWindowMode",chain->{
-            Entry entry=current.get();
-            if(entry!=null){
-                current.remove();
-                try {restore.invoke(extension,0,entry.task,entry.mode);return null;}
-                finally {current.set(entry);}
-            }
-            return chain.proceed();
-        },int.class,int.class,int.class);
-        installer.hook(ext.getName(),"moveWindowModeBound",chain->{
-            Entry entry=current.get();
-            if(entry!=null){move.invoke(extension,0,entry.task,entry.mode,chain.getArg(1),null,null,chain.getArg(2));return null;}
-            return chain.proceed();
-        },int.class,Rect.class,boolean.class);
-        installer.hook(ext.getName(),"flingWindowMode",chain->{
-            Entry entry=current.get();
-            if(entry!=null){fling.invoke(extension,0,entry.task,entry.mode,chain.getArg(0),chain.getArg(1),chain.getArg(2));return null;}
-            return chain.proceed();
-        },float.class,float.class,Point.class);
-        installer.hook(ext.getName(),"flingWindowMode",chain->{
-            Entry entry=current.get();
-            if(entry!=null){fling.invoke(extension,0,entry.task,entry.mode,chain.getArg(1),chain.getArg(2),chain.getArg(3));return null;}
-            return chain.proceed();
-        },int.class,float.class,float.class,Point.class);
+        if(hasMethod(hookExt,"goBackPreviousWindowMode",int.class,int.class,int.class)){
+            installer.hook(hookExt.getName(),"goBackPreviousWindowMode",chain->{
+                Entry entry=current.get();
+                if(entry!=null){
+                    current.remove();
+                    try {restore.invoke(extension,0,entry.task,entry.mode);return null;}
+                    finally {current.set(entry);}
+                }
+                return chain.proceed();
+            },int.class,int.class,int.class);
+        }
+        if(hasMethod(hookExt,"moveWindowModeBound",int.class,Rect.class,boolean.class)){
+            installer.hook(hookExt.getName(),"moveWindowModeBound",chain->{
+                Entry entry=current.get();
+                if(entry!=null){move.invoke(extension,0,entry.task,entry.mode,chain.getArg(1),null,null,chain.getArg(2));return null;}
+                return chain.proceed();
+            },int.class,Rect.class,boolean.class);
+        }
+        if(hasMethod(hookExt,"flingWindowMode",float.class,float.class,Point.class)){
+            installer.hook(hookExt.getName(),"flingWindowMode",chain->{
+                Entry entry=current.get();
+                if(entry!=null){fling.invoke(extension,0,entry.task,entry.mode,chain.getArg(0),chain.getArg(1),chain.getArg(2));return null;}
+                return chain.proceed();
+            },float.class,float.class,Point.class);
+        }
+        if(hasMethod(hookExt,"flingWindowMode",int.class,float.class,float.class,Point.class)){
+            installer.hook(hookExt.getName(),"flingWindowMode",chain->{
+                Entry entry=current.get();
+                if(entry!=null){fling.invoke(extension,0,entry.task,entry.mode,chain.getArg(1),chain.getArg(2),chain.getArg(3));return null;}
+                return chain.proceed();
+            },int.class,float.class,float.class,Point.class);
+        }
         log.accept("Persistent per-task native bar controllers registered",null);
     }
 
@@ -244,8 +278,16 @@ final class WeltWindowHandles {
         if(!pool.isEmpty())return pool.remove(pool.size()-1);
         Object controller=barClass.getDeclaredConstructor().newInstance();
         Entry entry=new Entry(controller);owners.put(controller,entry);
-        initialize.invoke(controller,context,mode);
+        if(initModeFirst) initialize.invoke(controller,mode,context);
+        else initialize.invoke(controller,context,mode);
         return entry;
+    }
+    private static boolean hasMethod(Class<?> type,String name,Class<?>... params){
+        try {type.getMethod(name,params);return true;}
+        catch(NoSuchMethodException ignored){
+            try {type.getDeclaredMethod(name,params);return true;}
+            catch(NoSuchMethodException ignored2){return false;}
+        }
     }
     private boolean enabled(){return preferences.getBoolean(ModuleSettings.SMALL_WINDOW_LIMIT_ENABLED,false);}
     private final SharedPreferences.OnSharedPreferenceChangeListener preferenceChanges=(prefs,key)->requestRefresh();

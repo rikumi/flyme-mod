@@ -89,7 +89,7 @@ final class NetworkCardAnimationHooks {
         if (!enabled.getAsBoolean()) return null;
         for (View current = view; current != null;
              current = current.getParent() instanceof View parent ? parent : null) {
-            if (current.getClass().getName().equals("com.flyme.systemui.qs.tileimpl.ConnectivityQSTileViewImpl")) return view;
+            if (StepOsCompat.matchesClass(current, "com.flyme.systemui.qs.tileimpl.ConnectivityQSTileViewImpl")) return view;
             if (tileClass.isInstance(current) && "dnd".equals(tileSpec.get(current))) return view;
         }
         return null;

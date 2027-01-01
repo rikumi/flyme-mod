@@ -25,6 +25,7 @@ final class PlaybackNetworkCardHooks {
     private static final String GRID="com.flyme.systemui.controlcenter.qs.UnifiedTileLayout";
     private static final String PAGES="com.flyme.systemui.controlcenter.qs.PagedUnifiedTileLayout";
     private static final String CONTROLLER="com.flyme.systemui.qs.media.QsMediaController";
+    private final ClassLoader loader;
     private final Consumer<Context> settings;
     private final IntSupplier mode;
     private final SplitNetworkCardHooks split;
@@ -48,6 +49,7 @@ final class PlaybackNetworkCardHooks {
     PlaybackNetworkCardHooks(ClassLoader loader, Consumer<Context> settings, IntSupplier mode,
             SplitNetworkCardHooks split, FoldIdleMediaHooks idle, BiConsumer<String,Throwable> log)
             throws ReflectiveOperationException {
+        this.loader=loader;
         this.settings=settings; this.mode=mode; this.split=split; this.idle=idle; this.log=log;
         networkType=loader.loadClass("com.flyme.systemui.qs.tileimpl.ConnectivityQSTileViewImpl");
         mediaType=loader.loadClass("com.flyme.systemui.qs.media.QsMediaView");
@@ -78,7 +80,7 @@ final class PlaybackNetworkCardHooks {
     void install(SignalHooks.Installer installer, Consumer<Method> deoptimize) throws ClassNotFoundException {
         for (String name:new String[]{PAGES+"$TilePageAdapter",panelType.getName(),
                 "com.flyme.systemui.controlcenter.phone.MzQSPanelController"}) {
-            for (Method method:panelType.getClassLoader().loadClass(name).getDeclaredMethods())
+            for (Method method:loader.loadClass(name).getDeclaredMethods())
                 if (method.getName().equals("onBindViewHolder") || method.getName().equals("setEditMode")
                         || method.getName().equals("onInit")) deoptimize.accept(method);
         }

@@ -119,7 +119,7 @@ final class HeaderDateHooks {
         lunar.setVisibility(View.GONE);
         int size = cachedDateSizeId;
         if (size < 0) {
-            size = header.getResources().getIdentifier("flyme_date_group_text_size", "dimen", "com.android.systemui");
+            size = StepOsCompat.resolveId(header.getResources(), "flyme_date_group_text_size", "dimen", "com.android.systemui");
             cachedDateSizeId = size;
         }
         if (size != 0) {

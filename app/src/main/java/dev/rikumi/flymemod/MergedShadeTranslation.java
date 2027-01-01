@@ -15,6 +15,8 @@ final class MergedShadeTranslation {
     private final Field[] views;
     private final Field notifications;
     private final Method notificationTranslation;
+    private final Field stackScrollView;
+    private final Method overdragTargetMethod;
     private final float[] factors;
     private final float[] reducedFactors;
     private final Field miniPanel;
@@ -32,7 +34,8 @@ final class MergedShadeTranslation {
     private static final float[] DEFAULT_FACTORS = {0.50f, 0.51f, 0.54f};
 
     MergedShadeTranslation(Class<?> type) throws ReflectiveOperationException {
-        views = new Field[]{field(type, "mQSStatusBar"), field(type, "mHeader"), field(type, "mMzQSContainer")};
+        views = new Field[]{field(type, "mQSStatusBar"), field(type, "mHeader"),
+                StepOsCompat.declaredField(type, "mMzQSContainer", "mStepOSQSContainer")};
         float[] sequence = DEFAULT_FACTORS;
         try {
             Object raw = field(type, "FIBONACCI_SEQUENCE").get(null);
@@ -43,10 +46,19 @@ final class MergedShadeTranslation {
         for (int i = 0; i < reducedFactors.length; i++) {
             reducedFactors[i] = 0.54f + (reducedFactors[i] - 0.54f) * 0.5f;
         }
-        notifications = field(type, "mSharedNotificationContainerInteractor");
-        notificationTranslation = notifications.getType().getMethod("setTranslationY", float.class);
+        notifications = optionalField(type, "mSharedNotificationContainerInteractor");
+        notificationTranslation = notifications == null
+                ? null : notifications.getType().getMethod("setTranslationY", float.class);
+        stackScrollView = notifications != null ? null : optionalField(type, "mStackScrollView");
+        overdragTargetMethod = stackScrollView == null
+                ? null : optionalMethod(type, "getNotificationStackOverdragTarget");
+        if (notifications == null && stackScrollView == null) {
+            throw new NoSuchFieldException("No field mSharedNotificationContainerInteractor or mStackScrollView in " + type.getName());
+        }
         miniPanel = optionalField(type, "mQSPanelMini");
-        panelController = optionalField(type, "mMzQSPanelController");
+        Field pc = optionalField(type, "mMzQSPanelController");
+        if (pc == null) pc = optionalField(type, "mStepOSQSPanelController");
+        panelController = pc;
         panelControllerTranslation = panelController == null
                 ? null : optionalMethod(panelController.getType(), "setQSTranslationY", float.class);
     }
@@ -69,8 +81,21 @@ final class MergedShadeTranslation {
             if (view.getTranslationY() != target) view.setTranslationY(target);
         }
         if (sinkProvider != null) sinkProvider.onSinkApplied(owner, sink);
-        Object interactor = notifications.get(owner);
-        if (interactor != null) notificationTranslation.invoke(interactor, translation * (reducedRowStretch ? .57f : .6f));
+        float notifTarget = translation * (reducedRowStretch ? .57f : .6f);
+        if (notifications != null && notificationTranslation != null) {
+            Object interactor = notifications.get(owner);
+            if (interactor != null) notificationTranslation.invoke(interactor, notifTarget);
+        } else if (stackScrollView != null) {
+            View stack = (View) stackScrollView.get(owner);
+            if (stack != null) {
+                View target = stack;
+                if (overdragTargetMethod != null) {
+                    Object resolved = overdragTargetMethod.invoke(owner);
+                    if (resolved instanceof View v) target = v;
+                }
+                if (target.getTranslationY() != notifTarget) target.setTranslationY(notifTarget);
+            }
+        }
     }
 
     View hostView(Object owner) throws IllegalAccessException {

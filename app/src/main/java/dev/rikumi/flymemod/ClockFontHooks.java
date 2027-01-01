@@ -2,9 +2,11 @@ package dev.rikumi.flymemod;
 
 import android.content.Context;
 import android.graphics.Canvas;
+import android.graphics.Color;
 import android.graphics.Paint;
 import android.graphics.Rect;
 import android.graphics.Typeface;
+import android.os.Looper;
 import android.os.PowerManager;
 import android.text.Spannable;
 import android.text.SpannableString;
@@ -12,12 +14,17 @@ import android.text.Spanned;
 import android.text.TextPaint;
 import android.text.style.MetricAffectingSpan;
 import android.text.style.ReplacementSpan;
+import android.util.TypedValue;
+import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewParent;
+import android.widget.FrameLayout;
 import android.widget.LinearLayout;
+import android.widget.TextClock;
 import android.widget.TextView;
 import java.lang.reflect.Field;
+import java.lang.reflect.Method;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.WeakHashMap;
@@ -27,8 +34,11 @@ import java.util.function.IntSupplier;
 
 final class ClockFontHooks {
     private static final String LOCK = "com.flyme.keyguard.clock.FlymeDigitalClockLockScreen";
+    private static final String STEPOS_BIG_LOCK = "com.stepos.keyguard.clock.bigclock.BigDigitalClockLockScreen";
     private static final String AOD = "com.flyme.aod.view.ClockView";
     private static final String PERSPECTIVE = "com.flyme.systemui.plugins.clocks.core.ui.view.PerspectiveDigitClockView";
+    private static final float STEPOS_CUSTOM_BIG_CLOCK_DP = 144f;
+    private static final float STEPOS_CUSTOM_SMALL_CLOCK_DP = 72f;
     private final Consumer<Context> settings;
     private final IntSupplier lockFont, aodFont, weight;
     private final IntSupplier statusBarFont, controlCenterFont;
@@ -46,6 +56,11 @@ final class ClockFontHooks {
     private final java.util.function.BooleanSupplier hideLunar;
     private final BiConsumer<String, Throwable> log;
     private final Class<?> lockClass, aodClass, perspectiveClass, systemClockClass;
+    private final Class<?> stepOsBigClockClass;
+    private final Field bigClockLayoutField, bigClockStackField, bigRowField;
+    private final Field bigTimeClockField, bigTimeClockSmallField, bigSmallModeField;
+    private final Field bigCurEasedPField, bigDefaultColorField, bigSmallFontSizeField;
+    private final Map<View, StepOsBigClockState> stepOsBigClocks = new WeakHashMap<>();
     private final Class<?> bottomClockClass;
     private final Field lockDigits, aodDigits;
     private final Field qsClock;
@@ -80,8 +95,12 @@ final class ClockFontHooks {
     private final HeaderButtonAppearance headerButtonAppearance = new HeaderButtonAppearance();
     private java.util.function.BooleanSupplier headerButtonBackground = () -> false, filterIsSettings = () -> false;
     private IntSupplier headerButtonBackgroundColor = () -> 0x33000000;
+    private java.util.function.Function<View, Float> headerRightAlignEdge = ignored -> -1f;
     void setHeaderButtonBackground(java.util.function.BooleanSupplier enabled, java.util.function.BooleanSupplier filter, IntSupplier color) {
         headerButtonBackground = enabled; filterIsSettings = filter; headerButtonBackgroundColor = color;
+    }
+    void setHeaderRightAlignEdge(java.util.function.Function<View, Float> edgeProvider) {
+        headerRightAlignEdge = edgeProvider != null ? edgeProvider : ignored -> -1f;
     }
 
     private final CardIconOverflow headerClockOverflow = new CardIconOverflow();
@@ -165,9 +184,48 @@ final class ClockFontHooks {
                 || !TextView.class.isAssignableFrom(perspectiveClass)) {
             throw new NoSuchFieldException("Unexpected Flyme clock digit types");
         }
+
+        Class<?> bigCls = StepOsCompat.isStepOsSystemUi(loader)
+                ? null : StepOsCompat.tryLoadClass(loader, STEPOS_BIG_LOCK);
+        Field fClockLayout = null, fStack = null, fBigRow = null;
+        Field fTimeClock = null, fTimeSmall = null, fSmallMode = null;
+        Field fCurP = null, fDefColor = null, fSmallFont = null;
+        if (bigCls != null) {
+            fClockLayout = tryField(bigCls, "clockLayout");
+            fStack = tryField(bigCls, "mClockStack");
+            fBigRow = tryField(bigCls, "mBigRow");
+            fTimeClock = tryField(bigCls, "mTimeClock");
+            fTimeSmall = tryField(bigCls, "mTimeClockSmall");
+            fSmallMode = tryField(bigCls, "mSmallMode");
+            fCurP = tryField(bigCls, "mCurEasedClockP");
+            fDefColor = tryField(bigCls, "mDefaultColor");
+            fSmallFont = tryField(bigCls, "mSmallFontSizePx");
+        }
+        stepOsBigClockClass = bigCls;
+        bigClockLayoutField = fClockLayout;
+        bigClockStackField = fStack;
+        bigRowField = fBigRow;
+        bigTimeClockField = fTimeClock;
+        bigTimeClockSmallField = fTimeSmall;
+        bigSmallModeField = fSmallMode;
+        bigCurEasedPField = fCurP;
+        bigDefaultColorField = fDefColor;
+        bigSmallFontSizeField = fSmallFont;
+    }
+
+    private static Field tryField(Class<?> cls, String name) {
+        try {
+            return StepOsCompat.declaredField(cls, name, null);
+        } catch (ReflectiveOperationException ignored) {
+            return null;
+        }
     }
 
     void install(SignalHooks.Installer installer) {
+        install(installer, null);
+    }
+
+    void install(SignalHooks.Installer installer, Consumer<Method> deoptimize) {
         installer.hook("com.android.systemui.statusbar.phone.PhoneStatusBarViewController", "onViewAttached", chain -> {
             Object result = chain.proceed();
             try {
@@ -413,6 +471,346 @@ final class ClockFontHooks {
             originalFontFeatures.put(view, nativeFeatures);
             return chain.proceed(new Object[]{fontFeatures(view, nativeFeatures)});
         }, String.class);
+
+        installStepOsBigClockHooks(installer, deoptimize);
+    }
+
+    private void installStepOsBigClockHooks(SignalHooks.Installer installer, Consumer<Method> deoptimize) {
+        if (stepOsBigClockClass == null || bigClockStackField == null || bigRowField == null) return;
+        for (String method : new String[]{"ensureTimeClock", "onAttachedToWindow", "updateTimeClockFormat"}) {
+            try {
+                Method m = stepOsBigClockClass.getDeclaredMethod(method);
+                installer.hook(STEPOS_BIG_LOCK, method, chain -> {
+                    Object result = chain.proceed();
+                    if (chain.getThisObject() instanceof View clock) syncStepOsBigClock(clock);
+                    return result;
+                });
+                if (deoptimize != null) deoptimize.accept(m);
+            } catch (NoSuchMethodException ignored) {}
+        }
+        try {
+            Method m = stepOsBigClockClass.getDeclaredMethod("setClockImageList", CharSequence.class);
+            installer.hook(STEPOS_BIG_LOCK, "setClockImageList", chain -> {
+                Object result = chain.proceed();
+                if (chain.getThisObject() instanceof View clock) syncStepOsBigClock(clock);
+                return result;
+            }, CharSequence.class);
+            if (deoptimize != null) deoptimize.accept(m);
+        } catch (NoSuchMethodException ignored) {}
+        try {
+            Method m = stepOsBigClockClass.getDeclaredMethod("updateColors", int.class);
+            installer.hook(STEPOS_BIG_LOCK, "updateColors", chain -> {
+                View clock = (View) chain.getThisObject();
+                int color = ((Number) chain.getArg(0)).intValue();
+                if (clock != null && Color.alpha(color) > 0) {
+                    stepOsBigStateFor(clock).lastColor = color;
+                }
+                Object result = chain.proceed();
+                if (clock != null) syncStepOsBigClock(clock);
+                return result;
+            }, int.class);
+            if (deoptimize != null) deoptimize.accept(m);
+        } catch (NoSuchMethodException ignored) {}
+        try {
+            Method m = stepOsBigClockClass.getDeclaredMethod("onLayout",
+                    boolean.class, int.class, int.class, int.class, int.class);
+            installer.hook(STEPOS_BIG_LOCK, "onLayout", chain -> {
+                Object result = chain.proceed();
+                if (chain.getThisObject() instanceof View clock) syncStepOsBigClock(clock);
+                return result;
+            }, boolean.class, int.class, int.class, int.class, int.class);
+            if (deoptimize != null) deoptimize.accept(m);
+        } catch (NoSuchMethodException ignored) {}
+        try {
+            Method m = stepOsBigClockClass.getDeclaredMethod("applyClockFrame", float.class);
+            installer.hook(STEPOS_BIG_LOCK, "applyClockFrame", chain -> {
+                View clock = (View) chain.getThisObject();
+                float easedP = ((Number) chain.getArg(0)).floatValue();
+                Object result = chain.proceed();
+                if (clock != null) {
+                    stepOsBigStateFor(clock).lastEasedP = Math.max(0f, Math.min(1f, easedP));
+                    syncStepOsBigClock(clock);
+                }
+                return result;
+            }, float.class);
+            if (deoptimize != null) deoptimize.accept(m);
+        } catch (NoSuchMethodException ignored) {}
+        try {
+            Method m = stepOsBigClockClass.getDeclaredMethod("layoutClockHorizontally", float.class, float.class);
+            installer.hook(STEPOS_BIG_LOCK, "layoutClockHorizontally", chain -> {
+                Object result = chain.proceed();
+                if (chain.getThisObject() instanceof View clock) {
+                    StepOsBigClockState state = stepOsBigClocks.get(clock);
+                    if (state != null && state.active) {
+                        applyStepOsCustomTransform(clock, state);
+                    }
+                }
+                return result;
+            }, float.class, float.class);
+            if (deoptimize != null) deoptimize.accept(m);
+        } catch (NoSuchMethodException ignored) {}
+        for (String bottomMethod : new String[]{"getClockInkBottomOnScreen", "getClockVisualBottomOnScreen"}) {
+            try {
+                Method m = stepOsBigClockClass.getDeclaredMethod(bottomMethod);
+                installer.hook(STEPOS_BIG_LOCK, bottomMethod, chain -> {
+                    if (chain.getThisObject() instanceof View clock) {
+                        Float bottom = customStepOsClockBottomOnScreen(clock, false);
+                        if (bottom != null) return bottom;
+                    }
+                    return chain.proceed();
+                });
+                if (deoptimize != null) deoptimize.accept(m);
+            } catch (NoSuchMethodException ignored) {}
+        }
+        try {
+            Method m = stepOsBigClockClass.getDeclaredMethod("getSmallClockNotifTopOnScreen");
+            installer.hook(STEPOS_BIG_LOCK, "getSmallClockNotifTopOnScreen", chain -> {
+                if (chain.getThisObject() instanceof View clock) {
+                    Float bottom = customStepOsClockBottomOnScreen(clock, true);
+                    if (bottom != null) return bottom;
+                }
+                return chain.proceed();
+            });
+            if (deoptimize != null) deoptimize.accept(m);
+        } catch (NoSuchMethodException ignored) {}
+    }
+
+    private StepOsBigClockState stepOsBigStateFor(View clock) {
+        StepOsBigClockState state = stepOsBigClocks.get(clock);
+        if (state == null) {
+            state = new StepOsBigClockState();
+            stepOsBigClocks.put(clock, state);
+        }
+        return state;
+    }
+
+    private Float customStepOsClockBottomOnScreen(View clock, boolean includeBottomMargin) {
+        StepOsBigClockState state = stepOsBigClocks.get(clock);
+        if (state == null || !state.active || state.customClock == null
+                || state.customClock.getVisibility() != View.VISIBLE
+                || state.customClock.getHeight() <= 0) {
+            return null;
+        }
+        int[] loc = new int[2];
+        state.customClock.getLocationOnScreen(loc);
+        float bottom = loc[1] + state.customClock.getHeight() * state.customClock.getScaleY();
+        if (includeBottomMargin) {
+            Context ctx = clock.getContext();
+            if (ctx != null) {
+                int id = ctx.getResources().getIdentifier("keyguard_status_view_bottom_margin", "dimen", ctx.getPackageName());
+                if (id != 0) bottom += ctx.getResources().getDimensionPixelSize(id);
+                else bottom += 12f * ctx.getResources().getDisplayMetrics().density;
+            }
+        }
+        return bottom;
+    }
+
+    private void syncStepOsBigClock(View clock) {
+        if (clock == null || stepOsBigClockClass == null || !stepOsBigClockClass.isInstance(clock)) return;
+        Context context = clock.getContext();
+        if (context == null) return;
+        try {
+            settings.accept(context);
+            int family = lockFont.getAsInt();
+            boolean useCustom = !failed && family > 0 && family < ModuleSettings.CLOCK_FONT_NAMES.length;
+            StepOsBigClockState state = stepOsBigStateFor(clock);
+
+            FrameLayout stack = bigClockStackField != null ? (FrameLayout) bigClockStackField.get(clock) : null;
+            View bigRow = bigRowField != null ? (View) bigRowField.get(clock) : null;
+            View timeClock = bigTimeClockField != null ? (View) bigTimeClockField.get(clock) : null;
+            View timeSmall = bigTimeClockSmallField != null ? (View) bigTimeClockSmallField.get(clock) : null;
+            if (stack == null) return;
+
+            if (!useCustom) {
+                if (state.active) {
+                    state.active = false;
+                    if (state.customClock != null) state.customClock.setVisibility(View.GONE);
+                    boolean smallMode = bigSmallModeField != null && bigSmallModeField.getBoolean(clock);
+                    if (bigRow != null) {
+                        bigRow.setVisibility(smallMode ? View.INVISIBLE : View.VISIBLE);
+                        bigRow.setAlpha(smallMode ? 0f : 1f);
+                    }
+                    if (timeSmall != null) {
+                        timeSmall.setVisibility(smallMode ? View.VISIBLE : View.INVISIBLE);
+                        timeSmall.setAlpha(smallMode ? 1f : 0f);
+                    }
+                    clock.requestLayout();
+                }
+                return;
+            }
+
+            Typeface face = fontLoader.resolve(context, family, weight.getAsInt(), Typeface.DEFAULT);
+            if (face == null) return;
+
+            state.active = true;
+            if (bigCurEasedPField != null) {
+                float p = bigCurEasedPField.getFloat(clock);
+                if (!Float.isNaN(p)) state.lastEasedP = Math.max(0f, Math.min(1f, p));
+            }
+
+            if (bigRow != null && bigRow.getVisibility() != View.GONE) {
+                bigRow.setVisibility(View.GONE);
+            }
+            if (timeClock != null && timeClock.getVisibility() != View.GONE) {
+                timeClock.setVisibility(View.GONE);
+            }
+            if (timeSmall != null && timeSmall.getVisibility() != View.GONE) {
+                timeSmall.setVisibility(View.GONE);
+            }
+
+            TextClock custom = state.customClock;
+            if (custom == null) {
+                custom = new TextClock(context);
+                try {
+                    TextClock.class.getMethod("setShowCurrentUserTime", boolean.class).invoke(custom, true);
+                } catch (ReflectiveOperationException ignored) {}
+                custom.setFormat12Hour("hh:mm");
+                custom.setFormat24Hour("HH:mm");
+                custom.setIncludeFontPadding(false);
+                custom.setMaxLines(1);
+                custom.setSingleLine(true);
+                custom.setEllipsize(null);
+                custom.setGravity(Gravity.CENTER);
+                FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        Gravity.TOP | Gravity.CENTER_HORIZONTAL);
+                stack.addView(custom, lp);
+                state.customClock = custom;
+                knownClockKinds.put(custom, "stepos_big_lock");
+                spacingViews.put(custom, false);
+            } else if (custom.getParent() != stack) {
+                ViewParent p = custom.getParent();
+                if (p instanceof ViewGroup vg) vg.removeView(custom);
+                FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        Gravity.TOP | Gravity.CENTER_HORIZONTAL);
+                stack.addView(custom, lp);
+            }
+
+            // Ensure stack stretches across clockLayout so CENTER_HORIZONTAL aligns with the date row.
+            ViewGroup.LayoutParams stackLp = stack.getLayoutParams();
+            if (stackLp != null && stackLp.width != ViewGroup.LayoutParams.MATCH_PARENT) {
+                stackLp.width = ViewGroup.LayoutParams.MATCH_PARENT;
+                stack.setLayoutParams(stackLp);
+            }
+
+            float density = context.getResources().getDisplayMetrics().density;
+            float basePx = STEPOS_CUSTOM_BIG_CLOCK_DP * density;
+            float spacingEm = lockSpacingEnabled.getAsBoolean()
+                    ? Math.max(-10, Math.min(10, lockSpacing.getAsInt())) * 0.01f : 0f;
+            String features = lockMonospace.getAsBoolean() ? "'tnum'" : null;
+
+            float fittedPx = fitStepOsClockTextSize(clock, face, basePx, spacingEm, features, custom.getText());
+            int color = resolveStepOsBigClockColor(clock, state);
+
+            applying.set(true);
+            try {
+                customFontApplied.put(custom, true);
+                if (custom.getTypeface() != face) custom.setTypeface(face);
+                if (Math.abs(custom.getTextSize() - fittedPx) > 0.5f) {
+                    custom.setTextSize(TypedValue.COMPLEX_UNIT_PX, fittedPx);
+                }
+                if (Float.compare(custom.getLetterSpacing(), spacingEm) != 0) {
+                    custom.setLetterSpacing(spacingEm);
+                }
+                if (!java.util.Objects.equals(custom.getFontFeatureSettings(), features)) {
+                    custom.setFontFeatureSettings(features);
+                }
+                if (custom.getCurrentTextColor() != color) {
+                    custom.setTextColor(color);
+                }
+                if (custom.getVisibility() != View.VISIBLE) {
+                    custom.setVisibility(View.VISIBLE);
+                }
+                if (custom.getAlpha() != 1f) {
+                    custom.setAlpha(1f);
+                }
+            } finally {
+                applying.remove();
+            }
+            applyColonCenter(custom);
+            applyStepOsCustomTransform(clock, state);
+        } catch (Throwable error) {
+            log.accept("Cannot apply custom font to StepAOS BigDigitalClockLockScreen", error);
+        }
+    }
+
+    private float fitStepOsClockTextSize(View clock, Typeface face, float targetPx,
+                                         float spacingEm, String features, CharSequence currentText) {
+        int availW = clock.getWidth();
+        if (availW <= 0) {
+            availW = Math.round(clock.getResources().getDisplayMetrics().widthPixels * 0.85f);
+        }
+        float maxW = availW * 0.98f;
+        Paint probe = new Paint(Paint.ANTI_ALIAS_FLAG);
+        probe.setTypeface(face);
+        probe.setTextSize(targetPx);
+        probe.setLetterSpacing(spacingEm);
+        if (features != null) probe.setFontFeatureSettings(features);
+        String sample = currentText != null && currentText.length() >= 4 ? currentText.toString() : "00:00";
+        float measured = Math.max(probe.measureText("00:00"), probe.measureText(sample));
+        if (measured > maxW && measured > 0f) {
+            return Math.max(targetPx * (maxW / measured), 56f * clock.getResources().getDisplayMetrics().density);
+        }
+        return targetPx;
+    }
+
+    private int resolveStepOsBigClockColor(View clock, StepOsBigClockState state) {
+        if (Color.alpha(state.lastColor) > 0) return state.lastColor;
+        if (bigDefaultColorField != null) {
+            try {
+                int def = bigDefaultColorField.getInt(clock);
+                if (Color.alpha(def) > 0) return def;
+            } catch (IllegalAccessException | RuntimeException ignored) {}
+        }
+        return Color.WHITE;
+    }
+
+    private void applyStepOsCustomTransform(View clock, StepOsBigClockState state) {
+        TextClock custom = state.customClock;
+        if (custom == null) return;
+        try {
+            LinearLayout clockLayout = bigClockLayoutField != null ? (LinearLayout) bigClockLayoutField.get(clock) : null;
+            if (clockLayout != null) {
+                clockLayout.setGravity(Gravity.CENTER_HORIZONTAL);
+                if (clockLayout.getTranslationX() != 0f) clockLayout.setTranslationX(0f);
+                if (clockLayout.getTranslationY() != 0f) clockLayout.setTranslationY(0f);
+                if (clockLayout.getScaleX() != 1f) clockLayout.setScaleX(1f);
+                if (clockLayout.getScaleY() != 1f) clockLayout.setScaleY(1f);
+            }
+            float p = state.lastEasedP;
+            float density = clock.getResources().getDisplayMetrics().density;
+            float smallPx = STEPOS_CUSTOM_SMALL_CLOCK_DP * density;
+            if (bigSmallFontSizeField != null) {
+                float nativeSmall = bigSmallFontSizeField.getFloat(clock);
+                if (nativeSmall > 0f) smallPx = Math.min(nativeSmall, STEPOS_CUSTOM_SMALL_CLOCK_DP * density);
+            }
+            float bigPx = Math.max(1f, custom.getTextSize());
+            float minScale = Math.max(0.45f, Math.min(0.85f, smallPx / bigPx));
+            float scale = 1f - (1f - minScale) * p;
+            custom.setPivotX(custom.getWidth() / 2f);
+            custom.setPivotY(0f);
+            custom.setScaleX(scale);
+            custom.setScaleY(scale);
+            if (p > 0.001f && clockLayout != null && clockLayout.getWidth() > 0 && custom.getWidth() > 0) {
+                float scaledHalf = custom.getWidth() * scale / 2f;
+                float centerX = custom.getLeft() + custom.getWidth() / 2f;
+                float targetCenterX = 12f * density + scaledHalf;
+                custom.setTranslationX((targetCenterX - centerX) * p);
+            } else {
+                custom.setTranslationX(0f);
+            }
+            custom.setTranslationY(0f);
+        } catch (IllegalAccessException | RuntimeException ignored) {}
+    }
+
+    private static final class StepOsBigClockState {
+        TextClock customClock;
+        int lastColor;
+        float lastEasedP;
+        boolean active;
     }
 
     private void applySpacing(TextView view, boolean aod, boolean rememberOriginal) {
@@ -504,6 +902,14 @@ final class ClockFontHooks {
             }
         }
         refreshSpacing();
+        for (View bigClock : new java.util.ArrayList<>(stepOsBigClocks.keySet())) {
+            if (bigClock == null) continue;
+            if (Looper.myLooper() == Looper.getMainLooper()) {
+                syncStepOsBigClock(bigClock);
+            } else {
+                bigClock.post(() -> syncStepOsBigClock(bigClock));
+            }
+        }
     }
 
     private void applyMonospace(TextView view, boolean rememberOriginal) {
@@ -650,7 +1056,9 @@ final class ClockFontHooks {
             View[] buttons = headerButtonScratch;
             for (int i = 0; i < buttons.length; i++) buttons[i] = (View) headerButtons[i].get(owner);
             if (headerButtonBackground.getAsBoolean()) headerButtonAppearance.setBackgroundColor(headerButtonBackgroundColor.getAsInt());
-            headerButtonAppearance.apply(header, buttons, headerButtonBackground.getAsBoolean(), buttonOffset != 0f, filterIsSettings.getAsBoolean());
+            Float rightEdge = headerRightAlignEdge.apply(header);
+            headerButtonAppearance.apply(header, buttons, headerButtonBackground.getAsBoolean(), buttonOffset != 0f,
+                    filterIsSettings.getAsBoolean(), rightEdge != null ? rightEdge : -1f);
             if (singleLineHeader.getAsBoolean()) return;
             applyControlCenterDateOffset(header);
             TextView clock = (TextView) headerClock.get(owner);

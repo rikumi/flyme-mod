@@ -414,12 +414,19 @@ final class FolderHooks {
             call(pager, "arrangeChildren", new Class<?>[]{List.class}, occupied);
             return null;
         }, int.class);
-        installer.hook(FLYME + "FlymeFolder", "getVisibleBubbleTextViews", chain -> {
-            if (!paging.getAsBoolean()) return chain.proceed();
-            Object page = currentPage(call(chain.getThisObject(), "getContent"));
-            return page == null ? Collections.emptyList() : call(page, "getVisibleBubbleTextView");
-        });
-        installer.hook(FLYME + "FlymeFolder", "getCurrentScrollY", chain -> paging.getAsBoolean() ? 0 : chain.proceed());
+        Class<?> flymeFolderClass = type(FLYME + "FlymeFolder");
+        try {
+            flymeFolderClass.getDeclaredMethod("getVisibleBubbleTextViews");
+            installer.hook(FLYME + "FlymeFolder", "getVisibleBubbleTextViews", chain -> {
+                if (!paging.getAsBoolean()) return chain.proceed();
+                Object page = currentPage(call(chain.getThisObject(), "getContent"));
+                return page == null ? Collections.emptyList() : call(page, "getVisibleBubbleTextView");
+            });
+        } catch (NoSuchMethodException ignored) {}
+        try {
+            flymeFolderClass.getDeclaredMethod("getCurrentScrollY");
+            installer.hook(FLYME + "FlymeFolder", "getCurrentScrollY", chain -> paging.getAsBoolean() ? 0 : chain.proceed());
+        } catch (NoSuchMethodException ignored) {}
         installer.hook(FLYME + "MzFolderIconHelper", "getPreviewItems", chain -> {
             Object folder = closingFolder.get();
             if (folder == null || field(chain.getThisObject(), "mFolder") != folder) return chain.proceed();
@@ -714,7 +721,7 @@ final class FolderHooks {
     }
 
     private Class<?> type(String name) throws ClassNotFoundException {
-        return Class.forName(name, false, loader);
+        return loader.loadClass(name);
     }
 
     private static Field findField(Object object, String name) throws NoSuchFieldException {

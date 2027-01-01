@@ -26,7 +26,9 @@ final class GalleryPreviewHooks {
             Activity activity = (Activity) chain.getThisObject();
             if (!preview.isInstance(activity)) return chain.proceed();
             Intent intent = activity.getIntent();
-            if (intent == null || !"com.meizu.gallery.action.CAMERA_VIEW".equals(intent.getAction()))
+            String action = intent == null ? null : intent.getAction();
+            if (!"com.meizu.gallery.action.CAMERA_VIEW".equals(action)
+                    && !"com.stepos.gallery.action.CAMERA_VIEW".equals(action))
                 return chain.proceed();
             boolean enabled;
             try {

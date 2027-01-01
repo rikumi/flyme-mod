@@ -27,34 +27,64 @@ final class HeaderButtonAppearance {
     }
 
     void apply(View header, View[] candidates, boolean enabled, boolean moved, boolean filterIsSettings) {
+        apply(header, candidates, enabled, moved, filterIsSettings, -1f);
+    }
+
+    void apply(View header, View[] candidates, boolean enabled, boolean moved, boolean filterIsSettings,
+               float rightAlignEdgePx) {
         int visible = 0;
-        for (View view : candidates) if (view != null && (view != candidates[2] || filterIsSettings) && view.getVisibility() == View.VISIBLE) visible++;
+        float rightmostBase = -1f;
+        for (View view : candidates) {
+            if (view instanceof ImageView image && view.getVisibility() == View.VISIBLE) {
+                if (view != candidates[2] || filterIsSettings) visible++;
+                if (rightAlignEdgePx > 0f && header != null && image.getWidth() > 0) {
+                    Saved existing = buttons.get(image);
+                    float origX = existing != null ? existing.originalX : image.getTranslationX();
+                    float rightInHeader = rightInAncestor(image, header) + origX;
+                    if (rightInHeader > rightmostBase) rightmostBase = rightInHeader;
+                }
+            }
+        }
+        boolean alignRight = rightAlignEdgePx > 0f && rightmostBase > 0f;
+        float alignShift = alignRight ? (rightAlignEdgePx - rightmostBase) : 0f;
+
         for (View view : candidates) {
             if (!(view instanceof ImageView image)) continue;
-            if (enabled && (view != candidates[2] || filterIsSettings)) {
+            boolean decorate = enabled && (view != candidates[2] || filterIsSettings);
+            if (decorate || alignRight) {
                 Saved saved = buttons.computeIfAbsent(image, Saved::new);
-                if (saved.color != backgroundColor) { saved.color = backgroundColor; saved.circle.setColor(backgroundColor); }
-                saved.appliedX = saved.originalX - 4f * image.getResources().getDisplayMetrics().density;
-                if (image.getTranslationX() != saved.appliedX) image.setTranslationX(saved.appliedX);
-                if (image.getBackground() != saved.background) {
-                    saved.originalBackground = image.getBackground();
-                    image.setBackground(saved.background);
+                if (decorate) {
+                    if (saved.color != backgroundColor) { saved.color = backgroundColor; saved.circle.setColor(backgroundColor); }
+                    if (image.getBackground() != saved.background) {
+                        saved.originalBackground = image.getBackground();
+                        image.setBackground(saved.background);
+                    }
+                    Drawable current = image.getDrawable();
+                    if (current != null && !(current instanceof Icon)) image.setImageDrawable(new Icon(current));
+                    if (image.getLayoutParams() instanceof ViewGroup.MarginLayoutParams lp) {
+                        int extra = image.getVisibility() == View.VISIBLE && --visible > 0
+                                ? Math.round(6f * image.getResources().getDisplayMetrics().density) : 0;
+                        saved.appliedEnd = saved.originalEnd + extra;
+                        if (lp.getMarginEnd() != saved.appliedEnd) { lp.setMarginEnd(saved.appliedEnd); image.setLayoutParams(lp); }
+                    }
+                } else {
+                    if (image.getBackground() == saved.background) image.setBackground(saved.originalBackground);
+                    if (image.getDrawable() instanceof Icon icon) image.setImageDrawable(icon.getDrawable());
+                    if (image.getLayoutParams() instanceof ViewGroup.MarginLayoutParams lp && lp.getMarginEnd() != saved.originalEnd) {
+                        lp.setMarginEnd(saved.originalEnd); image.setLayoutParams(lp);
+                    }
                 }
-                Drawable current = image.getDrawable();
-                if (current != null && !(current instanceof Icon)) image.setImageDrawable(new Icon(current));
-                if (image.getLayoutParams() instanceof ViewGroup.MarginLayoutParams lp) {
-                    int extra = image.getVisibility() == View.VISIBLE && --visible > 0
-                            ? Math.round(6f * image.getResources().getDisplayMetrics().density) : 0;
-                    saved.appliedEnd = saved.originalEnd + extra;
-                    if (lp.getMarginEnd() != saved.appliedEnd) { lp.setMarginEnd(saved.appliedEnd); image.setLayoutParams(lp); }
-                }
+                saved.appliedX = alignRight
+                        ? saved.originalX + alignShift
+                        : saved.originalX - 4f * image.getResources().getDisplayMetrics().density;
+                if (Math.abs(image.getTranslationX() - saved.appliedX) > 0.1f) image.setTranslationX(saved.appliedX);
             } else {
                 Saved saved = buttons.remove(image);
                 if (saved != null) saved.restore(image);
             }
         }
-        if (moved) {
-            // Include ancestors above the header: native translation can cross its top edge.
+        if (moved || alignRight) {
+            // Include ancestors above the header: native translation can cross its top/right edge.
             for (View current = header; current != null; current = current.getParent() instanceof View parent ? parent : null) {
                 if (!(current instanceof ViewGroup group)) continue;
                 clipping.computeIfAbsent(group, Clip::new);
@@ -74,6 +104,16 @@ final class HeaderButtonAppearance {
             }
             clipping.clear();
         }
+    }
+
+    private static float rightInAncestor(View view, View ancestor) {
+        float x = view.getRight();
+        for (View cur = view.getParent() instanceof View p ? p : null;
+             cur != null && cur != ancestor;
+             cur = cur.getParent() instanceof View p ? p : null) {
+            x += cur.getLeft() + cur.getTranslationX();
+        }
+        return x;
     }
 
     private static final class Icon extends DrawableWrapper {

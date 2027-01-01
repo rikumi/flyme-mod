@@ -120,26 +120,34 @@ final class SmallWindowLimitHooks {
         Method shouldBack = mini.getDeclaredMethod("shouldToBack", task, task);
         Method front = loader.loadClass(WM + "FlymeFreeFormWindowControllerImpl")
                 .getDeclaredMethod("onTaskMoveToFront", String.class, task);
-        Method switchFront = mini.getDeclaredMethod("postSwitchTasksByNewFrontTask", task, task,
-                int.class, boolean.class, int.class, boolean.class);
+        Method switchFront = null;
+        for (Method m : mini.getDeclaredMethods()) {
+            if ("postSwitchTasksByNewFrontTask".equals(m.getName())) {
+                switchFront = m;
+                break;
+            }
+        }
         Class<?> factory = loader.loadClass(WM + "FlymeFeatureFactory");
         Method invisible = factory.getDeclaredMethod("isWindowContainerWillInvisible", container, container);
-        Class<?> resultOne = loader.loadClass("flyme.hook.Inject$ResultOne");
-        Field visibilityResult = resultOne.getField("arg1");
-        Class<?> inject = loader.loadClass(WM + "FlymeWindowManagerInjectImpl");
-        Method injectInvisible = inject.getDeclaredMethod("isWindowContainerWillInvisible", resultOne, container, container);
+        Class<?> resultOne = StepOsCompat.tryLoadClass(loader, "flyme.hook.Inject$ResultOne");
+        Class<?> inject = StepOsCompat.tryLoadClass(loader, WM + "FlymeWindowManagerInjectImpl");
+        Method injectInvisible = null;
         Method pausing = mini.getDeclaredMethod("onTaskStartPausing", task, activity);
         installer.hook(factory.getName(), "isWindowContainerWillInvisible", chain -> {
             if (enabled() && retainedPair(chain.getArg(0), chain.getArg(1))) return false;
             return chain.proceed();
         }, container, container);
 
-        installer.hook(inject.getName(), "isWindowContainerWillInvisible", chain -> {
-            Object result = chain.proceed();
-            if (enabled() && retainedPair(chain.getArg(1), chain.getArg(2)))
-                visibilityResult.set(chain.getArg(0), false);
-            return result;
-        }, resultOne, container, container);
+        if (resultOne != null && inject != null) {
+            Field visibilityResult = resultOne.getField("arg1");
+            injectInvisible = inject.getDeclaredMethod("isWindowContainerWillInvisible", resultOne, container, container);
+            installer.hook(inject.getName(), "isWindowContainerWillInvisible", chain -> {
+                Object result = chain.proceed();
+                if (enabled() && retainedPair(chain.getArg(1), chain.getArg(2)))
+                    visibilityResult.set(chain.getArg(0), false);
+                return result;
+            }, resultOne, container, container);
+        }
         for (String name : new String[]{"FlymeMiniWindowControllerImpl", "FlymeFreeFormWindowControllerImpl",
                 "FlymeWindowControllerBase"}) {
             Method target = optionalMethod(loader.loadClass(WM + name), "shouldToBack", task, task);
@@ -227,8 +235,11 @@ final class SmallWindowLimitHooks {
             return chain.proceed();
         }, task, boolean.class);
         deoptimize.accept(move); deoptimize.accept(under); deoptimize.accept(miniUnder);
-        deoptimize.accept(shouldBack); deoptimize.accept(front); deoptimize.accept(switchFront);
-        deoptimize.accept(invisible); deoptimize.accept(injectInvisible); deoptimize.accept(pausing);
+        deoptimize.accept(shouldBack); deoptimize.accept(front);
+        if (switchFront != null) deoptimize.accept(switchFront);
+        deoptimize.accept(invisible);
+        if (injectInvisible != null) deoptimize.accept(injectInvisible);
+        deoptimize.accept(pausing);
         deoptimize.accept(loader.loadClass(WM + "TaskFragment").getDeclaredMethod("getVisibility", activity));
         for (Method method : loader.loadClass(WM + "FlymeFreeFormWindowControllerImpl").getDeclaredMethods())
             if (method.getName().equals("onTaskStartPausing")) deoptimize.accept(method);

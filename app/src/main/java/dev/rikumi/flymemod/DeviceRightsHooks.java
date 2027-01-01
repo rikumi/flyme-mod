@@ -130,7 +130,7 @@ final class DeviceRightsHooks {
                                   String packageName,
                                   Supplier<SharedPreferences> prefsSupplier,
                                   BiConsumer<String, Throwable> logger) {
-        if ("com.flyme.systemuiex".equals(packageName)) {
+        if (StepOsCompat.isSystemUiExPackage(packageName)) {
             hookOplusScreenshotBuffer(module, loader, prefsSupplier);
             hookScreenshotHardwareBuffer(module, loader, prefsSupplier);
             if (Build.VERSION.SDK_INT < 34) {

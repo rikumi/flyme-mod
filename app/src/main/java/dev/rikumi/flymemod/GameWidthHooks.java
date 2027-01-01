@@ -151,50 +151,89 @@ final class GameWidthHooks {
             catch (ReflectiveOperationException | RuntimeException error) { report(error); }
             return value;
         }, tx);
-        Class<?> inject = loader.loadClass(WM + "FlymeWindowManagerInjectImpl");
         Class<?> attrs = loader.loadClass("android.view.WindowManager$LayoutParams");
         Field cutoutMode = attrs.getField("layoutInDisplayCutoutMode");
         Class<?> frames = loader.loadClass(WM + "DisplayFrames");
-        Method layout = inject.getDeclaredMethod("handleWinLayoutingAttrs", window, attrs, frames);
-        installer.hook(inject.getName(), layout.getName(), chain -> {
-            Object value = chain.proceed();
-            if (modes.isEmpty() && cutoutModes.isEmpty()) return value;
-            try {
-                Object record = windowActivity.get(chain.getArg(0)), params = chain.getArg(1);
-                if (record != null && plan(record) != null) {
-                    cutoutModes.putIfAbsent(params, cutoutMode.getInt(params));
-                    cutoutMode.setInt(params, 3); // ALWAYS: the activity viewport already handles cutout avoidance.
-                } else {
-                    Integer original = cutoutModes.remove(params);
-                    if (original != null) cutoutMode.setInt(params, original);
-                }
-            } catch (ReflectiveOperationException | RuntimeException error) { report(error); }
-            return value;
-        }, window, attrs, frames);
-        Class<?> resultOne = loader.loadClass("flyme.hook.Inject$ResultOne");
-        Field resultValue = resultOne.getField("arg1");
         Class<?> insetState = loader.loadClass("android.view.InsetsState");
         Class<?> insetSource = loader.loadClass("android.view.InsetsSource");
         java.lang.reflect.Constructor<?> copyInsets = insetState.getConstructor(insetState);
         Method sourceCount = insetState.getMethod("sourceSize"), sourceAt = insetState.getMethod("sourceAt", int.class),
                 sourceType = insetSource.getMethod("getType"), removeSource = insetState.getMethod("removeSourceAt", int.class);
-        Method handleInsets = inject.getDeclaredMethod("handleWindowInsetsState", resultOne,
-                loader.loadClass(WM + "DisplayContent"), token);
-        installer.hook(inject.getName(), handleInsets.getName(), chain -> {
-            Object value = chain.proceed();
-            if (modes.isEmpty()) return value;
-            Object record = chain.getArg(2);
-            try {
-                if (activityClass.isInstance(record) && plan(record) != null && resultValue.get(chain.getArg(0)) != null) {
-                    Object state = copyInsets.newInstance(resultValue.get(chain.getArg(0)));
-                    for (int i = ((Number) sourceCount.invoke(state)).intValue() - 1; i >= 0; i--)
-                        if (((Number) sourceType.invoke(sourceAt.invoke(state, i))).intValue()
-                                == android.view.WindowInsets.Type.displayCutout()) removeSource.invoke(state, i);
-                    resultValue.set(chain.getArg(0), state);
-                }
-            } catch (ReflectiveOperationException | RuntimeException error) { report(error); }
-            return value;
-        }, resultOne, loader.loadClass(WM + "DisplayContent"), token);
+        Class<?> inject = StepOsCompat.tryLoadClass(loader, WM + "FlymeWindowManagerInjectImpl");
+        Class<?> resultOne = StepOsCompat.tryLoadClass(loader, "flyme.hook.Inject$ResultOne");
+        Method layout;
+        Method handleInsets;
+        if (inject != null && resultOne != null) {
+            layout = inject.getDeclaredMethod("handleWinLayoutingAttrs", window, attrs, frames);
+            installer.hook(inject.getName(), layout.getName(), chain -> {
+                Object value = chain.proceed();
+                if (modes.isEmpty() && cutoutModes.isEmpty()) return value;
+                try {
+                    Object record = windowActivity.get(chain.getArg(0)), params = chain.getArg(1);
+                    if (record != null && plan(record) != null) {
+                        cutoutModes.putIfAbsent(params, cutoutMode.getInt(params));
+                        cutoutMode.setInt(params, 3); // ALWAYS: the activity viewport already handles cutout avoidance.
+                    } else {
+                        Integer original = cutoutModes.remove(params);
+                        if (original != null) cutoutMode.setInt(params, original);
+                    }
+                } catch (ReflectiveOperationException | RuntimeException error) { report(error); }
+                return value;
+            }, window, attrs, frames);
+            Field resultValue = resultOne.getField("arg1");
+            handleInsets = inject.getDeclaredMethod("handleWindowInsetsState", resultOne,
+                    loader.loadClass(WM + "DisplayContent"), token);
+            installer.hook(inject.getName(), handleInsets.getName(), chain -> {
+                Object value = chain.proceed();
+                if (modes.isEmpty()) return value;
+                Object record = chain.getArg(2);
+                try {
+                    if (activityClass.isInstance(record) && plan(record) != null && resultValue.get(chain.getArg(0)) != null) {
+                        Object state = copyInsets.newInstance(resultValue.get(chain.getArg(0)));
+                        for (int i = ((Number) sourceCount.invoke(state)).intValue() - 1; i >= 0; i--)
+                            if (((Number) sourceType.invoke(sourceAt.invoke(state, i))).intValue()
+                                    == android.view.WindowInsets.Type.displayCutout()) removeSource.invoke(state, i);
+                        resultValue.set(chain.getArg(0), state);
+                    }
+                } catch (ReflectiveOperationException | RuntimeException error) { report(error); }
+                return value;
+            }, resultOne, loader.loadClass(WM + "DisplayContent"), token);
+        } else {
+            Class<?> factory = loader.loadClass(WM + "StepOSFeatureFactory");
+            layout = factory.getDeclaredMethod("handleWinLayoutingAttrs", window, attrs, frames);
+            installer.hook(factory.getName(), layout.getName(), chain -> {
+                Object value = chain.proceed();
+                if (modes.isEmpty() && cutoutModes.isEmpty()) return value;
+                try {
+                    Object record = windowActivity.get(chain.getArg(0)), params = chain.getArg(1);
+                    if (record != null && plan(record) != null) {
+                        cutoutModes.putIfAbsent(params, cutoutMode.getInt(params));
+                        cutoutMode.setInt(params, 3);
+                    } else {
+                        Integer original = cutoutModes.remove(params);
+                        if (original != null) cutoutMode.setInt(params, original);
+                    }
+                } catch (ReflectiveOperationException | RuntimeException error) { report(error); }
+                return value;
+            }, window, attrs, frames);
+            Class<?> insetsExt = loader.loadClass(WM + "StepOSInsetsPolicyExtImpl");
+            handleInsets = insetsExt.getDeclaredMethod("handleWindowInsetsState", token, insetState, boolean.class);
+            installer.hook(insetsExt.getName(), handleInsets.getName(), chain -> {
+                Object value = chain.proceed();
+                if (modes.isEmpty() || value == null) return value;
+                Object record = chain.getArg(0);
+                try {
+                    if (activityClass.isInstance(record) && plan(record) != null) {
+                        Object state = copyInsets.newInstance(value);
+                        for (int i = ((Number) sourceCount.invoke(state)).intValue() - 1; i >= 0; i--)
+                            if (((Number) sourceType.invoke(sourceAt.invoke(state, i))).intValue()
+                                    == android.view.WindowInsets.Type.displayCutout()) removeSource.invoke(state, i);
+                        return state;
+                    }
+                } catch (ReflectiveOperationException | RuntimeException error) { report(error); }
+                return value;
+            }, token, insetState, boolean.class);
+        }
         Method inner = utils.getDeclaredMethod("calculateLetterboxInnerBounds", activityClass, window, Rect.class);
         installer.hook(utils.getName(), inner.getName(), chain -> {
             Object value = chain.proceed();

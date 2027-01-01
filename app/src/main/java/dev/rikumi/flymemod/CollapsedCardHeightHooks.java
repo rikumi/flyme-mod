@@ -38,7 +38,7 @@ final class CollapsedCardHeightHooks {
         Class<?> impl = loader.loadClass(IMPL);
         root = impl.getField("mRootView");
         mini = impl.getField("mQSPanelMini");
-        container = impl.getField("mMzQSContainer");
+        container = StepOsCompat.field(impl, "mMzQSContainer", "mStepOSQSContainer");
         shade = impl.getField("mShadeInteractor");
         component = loader.loadClass("com.flyme.systemui.qs.dagger.MzQsFragmentComponent");
         Class<?> panel = loader.loadClass("com.flyme.systemui.controlcenter.phone.MzQSPanel");
@@ -139,7 +139,7 @@ final class CollapsedCardHeightHooks {
         View wrapper = find(panel, "connectivity_slider_wrapper");
         if (wrapper == null) return;
 
-        int fullPanelId = panel.getResources().getIdentifier(
+        int fullPanelId = StepOsCompat.resolveId(panel.getResources(),
                 "mz_quick_settings_panel", "id", "com.android.systemui");
         State state = new State(owner, wrapper, wrapper.getLayoutParams().height, fullPanelId);
         panels.put(panel, state);

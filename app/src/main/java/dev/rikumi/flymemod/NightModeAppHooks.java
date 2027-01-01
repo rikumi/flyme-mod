@@ -29,7 +29,16 @@ final class NightModeAppHooks {
 
     void install(ClassLoader loader, SignalHooks.Installer installer, Consumer<Method> deoptimize)
             throws ReflectiveOperationException {
-        Class<?> manager = loader.loadClass(MANAGER);
+        Class<?> activityClass = loader.loadClass("com.meizu.flyme.sdkstage.activity.AppManagerActivity");
+        Class<?> appInfo = loader.loadClass("com.meizu.flyme.sdkstage.data.model.AppInfo");
+        Method packageName = appInfo.getDeclaredMethod("getPackageName");
+        appInfo.getDeclaredMethod("setTitle", CharSequence.class);
+        Class<?> legacyManager = StepOsCompat.tryLoadClass(loader, MANAGER);
+        if (legacyManager == null) {
+            installStepOs(loader, activityClass, appInfo, packageName, installer);
+            return;
+        }
+        Class<?> manager = legacyManager;
         manager.getDeclaredMethod("g", ApplicationInfo.class, boolean.class);
         // Raw DEX names, not JADX collision aliases (f8500b / f8501c).
         Field context = manager.getDeclaredField("b");
@@ -38,9 +47,6 @@ final class NightModeAppHooks {
             throw new NoSuchFieldException("Unexpected SDKStage app-manager field types");
         context.setAccessible(true);
         apps.setAccessible(true);
-        Class<?> appInfo = loader.loadClass("com.meizu.flyme.sdkstage.data.model.AppInfo");
-        Method packageName = appInfo.getDeclaredMethod("getPackageName");
-        appInfo.getDeclaredMethod("setTitle", CharSequence.class);
         NightModeSpecialEntries specialEntries = new NightModeSpecialEntries(manager, appInfo);
         NightModeWhitelistHooks.install(loader, preferences, installer);
         read();
@@ -55,7 +61,7 @@ final class NightModeAppHooks {
             if (NightModeSpecialPackagePolicy.nativeDark(pkg)) return true;
             boolean system = (info.flags & (ApplicationInfo.FLAG_SYSTEM
                     | ApplicationInfo.FLAG_UPDATED_SYSTEM_APP)) != 0;
-            boolean firstParty = pkg.startsWith("com.meizu.") || pkg.startsWith("com.flyme.");
+            boolean firstParty = StepOsCompat.isFirstPartyPackage(pkg);
 
             if ((system || firstParty) && ((Context) context.get(chain.getThisObject()))
                     .getPackageManager().getLaunchIntentForPackage(pkg) != null) return false;
@@ -100,8 +106,8 @@ final class NightModeAppHooks {
                 return result;
             }
         });
-        String activity = "com.meizu.flyme.sdkstage.activity.AppManagerActivity";
-        loader.loadClass(activity).getDeclaredMethod("onCreate", Bundle.class);
+        String activity = activityClass.getName();
+        activityClass.getDeclaredMethod("onCreate", Bundle.class);
         installer.hook(activity, "onCreate", chain -> {
             read();
             log.accept("Extended dark app manager: enabled=" + enabled, null);
@@ -111,6 +117,62 @@ final class NightModeAppHooks {
         deoptimize.accept(manager.getDeclaredMethod("e"));
         deoptimize.accept(manager.getDeclaredMethod("b", String.class));
         log.accept("SDKStage dark app manager hooks registered: enabled=" + enabled, null);
+    }
+
+    private void installStepOs(ClassLoader loader, Class<?> activityClass, Class<?> appInfo,
+                               Method packageName, SignalHooks.Installer installer)
+            throws ReflectiveOperationException {
+        Class<?> manager = null;
+        for (Field f : activityClass.getDeclaredFields()) {
+            Class<?> t = f.getType();
+            if (t.isPrimitive() || t.getName().startsWith("android.") || t.getName().startsWith("androidx.")
+                    || t.getName().startsWith("java.")) continue;
+            try {
+                Field ctxF = t.getDeclaredField("b");
+                Field listF = t.getDeclaredField("c");
+                Method filterM = t.getDeclaredMethod("c", ApplicationInfo.class);
+                if (ctxF.getType() == Context.class && List.class.isAssignableFrom(listF.getType())
+                        && filterM.getReturnType() == boolean.class) {
+                    manager = t;
+                    break;
+                }
+            } catch (NoSuchFieldException | NoSuchMethodException ignored) {}
+        }
+        if (manager == null) {
+            throw new ClassNotFoundException("Cannot locate StepOS SDKStage dark app manager");
+        }
+        Field contextField = manager.getDeclaredField("b");
+        contextField.setAccessible(true);
+        Field appsField = manager.getDeclaredField("c");
+        appsField.setAccessible(true);
+        read();
+        preferences.registerOnSharedPreferenceChangeListener(changes);
+        String managerName = manager.getName();
+        installer.hook(managerName, "c", chain -> {
+            if (!enabled) return chain.proceed();
+            ApplicationInfo info = (ApplicationInfo) chain.getArg(0);
+            String pkg = info.packageName;
+            if ("com.android.shell".equals(pkg) || "com.android.documentsui".equals(pkg)
+                    || "com.google.android.gms".equals(pkg)) return false;
+            if (NightModeSpecialPackagePolicy.nativeDark(pkg)) return true;
+            boolean system = (info.flags & (ApplicationInfo.FLAG_SYSTEM
+                    | ApplicationInfo.FLAG_UPDATED_SYSTEM_APP)) != 0;
+            boolean firstParty = StepOsCompat.isFirstPartyPackage(pkg);
+            if ((system || firstParty) && ((Context) contextField.get(chain.getThisObject()))
+                    .getPackageManager().getLaunchIntentForPackage(pkg) != null) return false;
+            return chain.proceed();
+        }, ApplicationInfo.class);
+        installer.hook(appInfo.getName(), "setTitle", chain -> {
+            if (enabled && "com.android.shell".equals(packageName.invoke(chain.getThisObject())))
+                return chain.proceed(new Object[]{"LSPosed"});
+            return chain.proceed();
+        }, CharSequence.class);
+        installer.hook(activityClass.getName(), "onCreate", chain -> {
+            read();
+            log.accept("Extended StepOS dark app manager: enabled=" + enabled, null);
+            return chain.proceed();
+        }, Bundle.class);
+        log.accept("StepOS SDKStage dark app manager hooks registered: " + managerName, null);
     }
 
     private void read() {

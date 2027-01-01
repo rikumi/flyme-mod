@@ -12,7 +12,8 @@ public final class SystemIconPackProvider extends ContentProvider {
         SystemIconPackStore store=SystemIconPackStore.get(getContext());
         if("selection".equals(method)) {
             String[] packages=getContext().getPackageManager().getPackagesForUid(Binder.getCallingUid());
-            boolean launcher=packages!=null && java.util.Arrays.asList(packages).contains("com.meizu.flyme.launcher");
+            boolean launcher=packages!=null && (java.util.Arrays.asList(packages).contains("com.meizu.flyme.launcher")
+                    || java.util.Arrays.asList(packages).contains("com.android.launcher3"));
             if(!launcher) throw new SecurityException("Only Launcher publishes the selected icon pack");
             store.select(argument); return Bundle.EMPTY;
         }

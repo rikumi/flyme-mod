@@ -7,7 +7,9 @@ final class DarkBackgroundPolicy {
 
     static int legacyFamily(String packageName) {
         return switch (packageName) {
-            case "com.android.alarmclock", "com.meizu.connectivitysettings", "com.meizu.mstore" -> 1;
+            case "com.android.alarmclock",
+                    "com.meizu.connectivitysettings", "com.stepos.connectivitysettings",
+                    "com.meizu.mstore", "com.stepos.appstore" -> 1;
             default -> 0;
         };
     }
@@ -25,7 +27,7 @@ final class DarkBackgroundPolicy {
 
     static int[] applicationShades(String packageName, int legacyFamily) {
         return switch (packageName) {
-            case "com.meizu.battery" -> BATTERY_SURFACE_SHADES;
+            case "com.meizu.battery", "com.stepos.battery" -> BATTERY_SURFACE_SHADES;
             case "com.android.dialer", "com.android.mms" -> PHONE_MESSAGE_SURFACE_SHADES;
             default -> legacyShades(legacyFamily);
         };

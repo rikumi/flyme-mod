@@ -9,7 +9,10 @@ import java.util.function.Consumer;
 
 final class MBackAssistantHooks {
     private static final String ACTIONS = "com.flyme.systemui.navigationbar.actions.NavBarActionsConfig";
-    private static final String ASSISTANT = "com.meizu.voiceassistant";
+    private static final String[] ASSISTANTS = {
+            "com.meizu.voiceassistant",
+            "com.stepos.ailauncher"
+    };
     private final ClassLoader loader;
     private final Consumer<Context> settings;
     private final BooleanSupplier enabled;
@@ -29,13 +32,15 @@ final class MBackAssistantHooks {
             Context context = (Context) chain.getArg(0);
             settings.accept(context);
             if (!enabled.getAsBoolean() || !"ai".equals(action)) return action;
-            try {
-
-                context.getPackageManager().getApplicationInfo(ASSISTANT, 0);
-                return action;
-            } catch (PackageManager.NameNotFoundException absent) {
-                return "home";
+            PackageManager pm = context.getPackageManager();
+            for (String pkg : ASSISTANTS) {
+                try {
+                    pm.getApplicationInfo(pkg, 0);
+                    return action;
+                } catch (PackageManager.NameNotFoundException ignored) {
+                }
             }
+            return "home";
         }, Context.class);
         deoptimize.accept(loader.loadClass("com.flyme.systemui.navigationbar.MBackButtonController$1")
                 .getDeclaredMethod("handleMessage", Message.class));

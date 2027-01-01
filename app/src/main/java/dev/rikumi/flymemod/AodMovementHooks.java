@@ -504,7 +504,7 @@ final class AodMovementHooks {
 
     private static Class<?> tryLoadClass(ClassLoader loader, String name) {
         try {
-            return Class.forName(name, false, loader);
+            return loader.loadClass(name);
         } catch (ClassNotFoundException | LinkageError ignored) {
             return null;
         }

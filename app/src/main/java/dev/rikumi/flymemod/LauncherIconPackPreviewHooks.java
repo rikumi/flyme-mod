@@ -32,7 +32,11 @@ final class LauncherIconPackPreviewHooks {
         container=loader.loadClass(OWNER);pack=loader.loadClass("com.meizu.flyme.launcher.iconpack.AppIconPackItem");
         rows=container.getDeclaredField("mAllIconPackItemViewList");rows.setAccessible(true);
         packageName=pack.getField("packageName");
-        drawableIcon=pack.getMethod("getDrawableIconForPackage",Context.class,String.class,Drawable.class);
+        Method drawableM = null;
+        try {
+            drawableM = pack.getMethod("getDrawableIconForPackage",Context.class,String.class,Drawable.class);
+        } catch (NoSuchMethodException ignored) {}
+        drawableIcon = drawableM;
         bitmapIcon=pack.getMethod("getIconForPackage",Context.class,String.class,String.class,int.class,UserHandle.class,
                 loader.loadClass("com.meizu.flyme.launcher.iconpack.AppIconPackItem$IconDealInterface"));
     }
@@ -42,7 +46,7 @@ final class LauncherIconPackPreviewHooks {
             Object result=chain.proceed();Object item=chain.getArg(2);
             if("SYSTEM_ICONS".equals(packageName.get(item)))return result;
             View host=(View)chain.getThisObject();Context context=host.getContext();settings.accept(context);
-            int id=context.getResources().getIdentifier("icon_pack_item_img","id","com.meizu.flyme.launcher");
+            int id=context.getResources().getIdentifier("icon_pack_item_img","id",context.getPackageName());
             for(Object candidate:(List<?>)rows.get(host))if(candidate instanceof View row && row.getTag()==item) {
                 if(row.findViewById(id) instanceof ImageView image) {
                     entries.put(image,new Entry(item,image.getDrawable()));apply(image);observe(context);
@@ -73,7 +77,9 @@ final class LauncherIconPackPreviewHooks {
         try {
             if(entry.preview==null) {
                 Context context=image.getContext();
-                entry.preview=(Drawable)drawableIcon.invoke(entry.pack,context,"com.android.settings",null);
+                if(drawableIcon!=null) {
+                    entry.preview=(Drawable)drawableIcon.invoke(entry.pack,context,"com.android.settings",null);
+                }
                 if(entry.preview==null) {
                     int size=image.getLayoutParams().width;
                     if(size<=0)size=Math.round(48*context.getResources().getDisplayMetrics().density);

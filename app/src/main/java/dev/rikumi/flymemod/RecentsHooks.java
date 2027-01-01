@@ -90,13 +90,25 @@ final class RecentsHooks {
             return result;
         }, int.class, int.class);
 
-        installer.hook(TASK_KILL_ALGORITHM, "removeTaskById", chain -> {
-            if (swipeUpKill.getAsBoolean()) return chain.proceed();
-            // Keep the task-card dismissal while bypassing Flyme's process-kill policy.
-            chain.getThisObject().getClass().getMethod("removeTaskNotKillProcess", int.class)
-                    .invoke(chain.getThisObject(), (Integer) chain.getArg(1));
-            return null;
-        }, Context.class, int.class, String.class);
+        Class<?> killAlg = loader.loadClass(TASK_KILL_ALGORITHM);
+        boolean hookedRemove = false;
+        for (Method method : killAlg.getDeclaredMethods()) {
+            if (!"removeTaskById".equals(method.getName())) continue;
+            Class<?>[] params = method.getParameterTypes();
+            if (params.length >= 3 && params[0] == Context.class && params[1] == int.class && params[2] == String.class) {
+                installer.hook(TASK_KILL_ALGORITHM, "removeTaskById", chain -> {
+                    if (swipeUpKill.getAsBoolean()) return chain.proceed();
+                    // Keep the task-card dismissal while bypassing Flyme/StepAOS's process-kill policy.
+                    chain.getThisObject().getClass().getMethod("removeTaskNotKillProcess", int.class)
+                            .invoke(chain.getThisObject(), (Integer) chain.getArg(1));
+                    return null;
+                }, params);
+                hookedRemove = true;
+            }
+        }
+        if (!hookedRemove) {
+            throw new NoSuchMethodException(TASK_KILL_ALGORITHM + "#removeTaskById(Context, int, String, ...)");
+        }
     }
 
     private boolean containsRunningTask(Object groupedTask) throws ReflectiveOperationException {

@@ -26,7 +26,7 @@ final class SimpleQsTextHooks {
     private final BooleanSupplier optimize;
     private final BiConsumer<String, Throwable> log;
     private final IntSupplier networkStyle;
-    private final Class<?> tileClass, squareClass;
+    private final Class<?> tileClass, squareClass, networkClass, deviceClass;
     private final Method getTileOrientation;
     private final Map<View, Original> originals = new WeakHashMap<>();
     private final Map<View, Boolean> tiles = new WeakHashMap<>();
@@ -41,12 +41,14 @@ final class SimpleQsTextHooks {
         this.log = log;
         // Verify the actual target fields before installing any of the hooks.
         Class<?> network = loader.loadClass(NETWORK);
+        networkClass = network;
         for (String prefix : new String[]{"wifi", "mobile", "bluetooth"}) {
             network.getField(prefix + "Title");
             network.getField(prefix + "Subtitle");
             network.getField(prefix + "TextContainer");
         }
-        loader.loadClass(DEVICE).getField("deviceCenterText");
+        deviceClass = StepOsCompat.tryLoadClass(loader, DEVICE);
+        if (deviceClass != null) deviceClass.getField("deviceCenterText");
         tileClass = loader.loadClass(TILE);
         squareClass = loader.loadClass(SQUARE);
         getTileOrientation = tileClass.getMethod("getTileOrientation");
@@ -55,7 +57,7 @@ final class SimpleQsTextHooks {
 
     void install(ClassLoader loader, SignalHooks.Installer installer) throws ClassNotFoundException {
         Class<?> state = loader.loadClass("com.android.systemui.plugins.qs.QSTile$State");
-        for (String type : new String[]{NETWORK, DEVICE, TILE}) {
+        for (String type : deviceClass != null ? new String[]{NETWORK, DEVICE, TILE} : new String[]{NETWORK, TILE}) {
             installer.hook(type, "handleStateChanged", chain -> {
                 Object result = chain.proceed();
                 apply((View) chain.getThisObject());
@@ -73,11 +75,13 @@ final class SimpleQsTextHooks {
             apply((View) chain.getThisObject());
             return result;
         });
-        installer.hook(DEVICE, "initViews", chain -> {
-            Object result = chain.proceed();
-            apply((View) chain.getThisObject());
-            return result;
-        });
+        if (deviceClass != null) {
+            installer.hook(DEVICE, "initViews", chain -> {
+                Object result = chain.proceed();
+                apply((View) chain.getThisObject());
+                return result;
+            });
+        }
     }
 
     private boolean isHorizontalTile(View tile) {
@@ -90,8 +94,7 @@ final class SimpleQsTextHooks {
         tiles.put(tile, true);
         settings.accept(tile.getContext());
         boolean optimizeText = optimize.getAsBoolean();
-        String type = tile.getClass().getName();
-        if (NETWORK.equals(type)) {
+        if (networkClass.isInstance(tile)) {
             for (String prefix : new String[]{"wifi", "mobile", "bluetooth"}) {
                 pair((TextView) field(tile, prefix + "Title"), (TextView) field(tile, prefix + "Subtitle"),
                         (LinearLayout) field(tile, prefix + "TextContainer"),
@@ -105,7 +108,7 @@ final class SimpleQsTextHooks {
                     arrow.setVisibility(!hidden && show ? View.VISIBLE : View.GONE);
                 }
             }
-        } else if (DEVICE.equals(type)) {
+        } else if (deviceClass != null && deviceClass.isInstance(tile)) {
             TextView title = (TextView) field(tile, "deviceCenterText");
             if (title != null) {
                 float base = primaryBaseSize(title.getContext(), remember(title).size);

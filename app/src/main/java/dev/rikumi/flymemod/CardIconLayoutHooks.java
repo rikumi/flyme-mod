@@ -21,7 +21,7 @@ final class CardIconLayoutHooks {
     private final Consumer<Context> settings;
     private final BooleanSupplier optimize;
     private final BiConsumer<String, Throwable> log;
-    private final Class<?> stateClass, tileClass, tileViewClass, squareClass, deviceClass, recordClass;
+    private final Class<?> stateClass, tileClass, tileViewClass, squareClass, deviceClass, recordClass, editPanelClass;
     private final Field iconState, glyphField, addCircleIconBgField, circleIconFrameField,
             circleBgSizeField, circleBgSizeForMaxField, isMaxField, recordSpecField, recordTileViewField;
     private final Method circleTint, circleColor, setShouldAddCircleIconBg, iconAttached, iconDetached,
@@ -38,6 +38,7 @@ final class CardIconLayoutHooks {
         stateClass = loader.loadClass("com.android.systemui.plugins.qs.QSTile$State");
         tileClass = loader.loadClass("com.android.systemui.plugins.qs.QSTile");
         recordClass = loader.loadClass("com.android.systemui.qs.QSPanelControllerBase$TileRecord");
+        editPanelClass = loader.loadClass(EDIT_PANEL);
         recordSpecField = recordClass.getField("spec");
         recordTileViewField = recordClass.getField("tileView");
         Class<?> icon = loader.loadClass(ICON);
@@ -59,30 +60,50 @@ final class CardIconLayoutHooks {
         squareClass = loader.loadClass(SQUARE);
         getTileOrientationMethod = tile.getMethod("getTileOrientation");
         tile.getField("labelContainer");
-        Class<?> device = loader.loadClass(DEVICE);
+        Class<?> device = StepOsCompat.tryLoadClass(loader, DEVICE);
         deviceClass = device;
-        for (String name : new String[]{"container", "deviceCenterText", "tileIcon", "secondIcon", "thirdIcon"}) device.getField(name);
+        if (device != null) {
+            for (String name : new String[]{"container", "deviceCenterText", "tileIcon", "secondIcon", "thirdIcon"}) device.getField(name);
+        }
     }
 
     void install(SignalHooks.Installer installer) {
-        installer.hook(EDIT_PANEL, "createTileView", chain -> {
-            Object result = chain.proceed();
-            Object record = chain.getArg(0);
-            if (record != null) {
-                String spec = (String) recordSpecField.get(record);
-                Object tileView = recordTileViewField.get(record);
-                if (isDndSpec(spec) && tileView instanceof View view && isHorizontalTile(view)) {
-                    ensureDndCircleIcon(view);
+        boolean hookedEditCreate = false;
+        try {
+            editPanelClass.getDeclaredMethod("createTileView", recordClass);
+            installer.hook(EDIT_PANEL, "createTileView", chain -> {
+                Object result = chain.proceed();
+                Object record = chain.getArg(0);
+                if (record != null) {
+                    String spec = (String) recordSpecField.get(record);
+                    Object tileView = recordTileViewField.get(record);
+                    if (isDndSpec(spec) && tileView instanceof View view && isHorizontalTile(view)) {
+                        ensureDndCircleIcon(view);
+                    }
                 }
-            }
-            return result;
-        }, recordClass);
+                return result;
+            }, recordClass);
+            hookedEditCreate = true;
+        } catch (NoSuchMethodException ignored) {}
+        if (!hookedEditCreate) {
+            try {
+                editPanelClass.getDeclaredMethod("createQsTileView", String.class);
+                installer.hook(EDIT_PANEL, "createQsTileView", chain -> {
+                    Object result = chain.proceed();
+                    String spec = (String) chain.getArg(0);
+                    if (isDndSpec(spec) && result instanceof View view && isHorizontalTile(view)) {
+                        ensureDndCircleIcon(view);
+                    }
+                    return result;
+                }, String.class);
+            } catch (NoSuchMethodException ignored) {}
+        }
         installer.hook(TILE, "init", chain -> {
             View tile = (View) chain.getThisObject();
             if (isHorizontalTile(tile)) cards.put(tile, true);
             return chain.proceed();
         }, tileClass);
-        for (String type : new String[]{TILE, DEVICE}) {
+        for (String type : deviceClass != null ? new String[]{TILE, DEVICE} : new String[]{TILE}) {
             installer.hook(type, "handleStateChanged", chain -> {
                 View card = (View) chain.getThisObject();
                 if (TILE.equals(type) && isHorizontalTile(card)) {
@@ -103,9 +124,11 @@ final class CardIconLayoutHooks {
         installer.hook(TILE, "setupPadding", chain -> {
             Object result = chain.proceed(); apply((View) chain.getThisObject()); return result;
         });
-        installer.hook(DEVICE, "initViews", chain -> {
-            Object result = chain.proceed(); apply((View) chain.getThisObject()); return result;
-        });
+        if (deviceClass != null) {
+            installer.hook(DEVICE, "initViews", chain -> {
+                Object result = chain.proceed(); apply((View) chain.getThisObject()); return result;
+            });
+        }
         for (String method : new String[]{"onAttachedToWindow", "setIconForUiModelChange"}) {
             installer.hook(ICON, method, chain -> {
                 Object result = chain.proceed();
@@ -152,7 +175,7 @@ final class CardIconLayoutHooks {
     }
 
     private boolean target(View view) {
-        if (deviceClass.isInstance(view)) return true;
+        if (deviceClass != null && deviceClass.isInstance(view)) return true;
         return isHorizontalTile(view);
     }
 
@@ -165,7 +188,7 @@ final class CardIconLayoutHooks {
     private void apply(View card) throws ReflectiveOperationException {
         if (!target(card)) return;
         cards.put(card, true); settings.accept(card.getContext());
-        boolean device = deviceClass.isInstance(card);
+        boolean device = deviceClass != null && deviceClass.isInstance(card);
         View padding = device ? (View) field(card, "container") : card;
         View label = device ? (View) field(card, "deviceCenterText") : (View) field(card, "labelContainer");
         if (padding == null || label == null) return;

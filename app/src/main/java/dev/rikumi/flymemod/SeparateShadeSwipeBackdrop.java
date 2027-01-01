@@ -42,7 +42,8 @@ final class SeparateShadeSwipeBackdrop {
         flowValue = loader.loadClass("kotlinx.coroutines.flow.StateFlow").getMethod("getValue");
         Class<?> center = loader.loadClass("com.flyme.systemui.controlcenter.phone.CenterController");
         Class<?> panel = loader.loadClass("com.android.systemui.shade.NotificationPanelViewController");
-        interactor = field(center, "mControlCenterInteractor"); binder = field(center, "mMzRootContainerBlurBinder");
+        interactor = field(center, "mControlCenterInteractor");
+        binder = StepOsCompat.declaredField(center, "mMzRootContainerBlurBinder", "mStepOSRootContainerBlurBinder");
         setRadius = interactor.getType().getMethod("setBlurRadiusFactor", float.class);
         setScale = interactor.getType().getMethod("setBlurScaleFactor", float.class);
         centerRadius = field(center, "mCurrentBlurRadius"); centerScale = field(center, "mCurrentBlurScale");
@@ -109,9 +110,12 @@ final class SeparateShadeSwipeBackdrop {
         deoptimize.accept(wallpaperType.getMethod("updatePanelWallPaperVisibility", boolean.class, boolean.class));
         // The ROM can inline these tiny setters into coroutine collectors.
         for (String name : new String[]{WALLPAPER + "$setNotificationShadeWindowView$4$1",
-                WALLPAPER + "$setNotificationShadeWindowView$5$2", WALLPAPER + "$setNotificationShadeWindowView$8$2",
+                WALLPAPER + "$setNotificationShadeWindowView$5$1", WALLPAPER + "$setNotificationShadeWindowView$5$2",
+                WALLPAPER + "$setNotificationShadeWindowView$8$1", WALLPAPER + "$setNotificationShadeWindowView$8$2",
                 BINDER + "$bind$1$1"}) {
-            for (Method method : loader.loadClass(name).getDeclaredMethods()) deoptimize.accept(method);
+            try {
+                for (Method method : loader.loadClass(name).getDeclaredMethods()) deoptimize.accept(method);
+            } catch (ClassNotFoundException ignored) {}
         }
     }
 
@@ -135,7 +139,7 @@ final class SeparateShadeSwipeBackdrop {
         }
         current.frameAlpha = current.frame.getAlpha();
         current.requestedVisibility = current.frame.getVisibility() == View.VISIBLE;
-        int id = root.getResources().getIdentifier("mz_root_container", "id", "com.android.systemui");
+        int id = StepOsCompat.resolveId(root.getResources(), "mz_root_container", "id", "com.android.systemui");
         current.rootContainer = id == 0 ? null : root.findViewById(id);
         current.fraction = sourceCenter ? 1f : 0f;
         session = current;

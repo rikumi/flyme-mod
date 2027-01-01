@@ -7,6 +7,7 @@ import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.ServiceConnection;
 import android.content.res.Configuration;
+import android.graphics.Color;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
@@ -132,7 +133,8 @@ final class LockscreenDateHooks {
             acFirst = field(c, "mDateViewFirst");
             acLast = field(c, "mDateViewLast");
             acAmPm = field(c, "mAmPm");
-            acLunar = field(c, "mFlymeLunarDateView");
+            acLunar = StepOsCompat.field(c, "mFlymeLunarDateView", "mStepOSLunarDateView");
+            acLunar.setAccessible(true);
         } catch (ReflectiveOperationException ignored) {
         }
         aodClockDateBox = acBox;
@@ -179,10 +181,13 @@ final class LockscreenDateHooks {
             Field amPm = field(c, "mAmPm");
             Field lunar = field(c, "mKeyguardLunarView");
             Field lunarEnable = optionalField(c, "mLunarEnable");
+            Field defaultColor = optionalField(c, "mDefaultColor");
+            Field region = optionalField(c, "mRegion");
             Method setLunar = legacy
                     ? optionalMethod(c, "updateKeyguardLunarVisible", boolean.class)
                     : optionalMethod(c, "setLunarVisible", boolean.class);
-            return new LockClockBinding(className, c, box, first, last, amPm, lunar, lunarEnable, setLunar, legacy);
+            return new LockClockBinding(className, c, box, first, last, amPm, lunar, lunarEnable,
+                    defaultColor, region, setLunar, legacy);
         } catch (ReflectiveOperationException ignored) {
             return null;
         }
@@ -271,10 +276,22 @@ final class LockscreenDateHooks {
         }
         if (optionalMethod(binding.type, "updateColors", int.class) != null) {
             installer.hook(base, "updateColors", chain -> {
+                View clock = (View) chain.getThisObject();
+                int requested = ((Number) chain.getArg(0)).intValue();
+                if (Color.alpha(requested) > 0) {
+                    stateFor(map, clock).lastClockColor = requested;
+                }
+                Object result = chain.proceed();
+                applyLockClock(clock, binding, map);
+                return result;
+            }, int.class);
+        }
+        if (optionalMethod(binding.type, "applyAgentDateTextStyle") != null) {
+            installer.hook(base, "applyAgentDateTextStyle", chain -> {
                 Object result = chain.proceed();
                 applyLockClock((View) chain.getThisObject(), binding, map);
                 return result;
-            }, int.class);
+            });
         }
         if (optionalMethod(binding.type, "setTranslationY", float.class) != null) {
             installer.hook(base, "setTranslationY", chain -> {
@@ -324,18 +341,70 @@ final class LockscreenDateHooks {
                     return result;
                 }, int.class);
             }
+            if (optionalMethod(ext, "applyAgentDateTextStyle") != null) {
+                installer.hook(extClassName, "applyAgentDateTextStyle", chain -> {
+                    Object result = chain.proceed();
+                    applyLockClock((View) chain.getThisObject(), binding, map);
+                    return result;
+                });
+            }
             for (Method m : ext.getDeclaredMethods()) {
                 if (m.getName().equals("setTimePosition") || m.getName().equals("updateTimeLayout")
-                        || m.getName().equals("setThemeValues")) {
+                        || m.getName().equals("setThemeValues") || m.getName().equals("applyAgentDateTextStyle")) {
                     deoptimize.accept(m);
                 }
             }
         } catch (ReflectiveOperationException ignored) {
         }
+        // StepAOS BigDigitalClockLockScreen overrides updateColors & applyAgentDateTextStyle
+        // without calling super and binds ClockTextGlass (which sets refDate textColor to 0).
+        if (!binding.legacy) {
+            final String bigClockName = "com.stepos.keyguard.clock.bigclock.BigDigitalClockLockScreen";
+            try {
+                Class<?> bigClock = loader.loadClass(bigClockName);
+                if (optionalMethod(bigClock, "updateColors", int.class) != null) {
+                    installer.hook(bigClockName, "updateColors", chain -> {
+                        View clock = (View) chain.getThisObject();
+                        int requested = ((Number) chain.getArg(0)).intValue();
+                        if (Color.alpha(requested) > 0) {
+                            stateFor(map, clock).lastClockColor = requested;
+                        }
+                        Object result = chain.proceed();
+                        applyLockClock(clock, binding, map);
+                        return result;
+                    }, int.class);
+                }
+                for (String method : new String[]{"applyAgentDateTextStyle", "onAttachedToWindow"}) {
+                    if (optionalMethod(bigClock, method) != null) {
+                        installer.hook(bigClockName, method, chain -> {
+                            Object result = chain.proceed();
+                            applyLockClock((View) chain.getThisObject(), binding, map);
+                            return result;
+                        });
+                    }
+                }
+                if (optionalMethod(bigClock, "onConfigurationChanged", Configuration.class) != null) {
+                    installer.hook(bigClockName, "onConfigurationChanged", chain -> {
+                        Object result = chain.proceed();
+                        applyLockClock((View) chain.getThisObject(), binding, map);
+                        return result;
+                    }, Configuration.class);
+                }
+                for (Method m : bigClock.getDeclaredMethods()) {
+                    String n = m.getName();
+                    if (n.equals("updateColors") || n.equals("applyAgentDateTextStyle")
+                            || n.equals("onAttachedToWindow") || n.equals("onConfigurationChanged")) {
+                        deoptimize.accept(m);
+                    }
+                }
+            } catch (ReflectiveOperationException ignored) {
+            }
+        }
         for (Method m : binding.type.getDeclaredMethods()) {
             String n = m.getName();
             if (n.equals("loadNormalModeView") || n.equals("setThemeValues")
                     || n.equals("onConfigurationChanged") || n.equals("updateColors")
+                    || n.equals("applyAgentDateTextStyle")
                     || n.equals("checkTextSize") || n.equals("setLunarVisible")
                     || n.equals("updateKeyguardLunarVisible") || n.equals("updateLockTimeData")
                     || n.equals("onAttachedToWindow")) {
@@ -493,7 +562,7 @@ final class LockscreenDateHooks {
                 }
             }
             state.weatherWasEnabled = showWeather;
-            updateLockWeatherView(state, container, dateFirst, showWeather);
+            updateLockWeatherView(clock, binding, state, container, dateFirst, showWeather);
         } catch (Throwable t) {
             log.accept("Cannot apply lockscreen date customizations", t);
         }
@@ -507,10 +576,10 @@ final class LockscreenDateHooks {
             settings.accept(context);
             AodClockState state = aodClockViews.computeIfAbsent(aod, ignored -> new AodClockState());
             LinearLayout container = (LinearLayout) aodClockDateBox.get(aod);
-            TextView dateFirst = (TextView) aodClockDateFirst.get(aod);
-            TextView dateLast = (TextView) aodClockDateLast.get(aod);
-            TextView amPm = (TextView) aodClockAmPm.get(aod);
-            TextView lunar = (TextView) aodClockLunar.get(aod);
+            TextView dateFirst = aodClockDateFirst != null ? (TextView) aodClockDateFirst.get(aod) : null;
+            TextView dateLast = aodClockDateLast != null ? (TextView) aodClockDateLast.get(aod) : null;
+            TextView amPm = aodClockAmPm != null ? (TextView) aodClockAmPm.get(aod) : null;
+            TextView lunar = aodClockLunar != null ? (TextView) aodClockLunar.get(aod) : null;
 
             ensureUnclipped(aod, container);
             float offset = sinkEnabled.getAsBoolean() ? dp(context, sinkDp.getAsInt()) : 0f;
@@ -603,7 +672,40 @@ final class LockscreenDateHooks {
         }
     }
 
-    private void updateLockWeatherView(LockClockState state, LinearLayout container, TextView refDate, boolean showWeather) {
+    private int resolveLockWeatherColor(View clock, LockClockBinding binding, LockClockState state, TextView refDate) {
+        int refColor = refDate.getCurrentTextColor();
+        if (Color.alpha(refColor) > 0) {
+            return refColor;
+        }
+        // StepAOS ClockTextGlass/GlassTextBinding hides the native TextView fill by setting
+        // textColor to 0 (transparent) while rendering the glyphs via a backdrop shader.
+        // Fall back to the clock's adaptive or default visible color so the weather remains visible.
+        if (Color.alpha(state.lastClockColor) > 0) {
+            return state.lastClockColor;
+        }
+        try {
+            if (binding.defaultColor != null) {
+                int defColor = binding.defaultColor.getInt(clock);
+                if (Color.alpha(defColor) > 0) return defColor;
+            }
+        } catch (IllegalAccessException | RuntimeException ignored) {
+        }
+        for (Field f : new Field[]{binding.region, binding.amPm, binding.lunar}) {
+            if (f == null) continue;
+            try {
+                Object obj = f.get(clock);
+                if (obj instanceof TextView tv) {
+                    int c = tv.getCurrentTextColor();
+                    if (Color.alpha(c) > 0) return c;
+                }
+            } catch (IllegalAccessException | RuntimeException ignored) {
+            }
+        }
+        return 0xE6FFFFFF;
+    }
+
+    private void updateLockWeatherView(View clock, LockClockBinding binding, LockClockState state,
+                                       LinearLayout container, TextView refDate, boolean showWeather) {
         if (container == null || refDate == null) return;
         if (!showWeather) {
             if (state.weatherBox != null) state.weatherBox.setVisibility(View.GONE);
@@ -666,7 +768,7 @@ final class LockscreenDateHooks {
         }
 
         float sizePx = refDate.getTextSize();
-        int color = refDate.getCurrentTextColor();
+        int color = resolveLockWeatherColor(clock, binding, state, refDate);
         state.weatherTemp.setText(snapshot.tempDisplay);
         state.weatherTemp.setTextColor(color);
         state.weatherTemp.setTextSize(TypedValue.COMPLEX_UNIT_PX, sizePx);
@@ -681,6 +783,7 @@ final class LockscreenDateHooks {
             state.weatherIcon.setLayoutParams(iconLp);
         }
         state.weatherDrawable.update(snapshot.glyphType, color);
+        state.weatherBox.setAlpha(1f);
         state.weatherBox.setVisibility(View.VISIBLE);
     }
 
@@ -727,6 +830,9 @@ final class LockscreenDateHooks {
             filter.addAction("com.meizu.flyme.weather.weather_change");
             filter.addAction("com.meizu.flyme.weather.widget_change");
             filter.addAction("flyme.weather.broadcast.NOTIFY_WEATHER_UPDATE");
+            filter.addAction("com.stepos.weather.weather_change");
+            filter.addAction("com.stepos.weather.widget_change");
+            filter.addAction("stepos.weather.broadcast.NOTIFY_WEATHER_UPDATE");
             appContext.registerReceiver(weatherReceiver, filter, Context.RECEIVER_EXPORTED);
             weatherReceiverRegistered = true;
         } catch (Throwable t) {
@@ -748,7 +854,10 @@ final class LockscreenDateHooks {
         String pkg = LockscreenWeatherSupport.resolveSystemWeatherPackage(appContext);
         if (pkg == null) return;
         try {
-            Intent intent = new Intent(WEATHER_SERVICE_ACTION);
+            String action = "com.stepos.weather".equals(pkg)
+                    ? "com.stepos.weather.common.IWeatherInformationService"
+                    : WEATHER_SERVICE_ACTION;
+            Intent intent = new Intent(action);
             intent.setPackage(pkg);
             weatherBound = appContext.bindService(intent, weatherConnection, Context.BIND_AUTO_CREATE);
         } catch (Throwable t) {
@@ -820,12 +929,13 @@ final class LockscreenDateHooks {
     private static final class LockClockBinding {
         final String className;
         final Class<?> type;
-        final Field dateBoxAndLunar, dateFirst, dateLast, amPm, lunar, lunarEnable;
+        final Field dateBoxAndLunar, dateFirst, dateLast, amPm, lunar, lunarEnable, defaultColor, region;
         final Method setLunarVisible;
         final boolean legacy;
 
         LockClockBinding(String className, Class<?> type, Field dateBoxAndLunar, Field dateFirst,
                          Field dateLast, Field amPm, Field lunar, Field lunarEnable,
+                         Field defaultColor, Field region,
                          Method setLunarVisible, boolean legacy) {
             this.className = className;
             this.type = type;
@@ -835,6 +945,8 @@ final class LockscreenDateHooks {
             this.amPm = amPm;
             this.lunar = lunar;
             this.lunarEnable = lunarEnable;
+            this.defaultColor = defaultColor;
+            this.region = region;
             this.setLunarVisible = setLunarVisible;
             this.legacy = legacy;
         }
@@ -853,6 +965,7 @@ final class LockscreenDateHooks {
 
     private static final class LockClockState {
         float baseTranslationY;
+        int lastClockColor;
         boolean weatherWasEnabled;
         boolean lunarStateCaptured;
         boolean lastLunarVisible;

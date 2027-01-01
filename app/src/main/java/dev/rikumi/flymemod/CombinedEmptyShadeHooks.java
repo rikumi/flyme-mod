@@ -19,7 +19,7 @@ final class CombinedEmptyShadeHooks {
     private final BooleanSupplier keepOpenEnabled;
     private final BooleanSupplier alwaysCollapsedEnabled;
     private final BiConsumer<String, Throwable> log;
-    private final Class<?> centralSurfaceUtil, notifStatsType;
+    private final Class<?> centralSurfaceUtil, notifStatsType, stackControllerClass, stackClass;
     private final Method dependencyGet, centralForUtil, panelForSurfaces, isCombinedMode, modeValue, flingQs, notifCount;
     private final Field expandedFraction, expandedHeight, barState, panelView, shadeInteractor, qsController;
     private final Field stackController, closeHandler, closeRunnable, notifStats, stackView, clearInProgress, mediaDismiss;
@@ -59,6 +59,8 @@ final class CombinedEmptyShadeHooks {
         isFullyCollapsed = panel.getMethod("isFullyCollapsed");
         stackController = panel.getField("mNotificationStackScrollLayoutController");
         Class<?> stackControllerType = loader.loadClass(STACK + "Controller");
+        stackControllerClass = stackControllerType;
+        stackClass = loader.loadClass(STACK);
         closeHandler = stackControllerType.getField("mCloseShadeHandler");
         closeRunnable = stackControllerType.getField("mCloseRunnable");
         notifStats = stackControllerType.getField("mNotifStats");
@@ -144,25 +146,31 @@ final class CombinedEmptyShadeHooks {
             return result;
         });
 
-        installer.hook(STACK + "Controller", "collapsePanelWhenMediaDismiss", chain -> {
-            Object panel = activePanel();
-            if (panel != null && stackController.get(panel) == chain.getThisObject()) return null;
-            return chain.proceed();
-        });
+        if (hasMethod(stackControllerClass, "collapsePanelWhenMediaDismiss")) {
+            installer.hook(STACK + "Controller", "collapsePanelWhenMediaDismiss", chain -> {
+                Object panel = activePanel();
+                if (panel != null && stackController.get(panel) == chain.getThisObject()) return null;
+                return chain.proceed();
+            });
+        }
 
-        installer.hook(STACK, "setMediaDismiss", chain -> {
-            Object result = chain.proceed();
-            Object panel = activePanel();
-            if (panel != null && stackView.get(stackController.get(panel)) == chain.getThisObject()) {
-                Object controller = stackController.get(panel);
-                if (((Number) notifCount.invoke(notifStats.get(controller))).intValue() == 0) {
-                    ((Handler) closeHandler.get(controller)).removeCallbacks((Runnable) closeRunnable.get(controller));
-                    requestChildrenUpdate.invoke(chain.getThisObject());
-                    if (shouldAutoExpandOnEmpty()) scheduleExpansion(panel);
+        String mediaDismissMethod = hasMethod(stackClass, "setMediaDismiss") ? "setMediaDismiss"
+                : (hasMethod(stackClass, "setMediaContainerDismiss") ? "setMediaContainerDismiss" : null);
+        if (mediaDismissMethod != null) {
+            installer.hook(STACK, mediaDismissMethod, chain -> {
+                Object result = chain.proceed();
+                Object panel = activePanel();
+                if (panel != null && stackView.get(stackController.get(panel)) == chain.getThisObject()) {
+                    Object controller = stackController.get(panel);
+                    if (((Number) notifCount.invoke(notifStats.get(controller))).intValue() == 0) {
+                        ((Handler) closeHandler.get(controller)).removeCallbacks((Runnable) closeRunnable.get(controller));
+                        requestChildrenUpdate.invoke(chain.getThisObject());
+                        if (shouldAutoExpandOnEmpty()) scheduleExpansion(panel);
+                    }
                 }
-            }
-            return result;
-        });
+                return result;
+            });
+        }
 
         // A hidden media container may produce no animation event, hence no completion callback.
         installer.hook(STACK, "startAnimationToState", chain -> {
@@ -398,5 +406,19 @@ final class CombinedEmptyShadeHooks {
                 log.accept("Cannot expand merged control center tiles", e);
             }
         });
+    }
+
+    private static boolean hasMethod(Class<?> type, String name, Class<?>... params) {
+        try {
+            type.getDeclaredMethod(name, params);
+            return true;
+        } catch (NoSuchMethodException ignored) {
+            try {
+                type.getMethod(name, params);
+                return true;
+            } catch (NoSuchMethodException ignored2) {
+                return false;
+            }
+        }
     }
 }

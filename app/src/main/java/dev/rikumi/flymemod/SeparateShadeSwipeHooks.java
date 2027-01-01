@@ -65,7 +65,8 @@ final class SeparateShadeSwipeHooks {
         backdrop = new SeparateShadeSwipeBackdrop(loader);
         backdrop.setFrameRequester(() -> { if (state != null) requestRender(state); });
         notificationBackground = loader.loadClass("com.android.systemui.statusbar.notification.row.NotificationBackgroundView");
-        notificationAlphaChanged = notificationBackground.getDeclaredMethod("onFlymeAlphaChanged", View.class);
+        notificationAlphaChanged = StepOsCompat.declaredMethod(notificationBackground,
+                "onFlymeAlphaChanged", "onStepOSAlphaChanged", View.class);
         loader.loadClass(CENTER).getDeclaredMethod("shouldHideBlurForControlCenter");
         pagesType = loader.loadClass("com.flyme.systemui.controlcenter.qs.PagedUnifiedTileLayout");
         currentPage = field(pagesType, "mCurrentPage"); pagesPager = field(pagesType, "mViewPager");

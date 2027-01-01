@@ -55,6 +55,7 @@ final class StackedRecentsHooks {
     private final Class<?> surfacePropertiesType, transformParamsType, remoteAnimationTargetType, builderProxyType;
     private final Class<?> pendingType, pageScrollLogic;
     private final Method pageScrolls, addPendingAnimator, addPendingEnd;
+    private final String updatePageOffsetsVendorMethod;
 
     StackedRecentsHooks(ClassLoader loader, Consumer<Context> settings, BooleanSupplier enabled,
             BiConsumer<String, Throwable> log) throws ReflectiveOperationException {
@@ -78,7 +79,8 @@ final class StackedRecentsHooks {
         resetPageOffsetY = taskType.getDeclaredMethod("setTaskOffsetTranslationY", float.class);
         resetPageOffsetX.setAccessible(true); resetPageOffsetY.setAccessible(true);
         recents.getDeclaredMethod("updatePageOffsets");
-        recents.getDeclaredMethod("updatePageOffsetsForFlyme");
+        updatePageOffsetsVendorMethod = StepOsCompat.declaredMethod(recents,
+                "updatePageOffsetsForFlyme", "updatePageOffsetsForStepOS").getName();
         pendingAnimations = field(loader.loadClass("com.android.launcher3.anim.AnimatedPropertySetter"), "mAnim");
         pendingType = loader.loadClass("com.android.launcher3.anim.PendingAnimation");
         pageScrollLogic = loader.loadClass("com.android.launcher3.PagedView$ComputePageScrollsLogic");
@@ -161,7 +163,7 @@ final class StackedRecentsHooks {
             }
             return chain.proceed();
         }, launcherStateType);
-        for (String method : new String[]{"updatePageOffsets", "updatePageOffsetsForFlyme"}) {
+        for (String method : new String[]{"updatePageOffsets", updatePageOffsetsVendorMethod}) {
             installer.hook(RECENTS, method, chain -> {
                 View view = (View) chain.getThisObject();
                 return states.containsKey(view) && active(view) ? null : chain.proceed();
@@ -600,7 +602,7 @@ final class StackedRecentsHooks {
         deoptimizer.accept(taskType.getDeclaredMethod("applyScale"));
         deoptimizer.accept(loader.loadClass(RECENTS).getDeclaredMethod("resetTaskVisuals"));
         deoptimizer.accept(loader.loadClass(RECENTS).getDeclaredMethod("updatePageOffsets"));
-        deoptimizer.accept(loader.loadClass(RECENTS).getDeclaredMethod("updatePageOffsetsForFlyme"));
+        deoptimizer.accept(loader.loadClass(RECENTS).getDeclaredMethod(updatePageOffsetsVendorMethod));
         for (Method method : loader.loadClass(RECENTS).getDeclaredMethods()) {
             if (method.getName().equals("createTaskDismissAnimation")) deoptimizer.accept(method);
         }
@@ -645,8 +647,12 @@ final class StackedRecentsHooks {
         deoptimizer.accept(ViewGroup.class.getDeclaredMethod("dispatchDraw", Canvas.class));
 
         try {
-            Class<?> visibility = loader.loadClass(RECENTS + "$$ExternalSyntheticLambda46");
-            deoptimizer.accept(visibility.getDeclaredMethod("accept", Object.class, Object.class));
+            Method accept = RecentsGestureJankHooks.findVisibilityBridgeAccept(loader, loader.loadClass(RECENTS));
+            if (accept != null) {
+                deoptimizer.accept(accept);
+            } else {
+                log.accept("Cannot locate recent-thumbnail visibility bridge", null);
+            }
         } catch (ReflectiveOperationException error) {
             log.accept("Cannot deoptimize recent-thumbnail visibility bridge", error);
         }

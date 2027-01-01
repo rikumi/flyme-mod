@@ -42,6 +42,7 @@ final class LauncherIconEditHooks {
     private final Field title, description, bitmap, user, itemType, iconPixels, bitmapFlags, bitmapColor;
     private final Method component, bitmapOf, cloneItem;
     private volatile Context context;
+    private final String populateAndShowRowsMethod;
     private volatile SharedPreferences edits;
     private boolean lastEnabled;
     private ContentObserver observer;
@@ -57,13 +58,19 @@ final class LauncherIconEditHooks {
         description = info.getField("contentDescription");
         user = info.getField("user"); itemType = info.getField("itemType"); bitmap = item.getField("bitmap");
         component = info.getMethod("getTargetComponent");
-        cloneItem = item.getMethod("clone");
+        Method cloneMethod = null;
+        try {
+            cloneMethod = item.getMethod("clone");
+        } catch (NoSuchMethodException ignored) {
+        }
+        cloneItem = cloneMethod;
         item.getMethod("newIcon", Context.class, int.class);
         Class<?> bitmapInfo = loader.loadClass("com.android.launcher3.icons.BitmapInfo");
         bitmapOf = bitmapInfo.getMethod("of", Bitmap.class, int.class);
         iconPixels = bitmapInfo.getField("icon"); bitmapFlags = bitmapInfo.getField("flags"); bitmapColor = bitmapInfo.getField("color");
-        loader.loadClass(POPUP).getDeclaredMethod("populateAndShowRowsFlyme",
-                loader.loadClass("com.android.launcher3.Launcher"), loader.loadClass(BUBBLE), int.class);
+        populateAndShowRowsMethod = StepOsCompat.declaredMethod(loader.loadClass(POPUP),
+                "populateAndShowRowsFlyme", "populateAndShowRowsStepOS",
+                loader.loadClass("com.android.launcher3.Launcher"), loader.loadClass(BUBBLE), int.class).getName();
         loader.loadClass(CONTAINER).getDeclaredMethod("setShortcuts", LayoutInflater.class, List.class, boolean.class);
     }
 
@@ -109,7 +116,7 @@ final class LauncherIconEditHooks {
             }
             return chain.proceed();
         });
-        installer.hook(POPUP, "populateAndShowRowsFlyme", chain -> {
+        installer.hook(POPUP, populateAndShowRowsMethod, chain -> {
             View view = (View) chain.getArg(1);
             settings.accept(view.getContext());
             if (!enabled.getAsBoolean() || !editable(view.getTag())) return chain.proceed();
@@ -132,7 +139,7 @@ final class LauncherIconEditHooks {
                 try {
                     LauncherIconEditor.Edit edit = read(item);
                     if (edit != null && edit.title() != null) {
-                        copy = cloneItem.invoke(item);
+                        copy = cloneItemInfo(item);
                         title.set(copy, edit.title()); description.set(copy, edit.title());
                     }
                 } catch (Exception error) {
@@ -149,7 +156,7 @@ final class LauncherIconEditHooks {
             if (!enabled.getAsBoolean() || !editable(item)) return chain.proceed();
             Object custom = customBitmap(item, bitmap.get(item));
             if (custom == null) return chain.proceed();
-            Object copy = cloneItem.invoke(item);
+            Object copy = cloneItemInfo(item);
             bitmap.set(copy, custom);
 
             return chain.proceedWith(copy);
@@ -172,6 +179,11 @@ final class LauncherIconEditHooks {
                 "setDrawable", loader.loadClass("com.android.launcher3.folder.PreviewItemDrawingParams"),
                 loader.loadClass("com.android.launcher3.model.data.ItemInfo")));
         log.accept("Flyme launcher icon/name editing hooks registered", null);
+    }
+
+    private Object cloneItemInfo(Object item) throws ReflectiveOperationException {
+        if (cloneItem != null) return cloneItem.invoke(item);
+        return item.getClass().getMethod("clone").invoke(item);
     }
 
     private boolean editable(Object item) {

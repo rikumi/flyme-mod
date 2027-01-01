@@ -37,6 +37,7 @@ final class SecondaryExpansionHooks {
     private final Method pageAt, pageCount;
     private final Class<?> notificationPanelClass, connectivityViewClass;
     private int idFullPanel = -1, idMiniPanel = -1, idConnectivitySlider = -1, idSliderWrapper = -1;
+    private int idWifiContainer = -1, idBluetoothContainer = -1;
     private Consumer<Object> claimVisuals = ignored -> {};
     private Runnable onRenderListener;
     void setOnRenderListener(Runnable listener) { onRenderListener = listener; }
@@ -370,9 +371,18 @@ final class SecondaryExpansionHooks {
 
     private boolean isConnectivityContent(View child) {
         if (connectivityViewClass == null) return true;
-        if (!(child instanceof ViewGroup cell)) return false;
-        View content = primaryTileView(cell);
-        return content != null && connectivityViewClass.isInstance(content) && content.getVisibility() == View.VISIBLE;
+        return hasVisibleDescendant(child, connectivityViewClass, 3);
+    }
+
+    private static boolean hasVisibleDescendant(View view, Class<?> target, int maxDepth) {
+        if (view == null || view.getVisibility() != View.VISIBLE) return false;
+        if (target.isInstance(view)) return true;
+        if (maxDepth <= 0 || !(view instanceof ViewGroup group)) return false;
+        int count = group.getChildCount();
+        for (int i = 0; i < count; i++) {
+            if (hasVisibleDescendant(group.getChildAt(i), target, maxDepth - 1)) return true;
+        }
+        return false;
     }
 
     private static View primaryTileView(ViewGroup cell) {
@@ -425,10 +435,12 @@ final class SecondaryExpansionHooks {
     private void ensureIds(View view) {
         if (idFullPanel >= 0) return;
         android.content.res.Resources res = view.getResources();
-        idFullPanel = res.getIdentifier("mz_quick_settings_panel", "id", "com.android.systemui");
-        idMiniPanel = res.getIdentifier("mz_quick_settings_panel_mini", "id", "com.android.systemui");
+        idFullPanel = StepOsCompat.resolveId(res, "mz_quick_settings_panel", "id", "com.android.systemui");
+        idMiniPanel = StepOsCompat.resolveId(res, "mz_quick_settings_panel_mini", "id", "com.android.systemui");
         idConnectivitySlider = res.getIdentifier("connectivity_slider_wrapper", "id", "com.android.systemui");
         idSliderWrapper = res.getIdentifier("slider_wrapper", "id", "com.android.systemui");
+        idWifiContainer = res.getIdentifier("wifi_container", "id", "com.android.systemui");
+        idBluetoothContainer = res.getIdentifier("bluetooth_container", "id", "com.android.systemui");
     }
 
     private boolean geometryEnabled(Panels state) throws ReflectiveOperationException {
@@ -531,6 +543,9 @@ final class SecondaryExpansionHooks {
         ViewGroup collapsedRow = collapsed[miniCards.length] instanceof ViewGroup vg && vg.getVisibility() == View.VISIBLE ? vg : null;
         state.matchedRowTiles.clear();
         View screenRoot = state.full.getRootView();
+        View miniWifi = findVisibleSubCard(collapsed[0], idWifiContainer);
+        View miniBt = findVisibleSubCard(collapsed[0], idBluetoothContainer);
+        boolean matchedWifi = false, matchedBt = false;
 
         int count = state.active && state.fraction <= 0f ? 0 : ((Number) pageCount.invoke(layout)).intValue();
         for (int page = 0; page < count; page++) {
@@ -549,6 +564,14 @@ final class SecondaryExpansionHooks {
                             && sameBounds(child, collapsed[card], screenRoot)) {
                         fixed = true;
                         matched[card] = true;
+                    } else if (isWifiSpec(itemSpec) && miniWifi != null
+                            && sameBounds(child, miniWifi, screenRoot)) {
+                        fixed = true;
+                        matchedWifi = true;
+                    } else if (isBluetoothSpec(itemSpec) && miniBt != null
+                            && sameBounds(child, miniBt, screenRoot)) {
+                        fixed = true;
+                        matchedBt = true;
                     } else if (collapsedRow != null && itemSpec != null) {
                         View miniTile = findMatchingRowTile(collapsedRow, child, itemSpec, screenRoot);
                         if (miniTile != null) {
@@ -579,6 +602,29 @@ final class SecondaryExpansionHooks {
             state.mini.setAlpha(1f);
             state.mini.setVisibility(state.fraction < .43f ? View.VISIBLE : View.INVISIBLE);
             for (int i = 0; i < collapsed.length; i++) if (collapsed[i] != null) {
+                if (i == 0 && !matched[0] && (matchedWifi || matchedBt)) {
+                    boolean bothMatched = (miniWifi == null || matchedWifi) && (miniBt == null || matchedBt);
+                    restorePivot(collapsed[0]);
+                    collapsed[0].setScaleX(1f);
+                    collapsed[0].setScaleY(1f);
+                    if (bothMatched) {
+                        restoreSplitSubCard(miniWifi);
+                        restoreSplitSubCard(miniBt);
+                        float alpha = state.fraction > 0f ? 0f : 1f;
+                        collapsed[0].setAlpha(alpha);
+                        collapsed[0].setVisibility(alpha > 0f ? View.VISIBLE : View.INVISIBLE);
+                    } else {
+                        collapsed[0].setAlpha(1f);
+                        collapsed[0].setVisibility(View.VISIBLE);
+                        applySplitSubCard(miniWifi, matchedWifi, state, miniFade, transitioning);
+                        applySplitSubCard(miniBt, matchedBt, state, miniFade, transitioning);
+                    }
+                    continue;
+                }
+                if (i == 0) {
+                    restoreSplitSubCard(miniWifi);
+                    restoreSplitSubCard(miniBt);
+                }
                 if (i == miniCards.length && collapsed[i] instanceof ViewGroup rowGroup && !state.matchedRowTiles.isEmpty()) {
                     restorePivot(rowGroup);
                     rowGroup.setScaleX(1f);
@@ -612,6 +658,10 @@ final class SecondaryExpansionHooks {
             state.full.setAlpha(fullFade); state.full.setVisibility(fullFade > 0f ? View.VISIBLE : View.INVISIBLE);
             state.mini.setAlpha(miniFade); state.mini.setVisibility(miniFade > 0f ? View.VISIBLE : View.INVISIBLE);
             for (int i = 0; i < collapsed.length; i++) if (collapsed[i] != null) {
+                if (i == 0) {
+                    restoreSplitSubCard(miniWifi);
+                    restoreSplitSubCard(miniBt);
+                }
                 if (i == miniCards.length && collapsed[i] instanceof ViewGroup rowGroup) {
                     restoreRowChildren(rowGroup);
                 }
@@ -730,6 +780,40 @@ final class SecondaryExpansionHooks {
             tile.setScaleX(1f);
             tile.setScaleY(1f);
         }
+    }
+
+    private static View findVisibleSubCard(View root, int id) {
+        if (root == null || id <= 0) return null;
+        View v = root.findViewById(id);
+        return v != null && v.getVisibility() == View.VISIBLE && v.getWidth() > 0 && v.getHeight() > 0 ? v : null;
+    }
+
+    private void applySplitSubCard(View sub, boolean matched, Panels state, float miniFade, boolean transitioning) {
+        if (sub == null) return;
+        float alpha = matched ? (state.fraction > 0f ? 0f : 1f) : miniFade;
+        sub.setAlpha(alpha);
+        sub.setVisibility(alpha > 0f ? View.VISIBLE : View.INVISIBLE);
+        float scale = matched ? 1f : .85f + .15f * miniFade;
+        applyRowPivot(sub, sub, state.mini, transitioning && !matched && miniFade < 1f, state);
+        sub.setScaleX(scale);
+        sub.setScaleY(scale);
+    }
+
+    private void restoreSplitSubCard(View sub) {
+        if (sub == null) return;
+        restorePivot(sub);
+        if (sub.getAlpha() != 1f) sub.setAlpha(1f);
+        if (sub.getVisibility() == View.INVISIBLE) sub.setVisibility(View.VISIBLE);
+        if (sub.getScaleX() != 1f) sub.setScaleX(1f);
+        if (sub.getScaleY() != 1f) sub.setScaleY(1f);
+    }
+
+    private static boolean isWifiSpec(String spec) {
+        return "wifi".equals(spec) || "internet".equals(spec);
+    }
+
+    private static boolean isBluetoothSpec(String spec) {
+        return "bt".equals(spec);
     }
 
     private static int cardIndex(String spec) {

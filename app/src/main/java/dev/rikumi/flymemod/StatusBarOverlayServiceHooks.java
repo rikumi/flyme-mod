@@ -99,8 +99,9 @@ final class StatusBarOverlayServiceHooks {
         attrs = field(win, "mAttrs"); uid = field(win, "mOwnerUid");
         animator = field(win, "mWinAnimator"); visibility = field(win, "mViewVisibility");
         shown = field(animator.getType(), "mSurfaceShown"); serviceField = field(win, "mWmService");
-        frame = win.getDeclaredMethod("getFrame"); display = win.getDeclaredMethod("getDisplayId");
-        visible = win.getDeclaredMethod("isVisible");
+        frame = win.getDeclaredMethod("getFrame"); frame.setAccessible(true);
+        display = win.getDeclaredMethod("getDisplayId"); display.setAccessible(true);
+        visible = win.getDeclaredMethod("isVisible"); visible.setAccessible(true);
         for (String name : new String[]{"setFrames", "setViewVisibility", "onSurfaceShownChanged",
                 "show", "hide", "onDisplayChanged", "removeImmediately"}) {
             for (Method method : win.getDeclaredMethods()) {

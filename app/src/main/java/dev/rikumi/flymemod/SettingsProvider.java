@@ -11,9 +11,11 @@ import android.os.Process;
 
 public final class SettingsProvider extends ContentProvider {
     private static final String[] QUERY_PACKAGES = {
-            "com.android.systemui", "com.meizu.flyme.launcher", "com.android.settings",
-            "com.meizu.mstore", "com.meizu.flyme.weather", "com.android.packageinstaller",
-            "com.meizu.media.camera", "com.flyme.systemuieditor"
+            "com.android.systemui", "com.meizu.flyme.launcher", "com.android.launcher3",
+            "com.android.settings", "com.meizu.mstore", "com.stepos.appstore",
+            "com.meizu.flyme.weather", "com.stepos.weather", "com.android.packageinstaller",
+            "com.meizu.media.camera", "com.stepos.media.camera",
+            "com.flyme.systemuieditor", "com.stepos.systemuieditor"
     };
     private static volatile String cachedWeatherTemp;
     private static volatile int cachedWeatherGlyph = LockscreenWeatherSupport.WeatherGlyphDrawable.SUN;
@@ -110,7 +112,8 @@ public final class SettingsProvider extends ContentProvider {
         if (!getLegacyHidden && !completeMigration && !getHidden && !addHidden && !reorderHidden && !unhide && !hideMenu) {
             return super.call(method, arg, extras);
         }
-        if (!isPackageUid(Binder.getCallingUid(), "com.meizu.flyme.launcher", false))
+        if (!isPackageUid(Binder.getCallingUid(), "com.meizu.flyme.launcher", false)
+                && !isPackageUid(Binder.getCallingUid(), "com.android.launcher3", false))
             throw new SecurityException("Only the launcher may manage hidden applications");
         SharedPreferences prefs = ModuleSettings.preferences(getContext());
         if (getLegacyHidden) {
@@ -361,6 +364,8 @@ public final class SettingsProvider extends ContentProvider {
         columns.add(ModuleSettings.NOTIFICATION_EXPERIMENTAL_LIQUID_GLASS);
         columns.add(ModuleSettings.NOTIFICATION_BLUR_ENABLED);
         columns.add(ModuleSettings.NOTIFICATION_BLUR_RADIUS);
+        columns.add(ModuleSettings.LOCKSCREEN_DISABLE_STEPOS_LIGHTING);
+        columns.add(ModuleSettings.STEPOS_MBACK_SUPPORT);
         MatrixCursor cursor = new MatrixCursor(columns.toArray(new String[0]));
         java.util.List<Object> values = new java.util.ArrayList<>(java.util.Arrays.asList(new Object[]{prefs.getBoolean(ModuleSettings.SCALE, false) ? 1 : 0,
                 prefs.getBoolean(ModuleSettings.LIGHT, false) ? 1 : 0,
@@ -608,6 +613,8 @@ public final class SettingsProvider extends ContentProvider {
         values.add(prefs.getBoolean(ModuleSettings.NOTIFICATION_EXPERIMENTAL_LIQUID_GLASS, false) ? 1 : 0);
         values.add(prefs.getBoolean(ModuleSettings.NOTIFICATION_BLUR_ENABLED, false) ? 1 : 0);
         values.add(prefs.getInt(ModuleSettings.NOTIFICATION_BLUR_RADIUS, ModuleSettings.NOTIFICATION_BLUR_DEFAULT));
+        values.add(prefs.getBoolean(ModuleSettings.LOCKSCREEN_DISABLE_STEPOS_LIGHTING, false) ? 1 : 0);
+        values.add(prefs.getBoolean(ModuleSettings.STEPOS_MBACK_SUPPORT, false) ? 1 : 0);
         cursor.addRow(values);
         return cursor;
     }

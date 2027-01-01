@@ -1,7 +1,9 @@
 package dev.rikumi.flymemod;
 
+import java.lang.reflect.Constructor;
 import java.lang.reflect.Method;
 import java.util.List;
+import java.util.function.BiConsumer;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 
@@ -14,6 +16,33 @@ final class RecentsGestureJankHooks {
     private final Method update, loadVisible, accept;
     private final ThreadLocal<Request> current = new ThreadLocal<>();
 
+    static Method findVisibilityBridgeAccept(ClassLoader loader, Class<?> recents)
+            throws ReflectiveOperationException {
+        for (int i = 0; i <= 120; i++) {
+            Class<?> candidate;
+            try {
+                candidate = loader.loadClass(RECENTS + "$$ExternalSyntheticLambda" + i);
+            } catch (ClassNotFoundException ignored) {
+                continue;
+            }
+            if (!BiConsumer.class.isAssignableFrom(candidate)) continue;
+            for (Constructor<?> ctor : candidate.getDeclaredConstructors()) {
+                Class<?>[] p = ctor.getParameterTypes();
+                if (p.length == 7
+                        && p[0] == recents
+                        && p[1] == int.class
+                        && p[2] == int.class
+                        && p[3] == int.class
+                        && p[4] == int.class
+                        && p[5] == List.class
+                        && p[6] == int.class) {
+                    return candidate.getDeclaredMethod("accept", Object.class, Object.class);
+                }
+            }
+        }
+        return null;
+    }
+
     RecentsGestureJankHooks(ClassLoader loader, BooleanSupplier enabled) throws ReflectiveOperationException {
         this.enabled = enabled;
         taskType = loader.loadClass(TASK);
@@ -21,8 +50,7 @@ final class RecentsGestureJankHooks {
         update = recents.getDeclaredMethod(UPDATE, int.class, int.class, int.class, int.class,
                 List.class, int.class, Integer.class, taskType);
         loadVisible = recents.getDeclaredMethod("loadVisibleTaskData", int.class);
-        accept = loader.loadClass(RECENTS + "$$ExternalSyntheticLambda46")
-                .getDeclaredMethod("accept", Object.class, Object.class);
+        accept = findVisibilityBridgeAccept(loader, recents);
         taskType.getDeclaredMethod("onTaskListVisibilityChanged", boolean.class, int.class);
     }
 
@@ -67,7 +95,7 @@ final class RecentsGestureJankHooks {
         }, boolean.class, int.class);
         deoptimize.accept(update);
         deoptimize.accept(loadVisible);
-        deoptimize.accept(accept);
+        if (accept != null) deoptimize.accept(accept);
     }
 
     private static final class Request {

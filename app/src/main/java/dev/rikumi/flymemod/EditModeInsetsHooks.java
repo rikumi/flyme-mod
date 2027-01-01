@@ -30,6 +30,7 @@ final class EditModeInsetsHooks {
     private final Class<?> containerClass, customizerClass, shadeInteractorClass;
     private final Field panelFooterField, customizerContainerField, customizerNavHeightField;
     private final Method dependencyGet, isClassicsMode, flowGetValue;
+    private final String editGridUpdateMethod;
     private final Set<View> boundFooters = Collections.newSetFromMap(new WeakHashMap<>());
     private final Set<View> boundCustomizers = Collections.newSetFromMap(new WeakHashMap<>());
     private final Set<View> modifiedGrids = Collections.newSetFromMap(new WeakHashMap<>());
@@ -49,7 +50,8 @@ final class EditModeInsetsHooks {
         customizerContainerField = customizerClass.getField("mTileEditContainer");
         customizerNavHeightField = customizerClass.getField("mNavigationBarBottomHeight");
         loader.loadClass(FOOTER).getDeclaredMethod("onAttachedToWindow");
-        loader.loadClass(EDIT_GRID).getDeclaredMethod("updateResourceInternal");
+        editGridUpdateMethod = StepOsCompat.declaredMethod(
+                loader.loadClass(EDIT_GRID), "updateResourceInternal", "updateResource").getName();
     }
 
     private boolean isCombinedMode() {
@@ -129,7 +131,7 @@ final class EditModeInsetsHooks {
             applyCustomizerPadding((View) chain.getThisObject(), null, -1);
             return result;
         });
-        installer.hook(EDIT_GRID, "updateResourceInternal", chain -> {
+        installer.hook(EDIT_GRID, editGridUpdateMethod, chain -> {
             Object result = chain.proceed();
             View grid = (View) chain.getThisObject();
             View customizer = findAncestor(grid, customizerClass);

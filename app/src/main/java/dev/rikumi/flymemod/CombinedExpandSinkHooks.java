@@ -45,7 +45,7 @@ final class CombinedExpandSinkHooks implements MergedShadeTranslation.SinkProvid
         componentClass = loader.loadClass("com.flyme.systemui.qs.dagger.MzQsFragmentComponent");
         rootField = field(implClass, "mRootView");
         headerField = field(implClass, "mHeader");
-        containerField = field(implClass, "mMzQSContainer");
+        containerField = StepOsCompat.declaredField(implClass, "mMzQSContainer", "mStepOSQSContainer");
         shadeField = field(implClass, "mShadeInteractor");
         editingField = optionalField(implClass, "mIsQSEditing");
         isClassicsMode = loader.loadClass("com.android.systemui.shade.domain.interactor.ShadeInteractor")

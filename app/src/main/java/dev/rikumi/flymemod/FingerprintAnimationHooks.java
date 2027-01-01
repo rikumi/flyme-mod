@@ -31,7 +31,7 @@ final class FingerprintAnimationHooks {
             }
             deoptimize.accept(view.getDeclaredMethod(show));
             if (suffix.isEmpty()) continue;
-            Field ripple = view.getField("mFlymeFpAuthAnimView" + suffix);
+            Field ripple = StepOsCompat.field(view, "mFlymeFpAuthAnimView" + suffix, "mStepOSFpAuthAnimView" + suffix);
             installer.hook(VIEW, show, chain -> {
                 if (!enabled.getAsBoolean()) return chain.proceed();
                 View effect = (View) ripple.get(chain.getThisObject());

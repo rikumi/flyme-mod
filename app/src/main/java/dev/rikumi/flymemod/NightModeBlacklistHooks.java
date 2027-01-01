@@ -27,7 +27,33 @@ final class NightModeBlacklistHooks {
 
     void install(ClassLoader loader, SignalHooks.Installer installer, Consumer<Method> deoptimize,
                  BiConsumer<String, Throwable> log) throws ReflectiveOperationException {
-        Class<?> type = Class.forName(TYPE, false, loader);
+        Class<?> type = StepOsCompat.tryLoadClass(loader, TYPE);
+        if (type == null) {
+            Class<?> stepOsType = StepOsCompat.tryLoadClass(loader,
+                    "android.content.res.stepostheme.StepOSDarkModeExtImpl");
+            if (stepOsType == null) throw new ClassNotFoundException(TYPE);
+            Method shouldApply = stepOsType.getDeclaredMethod("shouldApplyDarkMode", String.class);
+            Method currentApp = Class.forName("android.app.ActivityThread", false, loader)
+                    .getMethod("currentApplication");
+            installer.hook(stepOsType.getName(), shouldApply.getName(), chain -> {
+                if (!enabled() && !whitelist()) return chain.proceed();
+                String pkg = (String) chain.getArg(0);
+                if (pkg == null || pkg.isEmpty()) return chain.proceed();
+                try {
+                    Application app = (Application) currentApp.invoke(null);
+                    if (app != null && whitelist()) {
+                        String selected = Settings.Global.getString(app.getContentResolver(), NightModeWhitelistPolicy.KEY);
+                        return NightModeWhitelistPolicy.contains(selected, pkg);
+                    }
+                    if (app != null && enabled()) {
+                        String black = Settings.Global.getString(app.getContentResolver(), "stepos_night_mode_black_list");
+                        if (NightModeWhitelistPolicy.contains(black, pkg)) return false;
+                    }
+                } catch (Throwable ignored) {}
+                return chain.proceed();
+            }, String.class);
+            return;
+        }
         Field application = type.getDeclaredField("mApplication"); application.setAccessible(true);
         Method refresh = type.getDeclaredMethod("onBlackListChanged"); refresh.setAccessible(true);
         Field mode = type.getDeclaredField("mMzNightModeUseOf"); mode.setAccessible(true);

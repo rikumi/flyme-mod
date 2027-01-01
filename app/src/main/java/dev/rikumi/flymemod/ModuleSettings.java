@@ -297,6 +297,8 @@ public final class ModuleSettings {
     public static final String COMBINED_PULL_ANIMATION = "combined_control_center_pull_animation";
     public static final String SCALE = "operation_area_scale";
     public static final String TILES_CONTOUR = "coloros_control_center_contour";
+    public static final String LOCKSCREEN_DISABLE_STEPOS_LIGHTING = "lockscreen_disable_stepos_lighting";
+    public static final String STEPOS_MBACK_SUPPORT = "stepos_mback_support";
     public static final String EXPERIMENTAL_LIQUID_GLASS = "experimental_liquid_glass";
     public static final String NOTIFICATION_EXPERIMENTAL_LIQUID_GLASS = "notification_experimental_liquid_glass";
     public static final String CONTOUR_STYLE = "global_contour_style";

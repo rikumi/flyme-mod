@@ -32,6 +32,7 @@ final class RowRevealHooks {
     // One time-driven content transition; native geometry and blur remain independent.
     private static final float ROW_DELAY = .11f;
     private static final float MAX_ROW_DELAY = .30f;
+    private final ClassLoader loader;
     private final Consumer<Context> settings;
     private final BiConsumer<String, Throwable> log;
     private final BooleanSupplier enabled;
@@ -66,6 +67,7 @@ final class RowRevealHooks {
 
     RowRevealHooks(ClassLoader loader, Consumer<Context> settings, BooleanSupplier enabled, BiConsumer<String, Throwable> log)
             throws ReflectiveOperationException {
+        this.loader = loader;
         Class<?> center = loader.loadClass(CENTER);
         Class<?> shade = loader.loadClass(SHADE);
         centerTracking = field(center, "mTracking"); centerClosed = field(center, "mCenterClosedOnDown");
@@ -89,8 +91,8 @@ final class RowRevealHooks {
         Class<?> qs = loader.loadClass(QS);
         combinedHeader = field(qs, "mHeader");
         combinedStatusBar = field(qs, "mQSStatusBar");
-        fullController = field(qs, "mMzQSPanelController");
-        miniController = field(qs, "mMzQQSPanelController");
+        fullController = StepOsCompat.declaredField(qs, "mMzQSPanelController", "mStepOSQSPanelController");
+        miniController = StepOsCompat.declaredField(qs, "mMzQQSPanelController", "mStepOSQQSPanelController");
         controllerView = field(loader.loadClass(PANEL_CONTROLLER), "mView");
         nativeScale = field(loader.loadClass(PANEL_CONTROLLER), "mQSScale");
         Class<?> miniPanel = loader.loadClass("com.flyme.systemui.controlcenter.phone.MzQQSPanel");
@@ -117,7 +119,6 @@ final class RowRevealHooks {
             }
             return chain.proceed();
         });
-        ClassLoader loader = panelAlpha.getDeclaringClass().getClassLoader();
         for (String name : new String[]{SHADE, "com.android.systemui.shade.ShadeControllerImpl"}) {
             for (Method method : loader.loadClass(name).getDeclaredMethods()) {
                 String methodName = method.getName();
@@ -130,15 +131,17 @@ final class RowRevealHooks {
         deoptimize.accept(centerCollapseTranslation);
         deoptimize.accept(panelAlpha);
         for (String callback : new String[]{QS + "$2", QS + "$3"}) {
-            for (Method method : panelAlpha.getDeclaringClass().getClassLoader().loadClass(callback).getDeclaredMethods()) {
-                if (method.getName().equals("onAnimationUpdate") || method.getName().equals("onAnimationEnd"))
-                    deoptimize.accept(method);
-            }
+            try {
+                for (Method method : loader.loadClass(callback).getDeclaredMethods()) {
+                    if (method.getName().equals("onAnimationUpdate") || method.getName().equals("onAnimationEnd"))
+                        deoptimize.accept(method);
+                }
+            } catch (ClassNotFoundException ignored) {}
         }
         deoptimize.accept(combinedHeader.getDeclaringClass().getDeclaredMethod("setQsAlpha", float.class));
         for (String callback : new String[]{CENTER + "$7", CENTER + "$8"}) {
             try {
-                for (Method method : centerAlpha.getDeclaringClass().getClassLoader().loadClass(callback).getDeclaredMethods())
+                for (Method method : loader.loadClass(callback).getDeclaredMethods())
                     if (method.getName().equals("onAnimationUpdate") || method.getName().equals("onAnimationEnd"))
                         deoptimize.accept(method);
             } catch (ClassNotFoundException error) {
@@ -969,7 +972,7 @@ final class RowRevealHooks {
             View page = root;
             for (View current = view; current != root && current != null;
                  current = current.getParent() instanceof View p ? p : null) {
-                if (current.getClass().getName().equals("com.flyme.systemui.controlcenter.qs.UnifiedTileLayout")) {
+                if (StepOsCompat.matchesClass(current, "com.flyme.systemui.controlcenter.qs.UnifiedTileLayout")) {
                     page = current;
                     break;
                 }

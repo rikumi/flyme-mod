@@ -173,10 +173,19 @@ final class LauncherHiddenAppsHooks {
                 hiddenFolder.isHiddenFolder(chain.getThisObject()) ? null : chain.proceed(), View.class, boolean.class);
         installer.hook(FOLDER, "replaceFolderWithFinalItem", chain ->
                 hiddenFolder.isHiddenFolder(chain.getThisObject()) ? null : chain.proceed());
-        installer.hook(FOLDER, "replaceFolderWithFinalItem", chain ->
-                hiddenFolder.isHiddenFolder(chain.getThisObject()) ? null : chain.proceed(), boolean.class);
-        installer.hook(FOLDER, "replaceFolderWithFinalItemMz", chain ->
-                hiddenFolder.isHiddenFolder(chain.getThisObject()) ? null : chain.proceed());
+        try {
+            folderClass.getDeclaredMethod("replaceFolderWithFinalItem", boolean.class);
+            installer.hook(FOLDER, "replaceFolderWithFinalItem", chain ->
+                    hiddenFolder.isHiddenFolder(chain.getThisObject()) ? null : chain.proceed(), boolean.class);
+        } catch (NoSuchMethodException ignored) {
+        }
+        try {
+            Method replaceVendor = StepOsCompat.declaredMethod(folderClass,
+                    "replaceFolderWithFinalItemMz", "replaceFolderWithFinalItemStepOS");
+            installer.hook(FOLDER, replaceVendor.getName(), chain ->
+                    hiddenFolder.isHiddenFolder(chain.getThisObject()) ? null : chain.proceed());
+        } catch (NoSuchMethodException ignored) {
+        }
         installer.hook(FOLDER, "completeDragExit", chain ->
                 hiddenFolder.isHiddenFolder(chain.getThisObject()) ? null : chain.proceed());
         installer.hook(FLYME_FOLDER, "completeDragExit", chain ->
@@ -233,7 +242,9 @@ final class LauncherHiddenAppsHooks {
             }
             return null;
         }, boolean.class);
-        installer.hook(FOLDER, "updateItemLocationsInDatabaseBatchMz", chain -> {
+        Method updateBatchVendor = StepOsCompat.declaredMethod(folderClass,
+                "updateItemLocationsInDatabaseBatchMz", "updateItemLocationsInDatabaseBatchStepOS", boolean.class);
+        installer.hook(FOLDER, updateBatchVendor.getName(), chain -> {
             if (!hiddenFolder.isHiddenFolder(chain.getThisObject())) return chain.proceed();
             if (!Boolean.TRUE.equals(chain.getArg(0))) {
                 hiddenFolder.persistOrder((ViewGroup) chain.getThisObject());
@@ -265,7 +276,7 @@ final class LauncherHiddenAppsHooks {
         }, int.class, int.class);
         deoptimize.accept(folderClass.getDeclaredMethod("onDrop", dragObjectClass, dragOptionsClass));
         deoptimize.accept(folderClass.getDeclaredMethod("onDropCompleted", View.class, dragObjectClass, boolean.class));
-        deoptimize.accept(folderClass.getDeclaredMethod("updateItemLocationsInDatabaseBatchMz", boolean.class));
+        deoptimize.accept(updateBatchVendor);
         deoptimize.accept(dragControllerClass.getDeclaredMethod("checkTouchMove", int.class, int.class));
         deoptimize.accept(dragControllerClass.getDeclaredMethod("onDriverDragEnd", float.class, float.class));
 
@@ -276,7 +287,8 @@ final class LauncherHiddenAppsHooks {
         Method closeAll = loader.loadClass("com.android.launcher3.AbstractFloatingView")
                 .getMethod("closeAllOpenViews", activityContextClass);
         Method getOpenPopup = loader.loadClass(POPUP).getMethod("getOpen", Context.class);
-        Method populate = loader.loadClass(POPUP).getDeclaredMethod("populateAndShowRowsFlyme", launcher, bubble, int.class);
+        Method populate = StepOsCompat.declaredMethod(loader.loadClass(POPUP),
+                "populateAndShowRowsFlyme", "populateAndShowRowsStepOS", launcher, bubble, int.class);
         Class<?> containerClass = loader.loadClass(CONTAINER);
         Method shortcuts = containerClass.getDeclaredMethod("setShortcuts", LayoutInflater.class, List.class, boolean.class);
         Method inflateShortcuts = containerClass.getDeclaredMethod("inflate", LayoutInflater.class, int.class, List.class, boolean.class);

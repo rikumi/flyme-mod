@@ -33,6 +33,7 @@ final class NotificationAppearanceHooks {
     // Flyme's native night-mode blur tint and opaque heads-up fallback.
     private static final int DARK_BLUR_COLOR = 0xB21A1A1A;
     private static final int DARK_SOLID_COLOR = 0xFF1A1A1A;
+    private final ClassLoader loader;
     private final Consumer<Context> settings;
     private final BooleanSupplier light, dark, corners, dismissBackground, blurEnabled, shadeBackdropShrunk;
     private final IntSupplier lightOpacity, darkOpacity, percent, blurRadius;
@@ -66,6 +67,7 @@ final class NotificationAppearanceHooks {
             IntSupplier lightOpacity, IntSupplier darkOpacity, BooleanSupplier dismissBackground, BooleanSupplier corners, IntSupplier percent,
             BooleanSupplier blurEnabled, IntSupplier blurRadius, BooleanSupplier shadeBackdropShrunk, TileCornerHooks tileCorners,
             BiConsumer<String, Throwable> log) throws ReflectiveOperationException {
+        this.loader=loader;
         this.settings=settings; this.light=light; this.dark=dark; this.lightOpacity=lightOpacity; this.darkOpacity=darkOpacity; this.corners=corners;
         this.dismissBackground=dismissBackground;
         this.percent=percent; this.blurEnabled=blurEnabled; this.blurRadius=blurRadius; this.shadeBackdropShrunk=shadeBackdropShrunk; this.tileCorners=tileCorners; this.log=log;
@@ -79,7 +81,7 @@ final class NotificationAppearanceHooks {
         clipRadius=rowClass.getField("mClipCornerRadius"); roundable=rowClass.getField("mRoundableState");
         maxRadius=loader.loadClass("com.android.systemui.statusbar.notification.RoundableState").getField("maxRadius");
         mediaRadius=mediaClass.getField("mClipCornerRadius");
-        pushBackground=rowClass.getField("mPushNotificationBg"); flymeBackground=rowClass.getField("mBackgroundFlyme");
+        pushBackground=rowClass.getField("mPushNotificationBg"); flymeBackground=StepOsCompat.field(rowClass,"mBackgroundFlyme","mBackgroundStepOS");
         nativeBackground=backgroundClass.getField("mBackground");
         rowBackground=rowClass.getMethod("setBackground"); mediaBackground=mediaClass.getMethod("setBackground");
         landscapeBackground=landscapeClass.getMethod("setBackground");
@@ -222,7 +224,7 @@ final class NotificationAppearanceHooks {
             return chain.proceed(args);
         },View.class,int.class,float.class,float.class,int.class,boolean.class,int.class);
         try {
-            Class<?> mzBlurClass = backgroundClass.getClassLoader().loadClass("com.flyme.systemui.utils.MzBlurUtils");
+            Class<?> mzBlurClass = loader.loadClass("com.flyme.systemui.utils.MzBlurUtils");
             for (Method method : mzBlurClass.getDeclaredMethods()) {
                 if (!method.getName().equals("setBackgroundBlurDrawable") || method.getParameterCount() != 10) continue;
                 installer.hook("com.flyme.systemui.utils.MzBlurUtils", "setBackgroundBlurDrawable", chain -> {
@@ -262,7 +264,7 @@ final class NotificationAppearanceHooks {
                 return chain.proceed(new Object[]{custom});
             }, int.class);
             try {
-                Class<?> collector = backgroundClass.getClassLoader().loadClass(
+                Class<?> collector = loader.loadClass(
                         "com.flyme.systemui.wallpaper.LockscreenWallpaperManager$setNotificationShadeWindowView$9$2");
                 for (Method m : collector.getDeclaredMethods()) deoptimize.accept(m);
             } catch (ClassNotFoundException ignored) {}

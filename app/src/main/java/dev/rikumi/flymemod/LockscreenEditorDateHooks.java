@@ -516,6 +516,9 @@ final class LockscreenEditorDateHooks {
             filter.addAction("com.meizu.flyme.weather.weather_change");
             filter.addAction("com.meizu.flyme.weather.widget_change");
             filter.addAction("flyme.weather.broadcast.NOTIFY_WEATHER_UPDATE");
+            filter.addAction("com.stepos.weather.weather_change");
+            filter.addAction("com.stepos.weather.widget_change");
+            filter.addAction("stepos.weather.broadcast.NOTIFY_WEATHER_UPDATE");
             ctx.registerReceiver(weatherReceiver, filter, Context.RECEIVER_EXPORTED);
             weatherReceiverRegistered = true;
         } catch (Throwable t) {

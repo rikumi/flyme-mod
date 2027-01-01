@@ -172,7 +172,7 @@ final class NightModeWhitelistHooks {
         for (String explicit : EXPLICIT_SPECIAL_PACKAGES) {
             if (explicit.equals(pkg)) return true;
         }
-        if (pkg.startsWith("com.meizu.") || pkg.startsWith("com.flyme.")) return true;
+        if (StepOsCompat.isFirstPartyPackage(pkg)) return true;
         try {
             ApplicationInfo info = ctx.getPackageManager().getApplicationInfo(pkg, 0);
             return (info.flags & (ApplicationInfo.FLAG_SYSTEM | ApplicationInfo.FLAG_UPDATED_SYSTEM_APP)) != 0;

@@ -57,18 +57,25 @@ final class BackGestureServiceHooks {
             throws ReflectiveOperationException {
         if (installed) return;
         installed = true;
-        Class<?> recent = loader.loadClass("com.android.server.policy.gesture.RecentGestureListener");
-        Class<?> side = loader.loadClass("com.android.server.policy.gesture.LeftRightGestureListener");
+        Class<?> stepOsSide = StepOsCompat.tryLoadClass(loader,
+                "com.android.server.policy.gesture.StepOSSlideFromSideLeftRightDetect");
+        boolean stepOs = stepOsSide != null;
+        Class<?> recent = stepOs ? stepOsSide
+                : loader.loadClass("com.android.server.policy.gesture.RecentGestureListener");
+        Class<?> side = stepOs ? stepOsSide
+                : loader.loadClass("com.android.server.policy.gesture.LeftRightGestureListener");
         deoptimize.accept(recent.getDeclaredMethod("interceptMotionBeforeQueueing", MotionEvent.class, int.class));
         deoptimize.accept(loader.loadClass("com.android.server.policy.gesture.SystemGesture")
                 .getDeclaredMethod("interceptMotionBeforeQueueing", MotionEvent.class, int.class));
-        Field edgeWidth = recent.getDeclaredField("GESTURE_VALID_LEFT_OFFSET"); edgeWidth.setAccessible(true);
+        Field edgeWidth = recent.getDeclaredField(stepOs ? "mSideEdgeOffset" : "GESTURE_VALID_LEFT_OFFSET");
+        edgeWidth.setAccessible(true);
         Field context = recent.getSuperclass().getDeclaredField("mContext"); context.setAccessible(true);
         Field direction = recent.getDeclaredField("mDir"); direction.setAccessible(true);
-        Field startX = recent.getDeclaredField("mRecentPanelDownPosX"); startX.setAccessible(true);
-        Field startY = recent.getDeclaredField("mRecentPanelDownPosY"); startY.setAccessible(true);
-        Field slop = recent.getDeclaredField("RECENT_GESTURE_TOUCH_SLOP"); slop.setAccessible(true);
-        Field landscapeSlop = recent.getDeclaredField("mDeviceBottomTouchSlop"); landscapeSlop.setAccessible(true);
+        Field startX = recent.getDeclaredField(stepOs ? "mDownX" : "mRecentPanelDownPosX"); startX.setAccessible(true);
+        Field startY = recent.getDeclaredField(stepOs ? "mDownY" : "mRecentPanelDownPosY"); startY.setAccessible(true);
+        Field slop = recent.getDeclaredField(stepOs ? "mTouchSlop" : "RECENT_GESTURE_TOUCH_SLOP"); slop.setAccessible(true);
+        Field landscapeSlop = stepOs ? slop : recent.getDeclaredField("mDeviceBottomTouchSlop");
+        landscapeSlop.setAccessible(true);
         Field state = recent.getSuperclass().getDeclaredField("mGestureState"); state.setAccessible(true);
         Field downTime = recent.getSuperclass().getDeclaredField("mMotionDownTime"); downTime.setAccessible(true);
         Map<Object, Integer> firstMoveAxes = Collections.synchronizedMap(new WeakHashMap<>());
@@ -101,7 +108,7 @@ final class BackGestureServiceHooks {
                     } else if (action == MotionEvent.ACTION_MOVE && state.get(owner) == pendingState
                             && !firstMoveAxes.containsKey(owner)) {
                         String dir = ((Enum<?>) direction.get(owner)).name();
-                        int threshold = dir.startsWith("HORIZONTAL") ? slop.getInt(owner) : landscapeSlop.getInt(owner);
+                        int threshold = (stepOs || dir.startsWith("HORIZONTAL")) ? slop.getInt(owner) : landscapeSlop.getInt(owner);
                         float[] out = scratch.get();
                         if (BackGestureMotion.firstDisplacement(event, startX.getFloat(owner), startY.getFloat(owner), true, threshold, out)) {
                             boolean horizontal = BackGestureDirectionPolicy.isInwardFirstMove(out[0], out[1], dir.endsWith("LEFT"));
@@ -117,7 +124,7 @@ final class BackGestureServiceHooks {
                 }
             }
         }, MotionEvent.class, int.class);
-        installer.hook(recent.getName(), "checkRecentsGesture", chain -> {
+        installer.hook(recent.getName(), stepOs ? "checkSlideDirection" : "checkRecentsGesture", chain -> {
             if (!removeSmart) return chain.proceed();
             Object owner = chain.getThisObject();
             if (!side.isInstance(owner)) return chain.proceed();
@@ -134,7 +141,7 @@ final class BackGestureServiceHooks {
             String dir = ((Enum<?>) direction.get(owner)).name();
             if (!dir.endsWith("LEFT") && !dir.endsWith("RIGHT")) return chain.proceed();
             MotionEvent event = (MotionEvent) chain.getArg(0);
-            int threshold = dir.startsWith("HORIZONTAL") ? slop.getInt(owner) : landscapeSlop.getInt(owner);
+            int threshold = (stepOs || dir.startsWith("HORIZONTAL")) ? slop.getInt(owner) : landscapeSlop.getInt(owner);
             float dx = event.getRawX() - startX.getFloat(owner);
             float dy = event.getRawY() - startY.getFloat(owner);
             if (dx * dx + dy * dy > (float) threshold * threshold) {

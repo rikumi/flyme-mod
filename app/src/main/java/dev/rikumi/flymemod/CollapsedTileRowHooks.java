@@ -28,11 +28,15 @@ final class CollapsedTileRowHooks {
     private static final String MINI="com.flyme.systemui.controlcenter.phone.MzQQSPanel";
     private static final String CONTROLLER=MINI+"Controller";
     private static final String QS="com.android.systemui.shade.QuickSettingsControllerImpl";
+    private final ClassLoader loader;
     private final Consumer<Context> settings;
     private final BooleanSupplier enabled, rowAnimation;
     private final BiConsumer<String,Throwable> log;
     private final Field miniView, miniRecords, panelRecords, panelListening, host, implController, implMini, shade, qsPlugin;
     private final Field recordTile, recordView, callback, posX,posY,posPage,posWidth,posHeight;
+    private final Field squareLabelVisible, squareIconSize, tileSideView;
+    private final Method squareGetIcon, squareGetLabelContainer, squareApplyConstraints;
+    private final boolean stepOsSquareTile;
     private final Method getTiles, getSpec, getPosition, panelAdd, setTile, setListening, removeCallback, classics, value;
     private final Method viewPosition, setupAnimation, updateMin, getHeight, setHeight;
     private final Constructor<?> record, square;
@@ -51,11 +55,11 @@ final class CollapsedTileRowHooks {
 
     CollapsedTileRowHooks(ClassLoader loader,Consumer<Context> settings,BooleanSupplier enabled,
             BooleanSupplier rowAnimation,BiConsumer<String,Throwable> log) throws ReflectiveOperationException {
-        this.settings=settings;this.enabled=enabled;this.rowAnimation=rowAnimation;this.log=log;
+        this.loader=loader;this.settings=settings;this.enabled=enabled;this.rowAnimation=rowAnimation;this.log=log;
         Class<?> impl=loader.loadClass(IMPL), controller=loader.loadClass(CONTROLLER), panel=loader.loadClass(MINI);
         miniView=field(controller,"mView");miniRecords=controller.getField("mRecords");host=controller.getField("host");
         panelRecords=panel.getField("mRecords");panelListening=panel.getField("mListening");
-        implController=impl.getField("mMzQQSPanelController");implMini=impl.getField("mQSPanelMini");shade=impl.getField("mShadeInteractor");
+        implController=StepOsCompat.field(impl,"mMzQQSPanelController","mStepOSQQSPanelController");implMini=impl.getField("mQSPanelMini");shade=impl.getField("mShadeInteractor");
         component=loader.loadClass("com.flyme.systemui.qs.dagger.MzQsFragmentComponent");
         Class<?> tile=loader.loadClass("com.android.systemui.plugins.qs.QSTile");
         Class<?> nativeRecord=loader.loadClass("com.android.systemui.qs.QSPanelControllerBase$TileRecord");
@@ -69,6 +73,21 @@ final class CollapsedTileRowHooks {
         Class<?> squareType=loader.loadClass("com.flyme.systemui.qs.tileimpl.SquareQSTileViewImpl");
         square=squareType.getConstructor(Context.class,boolean.class,effect);
         viewPosition=squareType.getMethod("setPosition",int.class);setupAnimation=squareType.getMethod("setupTileAnimation",boolean.class);
+        stepOsSquareTile = StepOsCompat.isStepOsSystemUi(loader);
+        Field fLv = null, fIs = null, fSv = null;
+        Method mIcon = null, mLc = null, mAc = null;
+        if (stepOsSquareTile) {
+            try {
+                fLv = StepOsCompat.declaredField(squareType, "labelVisible", null);
+                fIs = StepOsCompat.declaredField(squareType, "iconSize", null);
+                fSv = StepOsCompat.declaredField(squareType.getSuperclass(), "sideView", null);
+                mIcon = squareType.getMethod("getIcon");
+                mLc = squareType.getMethod("getLabelContainer");
+                mAc = squareType.getMethod("applyConstraints");
+            } catch (ReflectiveOperationException ignored) {}
+        }
+        squareLabelVisible = fLv; squareIconSize = fIs; tileSideView = fSv;
+        squareGetIcon = mIcon; squareGetLabelContainer = mLc; squareApplyConstraints = mAc;
         positionsClass=loader.loadClass("com.flyme.systemui.controlcenter.qs.TilePositionManager");
         positionsCompanion=positionsClass.getField("Companion").get(null);
         positionsInstance=positionsCompanion.getClass().getMethod("getInstance",Context.class);
@@ -83,7 +102,6 @@ final class CollapsedTileRowHooks {
     }
 
     void install(SignalHooks.Installer installer,Consumer<Method> deoptimize) throws ReflectiveOperationException {
-        ClassLoader loader=miniView.getDeclaringClass().getClassLoader();
         for(String name:new String[]{CONTROLLER,MINI,"com.flyme.systemui.controlcenter.phone.MzQSPanel",
                 "com.flyme.systemui.controlcenter.phone.MzQSPanelController",IMPL,QS})
             for(Method method:loader.loadClass(name).getDeclaredMethods())
@@ -236,6 +254,10 @@ final class CollapsedTileRowHooks {
                             Object tile=next.get(i).tile(),rec=record.newInstance();View view=(View)square.newInstance(mini.getContext(),false,null);
                             TILE_SPECS.put(view,next.get(i).spec());
                             setTile.invoke(rec,tile);recordView.set(rec,view);viewPosition.invoke(view,i);setupAnimation.invoke(view,true);
+                            if (stepOsSquareTile) {
+                                centerStepOsSquareIcon(view);
+                                view.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> centerStepOsSquareIcon(v));
+                            }
                             records.add(rec);owned.put(rec,new WeakReference<>(this));
                             panelAdd.invoke(mini,rec);((List<Object>)miniRecords.get(c)).add(rec);
                             setListening.invoke(tile,mini,panelListening.getBoolean(mini));
@@ -293,5 +315,49 @@ final class CollapsedTileRowHooks {
         }
         @Override public void onViewAttachedToWindow(View view){scheduleRefresh();}
         @Override public void onViewDetachedFromWindow(View view){try{clear();}catch(ReflectiveOperationException error){log.accept("Cannot detach collapsed switch row",error);}}
+    }
+
+    private void centerStepOsSquareIcon(View squareView) {
+        if (!stepOsSquareTile || squareView == null || squareGetIcon == null) return;
+        try {
+            if (squareLabelVisible != null && squareLabelVisible.getBoolean(squareView)) {
+                squareLabelVisible.setBoolean(squareView, false);
+            }
+            if (squareGetLabelContainer != null) {
+                View lc = (View) squareGetLabelContainer.invoke(squareView);
+                if (lc != null) {
+                    if (lc.getParent() instanceof ViewGroup p) p.removeView(lc);
+                    lc.setVisibility(View.GONE);
+                }
+            }
+            if (tileSideView != null) {
+                View sv = (View) tileSideView.get(squareView);
+                if (sv != null && sv.getVisibility() != View.GONE) {
+                    sv.setVisibility(View.GONE);
+                }
+            }
+            View icon = (View) squareGetIcon.invoke(squareView);
+            if (icon != null && squareIconSize != null) {
+                int target = squareIconSize.getInt(squareView);
+                if (target > 0) {
+                    ViewGroup.LayoutParams lp = icon.getLayoutParams();
+                    if (lp != null && (lp.width != target || lp.height != target)) {
+                        lp.width = target;
+                        lp.height = target;
+                        icon.setLayoutParams(lp);
+                        if (squareApplyConstraints != null) squareApplyConstraints.invoke(squareView);
+                    }
+                    // Also directly center icon & its inner mIcon if ConstraintLayout already laid out
+                    int vw = squareView.getWidth(), vh = squareView.getHeight();
+                    if (vw > 0 && vh > 0 && icon.getWidth() > 0 && icon.getHeight() > 0) {
+                        int left = (vw - icon.getWidth()) / 2;
+                        int top = (vh - icon.getHeight()) / 2;
+                        if (icon.getLeft() != left || icon.getTop() != top) {
+                            icon.layout(left, top, left + icon.getWidth(), top + icon.getHeight());
+                        }
+                    }
+                }
+            }
+        } catch (ReflectiveOperationException | RuntimeException ignored) {}
     }
 }

@@ -233,7 +233,17 @@ final class WeatherBackgroundHooks {
     private void installWeatherModelHook(ClassLoader classLoader, SignalHooks.Installer installer) {
         try {
             Class<?> beanCls = classLoader.loadClass(WEATHER_BEAN);
-            installer.hook(BACKGROUND, "H", chain -> {
+            Class<?> bgCls = classLoader.loadClass(BACKGROUND);
+            String updateMethod = null;
+            for (String candidate : new String[]{"H", "M"}) {
+                try {
+                    bgCls.getDeclaredMethod(candidate, beanCls);
+                    updateMethod = candidate;
+                    break;
+                } catch (NoSuchMethodException ignored) {}
+            }
+            if (updateMethod == null) return;
+            installer.hook(bgCls.getName(), updateMethod, chain -> {
                 Object result = chain.proceed();
                 View root = (View) chain.getThisObject();
                 BackgroundState state = backgrounds.get(root);
@@ -247,7 +257,7 @@ final class WeatherBackgroundHooks {
                 return result;
             }, beanCls);
         } catch (Throwable t) {
-            report("Cannot hook WeatherBackGroundView#H(WeatherModelBean)", t);
+            report("Cannot hook WeatherBackGroundView weather bean update", t);
         }
     }
 
@@ -337,7 +347,7 @@ final class WeatherBackgroundHooks {
     private boolean isHome(View view) {
         Activity activity = findActivity(view);
         return activity != null
-                && "com.hy.weather.mz.modules.home.WeatherMainActivity".equals(activity.getClass().getName());
+                && StepOsCompat.matchesClass(activity, "com.hy.weather.mz.modules.home.WeatherMainActivity");
     }
 
     private void apply(View root, BackgroundState state) {
@@ -477,7 +487,15 @@ final class WeatherBackgroundHooks {
                         new ViewGroup.LayoutParams(layout.width, layout.height));
                 original.addOnLayoutChangeListener(video.layout);
                 try {
-                    MediaPlayer player = (MediaPlayer) playerField.get(root);
+                    Object rawPlayer = playerField == null ? null : playerField.get(root);
+                    MediaPlayer player = null;
+                    if (rawPlayer instanceof MediaPlayer mp) {
+                        player = mp;
+                    } else if (rawPlayer != null) {
+                        Field innerPlayer = findField(rawPlayer.getClass(), "a");
+                        Object innerVal = innerPlayer == null ? null : innerPlayer.get(rawPlayer);
+                        if (innerVal instanceof MediaPlayer mp) player = mp;
+                    }
                     if (player != null) {
                         synchronized (players) { players.put(player, video); }
                         video.bind(player);

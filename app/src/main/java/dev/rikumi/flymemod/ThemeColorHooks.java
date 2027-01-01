@@ -94,9 +94,9 @@ final class ThemeColorHooks {
                 try {
                     backgroundFilter = new ThemeBackgroundFilter(DarkBackgroundPolicy.applicationShades(packageName, legacyBackgroundFamily));
                     windowBackgroundFilter = new ThemeBackgroundFilter(true);
-                    if ("com.meizu.safe".equals(packageName) || "com.android.settings".equals(packageName))
+                    if (StepOsCompat.isSafePackage(packageName) || "com.android.settings".equals(packageName))
                         appManagementBackgroundFilter = new ThemeBackgroundFilter(AppManagementBackgroundPolicy.SHADES);
-                    if ("com.meizu.mstore".equals(packageName)) storeBackgroundFilter = windowBackgroundFilter;
+                    if (StepOsCompat.isStorePackage(packageName)) storeBackgroundFilter = windowBackgroundFilter;
                 } catch (ReflectiveOperationException | RuntimeException | LinkageError error) {
                     log.accept("Cannot create pure black background filter", error);
                 }
@@ -163,7 +163,7 @@ final class ThemeColorHooks {
                 log.accept("Cannot resolve native decor window owner", error);
             }
         }
-        if ("com.meizu.mstore".equals(packageName)) {
+        if (StepOsCompat.isStorePackage(packageName)) {
             method(loader, installer, "sg.c", "a", chain -> {
                 if (!blackBackground) return chain.proceed();
                 View sidebar = (View) chain.getThisObject();
@@ -181,7 +181,7 @@ final class ThemeColorHooks {
                 return root;
             }, LayoutInflater.class, ViewGroup.class, Bundle.class);
         }
-        boolean isStore = "com.meizu.mstore".equals(packageName);
+        boolean isStore = StepOsCompat.isStorePackage(packageName);
         method(loader, installer, "android.view.View", "drawBackground", chain -> {
             if (!blackBackground) return chain.proceed();
             View view = (View) chain.getThisObject();
@@ -214,14 +214,14 @@ final class ThemeColorHooks {
     }
 
     private void deopt(ClassLoader loader, Consumer<Executable> deoptimizer, String owner, String name, Class<?>... params) {
-        try { deoptimizer.accept(Class.forName(owner, false, loader).getDeclaredMethod(name, params)); }
+        try { deoptimizer.accept(loader.loadClass(owner).getDeclaredMethod(name, params)); }
         catch (ReflectiveOperationException | RuntimeException | LinkageError error) {
             log.accept("Cannot deopt theme caller " + owner + "#" + name, error);
         }
     }
 
     private boolean storeSidebar(View view) {
-        if (!"com.meizu.mstore".equals(packageName)) return false;
+        if (!StepOsCompat.isStorePackage(packageName)) return false;
         View current = view;
         for (int i = 0; i < 10 && current != null; i++) {
             if ("com.meizu.verticaltab.VerticalTabLayout".equals(current.getClass().getName())) return true;
@@ -343,7 +343,7 @@ final class ThemeColorHooks {
     private void method(ClassLoader loader, Installer installer, String owner, String name,
                         XposedInterface.Hooker hooker, Class<?>... params) {
         try {
-            installer.hook(Class.forName(owner, false, loader).getDeclaredMethod(name, params), hooker);
+            installer.hook(loader.loadClass(owner).getDeclaredMethod(name, params), hooker);
             installedHooks++;
         } catch (ReflectiveOperationException | RuntimeException | LinkageError error) {
             log.accept("Cannot hook named theme resource " + owner + "#" + name, error);

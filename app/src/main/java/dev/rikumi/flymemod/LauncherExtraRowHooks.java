@@ -30,19 +30,20 @@ final class LauncherExtraRowHooks {
 
     private boolean enabled(Context context) {
         if (!installed) return false;
-        if (decided) return active && PACKAGE.equals(context.getPackageName());
+        if (decided) return active && StepOsCompat.isLauncherPackageName(context.getPackageName());
         return decideEnabled(context);
     }
 
     private synchronized boolean decideEnabled(Context context) {
         if (!installed) return false;
-        if (!PACKAGE.equals(context.getPackageName())) return false;
+        String pkg = context.getPackageName();
+        if (!StepOsCompat.isLauncherPackageName(pkg)) return false;
         if (decided || preparing) return active;
         preparing = true;
         try {
             if (preferences.getBoolean(ModuleSettings.LAUNCHER_EXTRA_ROW, false)
                     && LauncherExtraRowDevice.isSupported(context)
-                    && context.getPackageManager().getPackageInfo(PACKAGE, 0).getLongVersionCode() == 13000000) {
+                    && context.getPackageManager().getPackageInfo(pkg, 0).getLongVersionCode() == 13000000) {
                 LauncherExtraRowStorage.prepare(context, log);
                 Context device = context.createDeviceProtectedStorageContext();
                 if (!device.getDataDir().equals(context.getDataDir())) LauncherExtraRowStorage.prepare(device, log);

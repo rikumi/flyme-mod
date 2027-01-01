@@ -13,7 +13,7 @@ final class LauncherSettingsDialogHooks {
     void install(SignalHooks.Installer installer,Consumer<Method> deoptimize) throws ReflectiveOperationException {
         installer.hook("android.preference.ListPreference","onPrepareDialogBuilder",chain -> {
             Object result=chain.proceed();ListPreference preference=(ListPreference)chain.getThisObject();
-            int key=preference.getContext().getResources().getIdentifier("key_notification_pull_down_control_style","string","com.meizu.flyme.launcher");
+            int key=preference.getContext().getResources().getIdentifier("key_notification_pull_down_control_style","string",preference.getContext().getPackageName());
             if(key!=0 && preference.getContext().getString(key).equals(preference.getKey()))
                 ((AlertDialog.Builder)chain.getArg(0)).setNegativeButton(android.R.string.cancel,(DialogInterface.OnClickListener)preference);
             return result;

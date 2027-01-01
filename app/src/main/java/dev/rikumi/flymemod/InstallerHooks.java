@@ -31,23 +31,35 @@ final class InstallerHooks {
     InstallerHooks(BiConsumer<String, Throwable> log) { this.log = log; }
 
     void install(ClassLoader loader, SignalHooks.Installer installer) throws ReflectiveOperationException {
-        Class<?> activity = Class.forName(INSTALLER, false, loader);
-        Method install = method(activity, "doInstallFlyme");
+        Class<?> activity = loader.loadClass(INSTALLER);
+        String activityName = activity.getName();
+        Method install = StepOsCompat.declaredMethod(activity, "doInstallFlyme", "doInstall");
         Method clear = method(activity, "clearCachedApk");
-        Method deleteSource = method(activity, "lambda$deleteSourceApkAndClearCacheFinish$22");
+        Method deleteSource = null;
+        for (Method m : activity.getDeclaredMethods()) {
+            if (m.getParameterCount() == 0 && m.getName().startsWith("lambda$deleteSourceApkAndClearCacheFinish$")) {
+                m.setAccessible(true);
+                deleteSource = m;
+                break;
+            }
+        }
+        if (deleteSource == null) {
+            deleteSource = method(activity, "lambda$deleteSourceApkAndClearCacheFinish$22");
+        }
+        Method finalDeleteSource = deleteSource;
         Field task = field(activity, "mInstallingTask");
         Field dismissed = field(activity, "dismissed");
         Field timestamp = field(activity, "lastTimeMillis");
-        Field storeInfo = field(activity, "mzStoreAppInfo");
+        Field storeInfo = StepOsCompat.declaredField(activity, "mzStoreAppInfo", "stepStoreAppInfo");
         Class<?> storeInfoClass = loader.loadClass("com.meizu.flyme.openidsdk.com.meizu.mzstore.MzStoreAppInfo");
         Field icpStatus = field(storeInfoClass, "icpStatus");
         Field showConfirm = field(storeInfoClass, "showConfirm");
         Field needToConfirm = field(storeInfoClass, "needToConfirm");
-        Class<?> installingTask = Class.forName(INSTALLER + "$InstallingAsyncTask", false, loader);
+        Class<?> installingTask = loader.loadClass(activityName + "$InstallingAsyncTask");
         Field owner = field(installingTask, "this$0");
-        Class<?> mainHandler = Class.forName(INSTALLER + "$MainHandler", false, loader);
+        Class<?> mainHandler = loader.loadClass(activityName + "$MainHandler");
 
-        installer.hook(INSTALLER, "onCreate", chain -> {
+        installer.hook(activityName, "onCreate", chain -> {
             Object self = chain.getThisObject();
             runs.put(self, new Run(read((Context) self)));
             return chain.proceed();
@@ -61,7 +73,7 @@ final class InstallerHooks {
             }
             return chain.proceed();
         }, activity, Message.class);
-        installer.hook(INSTALLER, "onQueryPkgInfoFinish", chain -> {
+        installer.hook(activityName, "onQueryPkgInfoFinish", chain -> {
             Object self = chain.getThisObject();
             if (enabled(self)) {
 
@@ -74,7 +86,7 @@ final class InstallerHooks {
             }
             return chain.proceed();
         });
-        installer.hook(INSTALLER, "doInstallFlyme", chain -> {
+        installer.hook(activityName, install.getName(), chain -> {
             Object self = chain.getThisObject();
             Run run = runs.get(self);
             if (run == null || !run.enabled) return chain.proceed();
@@ -89,7 +101,7 @@ final class InstallerHooks {
                 if (task.get(self) == null) run.pending = false;
             }
         });
-        installer.hook(INSTALLER, "clearCachedApk", chain -> {
+        installer.hook(activityName, "clearCachedApk", chain -> {
             Run run = runs.get(chain.getThisObject());
             if (run != null && run.pending) {
                 run.cacheDeferred = true;
@@ -97,7 +109,7 @@ final class InstallerHooks {
             }
             return chain.proceed();
         });
-        installer.hook(INSTALLER, "lambda$deleteSourceApkAndClearCacheFinish$22", chain -> {
+        installer.hook(activityName, finalDeleteSource.getName(), chain -> {
             Run run = runs.get(chain.getThisObject());
             if (run != null && run.pending) {
                 run.sourceDeferred = true;
@@ -114,7 +126,7 @@ final class InstallerHooks {
                 return chain.proceed();
             } finally {
                 run.pending = false;
-                if (run.sourceDeferred) deleteSource.invoke(self);
+                if (run.sourceDeferred) finalDeleteSource.invoke(self);
                 if (run.cacheDeferred || dismissed.getBoolean(self) || ((Activity) self).isFinishing()) {
                     clear.invoke(self);
                 }

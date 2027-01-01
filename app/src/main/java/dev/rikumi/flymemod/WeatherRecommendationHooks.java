@@ -31,38 +31,40 @@ final class WeatherRecommendationHooks {
 
     void install(ClassLoader loader, SignalHooks.Installer installer) throws ReflectiveOperationException {
         installSettings(installer);
-        Class<?> feature;
-        Class<?> config;
+        Class<?> feature = null;
+        Class<?> config = null;
         try {
             feature = Class.forName("com.hy.weather.mz.feature.WeatherFeature", false, loader);
             config = Class.forName("com.hy.weather.mz.feature.WeatherFeatureManager", false, loader);
             current = true;
         } catch (ClassNotFoundException e) {
-            feature = Class.forName("g4.b", false, loader);
-            config = Class.forName("g4.c", false, loader);
+            feature = StepOsCompat.tryLoadClass(loader, "g4.b");
+            config = StepOsCompat.tryLoadClass(loader, "g4.c");
         }
-        Object newsLite = feature.getField("NEWS_LITE").get(null);
-        Object newsSdk = feature.getField("NEWS_SDK").get(null);
-        Object forecastNews = feature.getField("HOME_FORECAST").get(null);
-        Object advertisements = feature.getField("AD").get(null);
-        Object detailAds = optionalFeature(feature, "DETAIL_AD");
-        Object detailNews = optionalFeature(feature, "DETAIL_NEWS");
-        Object splash = feature.getField("SHOW_SPLASH").get(null);
-        Method gate = null;
-        for (Method method : config.getDeclaredMethods()) {
-            if (method.getReturnType() == boolean.class && method.getParameterCount() == 1
-                    && method.getParameterTypes()[0] == feature) {
-                if (gate != null) throw new NoSuchMethodException("Ambiguous weather feature gate");
-                gate = method;
+        if (feature != null && config != null) {
+            Object newsLite = feature.getField("NEWS_LITE").get(null);
+            Object newsSdk = feature.getField("NEWS_SDK").get(null);
+            Object forecastNews = feature.getField("HOME_FORECAST").get(null);
+            Object advertisements = feature.getField("AD").get(null);
+            Object detailAds = optionalFeature(feature, "DETAIL_AD");
+            Object detailNews = optionalFeature(feature, "DETAIL_NEWS");
+            Object splash = feature.getField("SHOW_SPLASH").get(null);
+            Method gate = null;
+            for (Method method : config.getDeclaredMethods()) {
+                if (method.getReturnType() == boolean.class && method.getParameterCount() == 1
+                        && method.getParameterTypes()[0] == feature) {
+                    if (gate != null) throw new NoSuchMethodException("Ambiguous weather feature gate");
+                    gate = method;
+                }
             }
+            if (gate == null) throw new NoSuchMethodException("Weather news feature gate");
+            installer.hook(config.getName(), gate.getName(), chain -> {
+                Object requested = chain.getArg(0);
+                if (enabled && (requested == newsLite || requested == newsSdk || requested == forecastNews || (detailNews != null && requested == detailNews))) return false;
+                if (blockAdvertisements && (requested == advertisements || requested == splash || (detailAds != null && requested == detailAds))) return false;
+                return chain.proceed();
+            }, feature);
         }
-        if (gate == null) throw new NoSuchMethodException("Weather news feature gate");
-        installer.hook(config.getName(), gate.getName(), chain -> {
-            Object requested = chain.getArg(0);
-            if (enabled && (requested == newsLite || requested == newsSdk || requested == forecastNews || (detailNews != null && requested == detailNews))) return false;
-            if (blockAdvertisements && (requested == advertisements || requested == splash || (detailAds != null && requested == detailAds))) return false;
-            return chain.proceed();
-        }, feature);
         try { installAdvertisements(loader, installer); }
         catch (ReflectiveOperationException e) { log.accept("Cannot resolve weather advertisement hooks", e); }
         try { installContent(loader, installer); }
@@ -74,7 +76,7 @@ final class WeatherRecommendationHooks {
         installer.hook("android.app.Application", "attach", chain -> {
             Object result = chain.proceed();
             Application application = (Application) chain.getThisObject();
-            if ("com.hy.weather.mz.WeatherApplication".equals(application.getClass().getName())) read(application);
+            if (StepOsCompat.matchesClass(application, "com.hy.weather.mz.WeatherApplication")) read(application);
             return result;
         }, Context.class);
         installer.hook("com.hy.weather.mz.WeatherApplication", "onCreate", chain -> {
@@ -121,7 +123,7 @@ final class WeatherRecommendationHooks {
         installer.hook(current ? "com.hy.weather.mz.modules.home.j" : "s4.i", "onCreateView", chain -> {
             View root = (View) chain.proceed();
             if (blockAdvertisements && root != null) {
-                int id = root.getResources().getIdentifier("toolbar_protect_img", "id", "com.meizu.flyme.weather");
+                int id = root.getResources().getIdentifier("toolbar_protect_img", "id", root.getContext().getPackageName());
                 if (id != 0) collapse(root.findViewById(id));
             }
             return root;
@@ -174,7 +176,9 @@ final class WeatherRecommendationHooks {
         if (blockAdvertisements && (name.equals("w4.b$b") || name.equals("x4.a") || name.equals("y3.a"))) return true;
         return enabled && switch (name) {
             case "com.hy.weather.mz.modules.warn.detail.bean.CategoryForNewsFlow",
+                    "com.hy.weather.stepos.modules.warn.detail.bean.CategoryForNewsFlow",
                     "com.hy.weather.mz.modules.index.bean.NewsFlowBean",
+                    "com.hy.weather.stepos.modules.index.bean.NewsFlowBean",
                     "com.hy.weather.mz.modules.home.page.view.newsSdk.bean.NewsFlowBean",
                     "com.meizu.flyme.media.news.sdk.NewsSdkInfoFlowView", "b5.a", "o5.a$a", "c4.a", "s4.a$a" -> true;
             default -> false;

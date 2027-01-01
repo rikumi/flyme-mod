@@ -327,6 +327,9 @@ internal val SETTINGS_GROUPS: Map<String, List<SettingsGroup>> = mapOf(
         )),
     ),
     "lockscreen" to listOf(
+        SettingsGroup("轮廓光", listOf(
+            SwitchItem(ModuleSettings.LOCKSCREEN_DISABLE_STEPOS_LIGHTING, "关闭 StepAOS 轮廓光效果"),
+        )),
         SettingsGroup("锁屏操作", listOf(
             SwitchItem(ModuleSettings.FINGERPRINT_SUCCESS_HAPTIC, "指纹识别成功振动反馈"),
             SwitchItem(ModuleSettings.BLOCK_LOCKSCREEN_LONG_PRESS_EDIT, "屏蔽锁屏长按编辑"),
@@ -382,6 +385,7 @@ internal val SETTINGS_GROUPS: Map<String, List<SettingsGroup>> = mapOf(
     ),
     "navigation" to listOf(
         SettingsGroup("导航与返回", listOf(
+            SwitchItem(ModuleSettings.STEPOS_MBACK_SUPPORT, "StepAOS 支持 mBack"),
             CustomItem("app_navigation") { actions -> AppNavigationPreference(actions.onSelectNavigationApplications) },
             SwitchItem(ModuleSettings.GESTURE_BAR_WIDTH_ENABLED, "调整 mBack 条长度",
                 slider = SliderSpec(ModuleSettings.GESTURE_BAR_WIDTH_DP,

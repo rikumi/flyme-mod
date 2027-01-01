@@ -22,6 +22,8 @@ import java.util.function.IntSupplier;
 final class PseudoTrueToneHooks {
     private static final String TAG = "FlymeMod";
     private static final String SYSTEM_COLOR_TEMP_KEY = "flyme_color_temperature";
+    private static final String STEPOS_COLOR_TEMP_KEY = "stepos_color_temperature";
+    private volatile String resolvedColorTempKey;
     private static final String NIGHT_DISPLAY_KEY = "night_display_activated";
 
     // 模式 1：基于亮度（原伪原彩显示）
@@ -267,7 +269,7 @@ final class PseudoTrueToneHooks {
             }
 
             if (previousMode == ModuleSettings.TRUE_TONE_OFF && targetMode != ModuleSettings.TRUE_TONE_OFF) {
-                savedUserTemp = Settings.System.getInt(appContext.getContentResolver(), SYSTEM_COLOR_TEMP_KEY, 0);
+                savedUserTemp = Settings.System.getInt(appContext.getContentResolver(), colorTempKey(), 0);
                 savedUserTempValid = true;
             }
 
@@ -770,10 +772,26 @@ final class PseudoTrueToneHooks {
         }
     }
 
+    private String colorTempKey() {
+        String key = resolvedColorTempKey;
+        if (key != null) return key;
+        if (appContext != null) {
+            try {
+                if (Settings.System.getString(appContext.getContentResolver(), STEPOS_COLOR_TEMP_KEY) != null) {
+                    resolvedColorTempKey = STEPOS_COLOR_TEMP_KEY;
+                    return STEPOS_COLOR_TEMP_KEY;
+                }
+            } catch (Throwable ignored) {}
+        }
+        resolvedColorTempKey = SYSTEM_COLOR_TEMP_KEY;
+        return SYSTEM_COLOR_TEMP_KEY;
+    }
+
     private void commitColorTemperature(int target) {
         if (appContext == null) return;
+        String key = colorTempKey();
         if (lastAppliedTemp != null && lastAppliedTemp == target) {
-            int current = Settings.System.getInt(appContext.getContentResolver(), SYSTEM_COLOR_TEMP_KEY, target);
+            int current = Settings.System.getInt(appContext.getContentResolver(), key, target);
             if (current == target) return;
         }
         lastAppliedTemp = target;
@@ -782,10 +800,11 @@ final class PseudoTrueToneHooks {
 
     private void writeColorTemperature(int value) {
         if (appContext == null) return;
+        String key = colorTempKey();
         try {
-            Settings.System.putInt(appContext.getContentResolver(), SYSTEM_COLOR_TEMP_KEY, value);
+            Settings.System.putInt(appContext.getContentResolver(), key, value);
         } catch (Throwable t) {
-            log.accept("Cannot update flyme_color_temperature", t);
+            log.accept("Cannot update " + key, t);
         }
     }
 }

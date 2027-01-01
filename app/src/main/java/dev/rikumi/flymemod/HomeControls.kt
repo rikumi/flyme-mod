@@ -37,8 +37,9 @@ internal fun HomeModuleControls() {
                 scope.launch {
                     try {
                         val success = withContext(Dispatchers.IO) {
+                            val stepOsInstalled = StepOsCompat.isStepOsSystemUiInstalled(context)
                             val saved = preferences.edit().also {
-                                OneClickPreset.apply(it, enabled)
+                                OneClickPreset.apply(it, enabled, stepOsInstalled)
                             }.commit()
                             if (saved && enabled && preferences.getBoolean(ModuleSettings.FULLY_HIDDEN_APPS_ENABLED, false)) {
                                 FullyHiddenApps.addDefaultComponents(context, preferences)

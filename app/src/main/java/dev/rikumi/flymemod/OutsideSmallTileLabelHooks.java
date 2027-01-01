@@ -96,6 +96,7 @@ final class OutsideSmallTileLabelHooks {
     private final Field panelSysOcc, panelNonSysOcc, panelSysHeight, panelNonSysTop, panelNonSysHeight, panelTotalHeight, panelMarginH;
     private final Field occCells;
     private final Method panelIsSys, panelIsNonSys;
+    private final boolean legacyEditPanel;
     // SquareQSTileViewImpl / QSTileViewImpl fields & methods
     private final Field squareLabelVisible, tileLabelField, tileLastStateField, tileSpecField;
     private final Method squareGetLabelContainer, squareGetLabel, squareApplyConstraints, squareReposition, squareUpdateLabelVisibility;
@@ -151,15 +152,19 @@ final class OutsideSmallTileLabelHooks {
         gridCellMarginH = gridClass.getField("mCellMarginHorizontal");
         gridShakeAnimators = optionalField(gridClass, "mShakeAnimators");
 
-        panelSysOcc = editPanelClass.getField("mSystemStandardGridOccupancy");
-        panelNonSysOcc = editPanelClass.getField("mNonSystemStandardGridOccupancy");
-        panelSysHeight = editPanelClass.getField("systemStandardRegionHeight");
-        panelNonSysTop = editPanelClass.getField("nonSystemStandardRegionTop");
-        panelNonSysHeight = editPanelClass.getField("nonSystemStandardRegionHeight");
-        panelTotalHeight = editPanelClass.getField("totalHeight");
-        panelMarginH = editPanelClass.getField("mCellMarginHorizontal");
-        panelIsSys = editPanelClass.getMethod("isChildInSystemStandardRegion", View.class);
-        panelIsNonSys = editPanelClass.getMethod("isChildInNonSystemStandardRegion", View.class);
+        panelSysOcc = optionalField(editPanelClass, "mSystemStandardGridOccupancy");
+        panelNonSysOcc = optionalField(editPanelClass, "mNonSystemStandardGridOccupancy");
+        panelSysHeight = optionalField(editPanelClass, "systemStandardRegionHeight");
+        panelNonSysTop = optionalField(editPanelClass, "nonSystemStandardRegionTop");
+        panelNonSysHeight = optionalField(editPanelClass, "nonSystemStandardRegionHeight");
+        panelTotalHeight = optionalField(editPanelClass, "totalHeight");
+        panelMarginH = optionalField(editPanelClass, "mCellMarginHorizontal");
+        panelIsSys = optionalMethod(editPanelClass, "isChildInSystemStandardRegion", View.class);
+        panelIsNonSys = optionalMethod(editPanelClass, "isChildInNonSystemStandardRegion", View.class);
+        legacyEditPanel = panelSysOcc != null && panelNonSysOcc != null && panelSysHeight != null
+                && panelNonSysTop != null && panelNonSysHeight != null && panelTotalHeight != null
+                && panelMarginH != null && panelIsSys != null && panelIsNonSys != null
+                && optionalMethod(editPanelClass, "calculateRegionHeights") != null;
         occCells = loader.loadClass("com.flyme.systemui.controlcenter.qs.GridOccupancy").getField("cells");
 
         squareLabelVisible = squareClass.getField("labelVisible");
@@ -269,17 +274,25 @@ final class OutsideSmallTileLabelHooks {
             return result;
         }, int.class, int.class, int.class, int.class, Rect.class);
 
-        installer.hook(GRID, "animateChildToPosition", chain -> {
-            if (!enabled.getAsBoolean()) return chain.proceed();
-            ViewGroup layout = (ViewGroup) chain.getThisObject();
-            ViewGroup prev = animatingGrid.get();
-            animatingGrid.set(layout);
-            try { return chain.proceed(); }
-            finally {
-                if (prev == null) animatingGrid.remove();
-                else animatingGrid.set(prev);
-            }
-        }, View.class, int.class, int.class, int.class, int.class, boolean.class, boolean.class);
+        Method animateChildMethod = optionalMethod(gridClass, "animateChildToPosition",
+                View.class, int.class, int.class, int.class, int.class, boolean.class, boolean.class);
+        if (animateChildMethod == null) {
+            animateChildMethod = optionalMethod(gridClass, "animateChildToPosition",
+                    View.class, int.class, int.class, int.class, int.class, boolean.class, boolean.class, boolean.class);
+        }
+        if (animateChildMethod != null) {
+            installer.hook(GRID, "animateChildToPosition", chain -> {
+                if (!enabled.getAsBoolean()) return chain.proceed();
+                ViewGroup layout = (ViewGroup) chain.getThisObject();
+                ViewGroup prev = animatingGrid.get();
+                animatingGrid.set(layout);
+                try { return chain.proceed(); }
+                finally {
+                    if (prev == null) animatingGrid.remove();
+                    else animatingGrid.set(prev);
+                }
+            }, animateChildMethod.getParameterTypes());
+        }
 
         installer.hook(PARAMS, "setup", chain -> {
             Object result = chain.proceed();
@@ -296,34 +309,36 @@ final class OutsideSmallTileLabelHooks {
             return result;
         }, int.class, int.class, boolean.class, int.class, int.class, Point.class);
 
-        // 2. Edit / add panel: TileWidgetLayoutContainer
-        installer.hook(EDIT_PANEL, "calculateRegionHeights", chain -> {
-            Object result = chain.proceed();
-            ViewGroup panel = (ViewGroup) chain.getThisObject();
-            settings.accept(panel.getContext());
-            if (!enabled.getAsBoolean()) {
-                if (panelStates.containsKey(panel)) clearPanelState(panel);
+        // 2. Edit / add panel: TileWidgetLayoutContainer (legacy grid-based layout on stock Flyme)
+        if (legacyEditPanel) {
+            installer.hook(EDIT_PANEL, "calculateRegionHeights", chain -> {
+                Object result = chain.proceed();
+                ViewGroup panel = (ViewGroup) chain.getThisObject();
+                settings.accept(panel.getContext());
+                if (!enabled.getAsBoolean()) {
+                    if (panelStates.containsKey(panel)) clearPanelState(panel);
+                    return result;
+                }
+                applyPanelRegionHeights(panel);
                 return result;
-            }
-            applyPanelRegionHeights(panel);
-            return result;
-        });
+            });
 
-        installer.hook(EDIT_PANEL, "measureChild", chain -> {
-            Object result = chain.proceed();
-            if (!enabled.getAsBoolean()) return result;
-            ViewGroup panel = (ViewGroup) chain.getThisObject();
-            View child = (View) chain.getArg(0);
-            applyPanelChildMeasure(panel, child);
-            return result;
-        }, View.class);
+            installer.hook(EDIT_PANEL, "measureChild", chain -> {
+                Object result = chain.proceed();
+                if (!enabled.getAsBoolean()) return result;
+                ViewGroup panel = (ViewGroup) chain.getThisObject();
+                View child = (View) chain.getArg(0);
+                applyPanelChildMeasure(panel, child);
+                return result;
+            }, View.class);
 
-        installer.hook(EDIT_PANEL, "onLayout", chain -> {
-            Object result = chain.proceed();
-            ViewGroup panel = (ViewGroup) chain.getThisObject();
-            syncOverlay(panel, enabled.getAsBoolean());
-            return result;
-        }, boolean.class, int.class, int.class, int.class, int.class);
+            installer.hook(EDIT_PANEL, "onLayout", chain -> {
+                Object result = chain.proceed();
+                ViewGroup panel = (ViewGroup) chain.getThisObject();
+                syncOverlay(panel, enabled.getAsBoolean());
+                return result;
+            }, boolean.class, int.class, int.class, int.class, int.class);
+        }
 
         // 3. Keep inner labels suppressed on SquareQSTileViewImpl whenever outside labels own it,
         // and invalidate parent overlay when tile text/state changes.
@@ -430,12 +445,16 @@ final class OutsideSmallTileLabelHooks {
             return result;
         }, float.class, float.class, float.class, float.class);
 
-        deoptimize.accept(editPanelClass.getDeclaredMethod("onMeasure", int.class, int.class));
+        if (legacyEditPanel) {
+            try { deoptimize.accept(editPanelClass.getDeclaredMethod("onMeasure", int.class, int.class)); }
+            catch (NoSuchMethodException ignored) {}
+        }
         deoptimize.accept(gridClass.getDeclaredMethod("onMeasure", int.class, int.class));
         deoptimize.accept(gridClass.getDeclaredMethod("regionToCenterPoint",
                 int.class, int.class, int.class, int.class, int[].class));
-        deoptimize.accept(gridClass.getDeclaredMethod("animateChildToPosition",
-                View.class, int.class, int.class, int.class, int.class, boolean.class, boolean.class));
+        if (animateChildMethod != null) {
+            deoptimize.accept(animateChildMethod);
+        }
     }
 
     void refresh() {
@@ -722,6 +741,7 @@ final class OutsideSmallTileLabelHooks {
     }
 
     private ViewGroup findOwnerPanel(View view) {
+        if (!legacyEditPanel) return null;
         for (View cur = view; cur != null; cur = cur.getParent() instanceof View p ? p : null) {
             if (editPanelClass.isInstance(cur)) return (ViewGroup) cur;
         }
@@ -730,7 +750,7 @@ final class OutsideSmallTileLabelHooks {
 
     private ViewGroup findOwnerContainer(View view) {
         for (View cur = view; cur != null; cur = cur.getParent() instanceof View p ? p : null) {
-            if (gridClass.isInstance(cur) || editPanelClass.isInstance(cur)) return (ViewGroup) cur;
+            if (gridClass.isInstance(cur) || (legacyEditPanel && editPanelClass.isInstance(cur))) return (ViewGroup) cur;
         }
         return null;
     }

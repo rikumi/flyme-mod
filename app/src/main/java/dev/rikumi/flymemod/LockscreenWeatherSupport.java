@@ -18,6 +18,7 @@ import org.json.JSONObject;
 
 final class LockscreenWeatherSupport {
     static final Uri OUTSIDE_WEATHER_URI = Uri.parse("content://com.meizu.flyme.weather.outsideprovider");
+    static final Uri STEPOS_OUTSIDE_WEATHER_URI = Uri.parse("content://com.stepos.weather.outsideprovider");
     static final String METHOD_PUT_WEATHER = "put_lockscreen_weather";
     static final String METHOD_GET_WEATHER = "get_lockscreen_weather";
     static final String KEY_TEMP = "temp";
@@ -28,7 +29,7 @@ final class LockscreenWeatherSupport {
     static String resolveSystemWeatherPackage(Context context) {
         if (context == null) return null;
         PackageManager pm = context.getPackageManager();
-        for (String pkg : new String[]{"com.meizu.flyme.weather", "com.hy.weather.mz"}) {
+        for (String pkg : new String[]{"com.meizu.flyme.weather", "com.stepos.weather", "com.hy.weather.mz"}) {
             try {
                 pm.getPackageInfo(pkg, 0);
                 return pkg;
@@ -40,15 +41,17 @@ final class LockscreenWeatherSupport {
 
     static WeatherSnapshot queryOutsideProvider(Context ctx) {
         if (ctx == null) return null;
-        for (String method : new String[]{"GET_REAL_WEATHER", "GET_WIDGET_WEATHER"}) {
-            try {
-                Bundle result = ctx.getContentResolver().call(OUTSIDE_WEATHER_URI, method, null, null);
-                if (result == null) continue;
-                String json = result.getString("weather");
-                if (TextUtils.isEmpty(json)) continue;
-                WeatherSnapshot snapshot = parseJson(json);
-                if (snapshot != null) return snapshot;
-            } catch (Throwable ignored) {
+        for (Uri uri : new Uri[]{OUTSIDE_WEATHER_URI, STEPOS_OUTSIDE_WEATHER_URI}) {
+            for (String method : new String[]{"GET_REAL_WEATHER", "GET_WIDGET_WEATHER"}) {
+                try {
+                    Bundle result = ctx.getContentResolver().call(uri, method, null, null);
+                    if (result == null) continue;
+                    String json = result.getString("weather");
+                    if (TextUtils.isEmpty(json)) continue;
+                    WeatherSnapshot snapshot = parseJson(json);
+                    if (snapshot != null) return snapshot;
+                } catch (Throwable ignored) {
+                }
             }
         }
         return null;

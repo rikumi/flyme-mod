@@ -28,6 +28,7 @@ final class SettingsHooks {
     private static final String SENSOR_TRUE_TONE_TITLE = "屏幕色温（由 Flyme Mod 原彩控制）";
     private volatile boolean hideDisabled;
     private volatile int trueToneMode;
+    private volatile String colorTempKey = "flyme_color_temperature";
     private ContentObserver observer;
     private ContentObserver colorTempObserver;
     private Context observerContext;
@@ -68,6 +69,9 @@ final class SettingsHooks {
     private void installDisplayModeHooks(ClassLoader loader, SignalHooks.Installer installer) {
         try {
             Class<?> fragClass = Class.forName(DISPLAY_MODE_SETTINGS, false, loader);
+            if (fragClass.getName().contains("StepOS")) {
+                colorTempKey = "stepos_color_temperature";
+            }
             Field screenField = fragClass.getField("mScreen");
             Field seekbarField = fragClass.getField("mBreakerSeekbar");
             Field standFlagField = fragClass.getField("mColorTemperatureStandFlag");
@@ -120,11 +124,11 @@ final class SettingsHooks {
                 Context ctx = (Context) contextField.get(frag);
                 if (!isTrueToneActive(ctx)) return chain.proceed();
                 int before = ctx != null
-                        ? Settings.System.getInt(ctx.getContentResolver(), "flyme_color_temperature", 0)
+                        ? Settings.System.getInt(ctx.getContentResolver(), colorTempKey, 0)
                         : 0;
                 Object result = chain.proceed();
                 if (ctx != null) {
-                    Settings.System.putInt(ctx.getContentResolver(), "flyme_color_temperature", before);
+                    Settings.System.putInt(ctx.getContentResolver(), colorTempKey, before);
                 }
                 applyDisplayModeUi(frag, seekbarField, standFlagField, contextField);
                 return result;
@@ -161,7 +165,7 @@ final class SettingsHooks {
             }
         };
         observerContext.getContentResolver().registerContentObserver(
-                Settings.System.getUriFor("flyme_color_temperature"), false, colorTempObserver);
+                Settings.System.getUriFor(colorTempKey), false, colorTempObserver);
     }
 
     private void refreshAllDisplayModeFragments() {
@@ -289,7 +293,7 @@ final class SettingsHooks {
                 if (active) {
                     seekBar.setEnabled(false);
                     if (ctx != null) {
-                        int cur = Settings.System.getInt(ctx.getContentResolver(), "flyme_color_temperature", 0);
+                        int cur = Settings.System.getInt(ctx.getContentResolver(), colorTempKey, 0);
                         if (seekBar.getProgress() != cur) seekBar.setProgress(cur);
                         Object flagObj = standFlagField.get(frag);
                         if (flagObj instanceof ImageView flag) {

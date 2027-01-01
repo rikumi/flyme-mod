@@ -22,8 +22,9 @@ final class CombinedSettingsButtonHooks {
     private final BooleanSupplier enabled;
     private final BiConsumer<String, Throwable> log;
     private final Class<?> headerType;
-    private final Field button, classicOwner, settingListener, qsHeader;
+    private final Field button, settingButton, classicOwner, settingListener, qsHeader;
     private final Method classicMode;
+    private final boolean stepOsHeader;
     private final int settingsIcon, settingsDescription;
     private final Map<View, Original> originals = new WeakHashMap<>();
 
@@ -34,9 +35,11 @@ final class CombinedSettingsButtonHooks {
         this.log = log;
         headerType = loader.loadClass(HEADER);
         button = headerType.getField("mQSNotificationFilterBtn");
+        settingButton = headerType.getField("mQsTilesSettingButton");
         classicOwner = headerType.getField("mIsBelongToClassicPanel");
         settingListener = headerType.getField("mSettingClickListener");
         classicMode = headerType.getDeclaredMethod("isClassicalPanel");
+        stepOsHeader = StepOsCompat.isStepOsSystemUi(loader);
         Class<?> qs = loader.loadClass(QS);
         qsHeader = qs.getField("mHeader");
         qs.getDeclaredMethod("lambda$onComponentCreated$1", View.class);
@@ -80,6 +83,32 @@ final class CombinedSettingsButtonHooks {
             ((View.OnClickListener) settingListener.get(header)).onClick((View) chain.getArg(0));
             return null;
         }, View.class);
+        if (stepOsHeader) {
+            // StepAOS StepOSQSImpl.setFullyExpanded(expanded) passes expanded to setSettingButtonVisibile,
+            // whereas stock Flyme MzQSImpl always passes false in classic mode. Hide the duplicate
+            // mQsTilesSettingButton while mQSNotificationFilterBtn serves as the Settings button.
+            installer.hook(HEADER, "setSettingButtonVisibile", chain -> {
+                View header = (View) chain.getThisObject();
+                settings.accept(header.getContext());
+                if (shouldReplace(header) && Boolean.TRUE.equals(chain.getArg(0))) {
+                    return chain.proceed(new Object[]{Boolean.FALSE});
+                }
+                return chain.proceed();
+            }, boolean.class);
+            try {
+                headerType.getDeclaredMethod("applySettingButtonVisibility");
+                installer.hook(HEADER, "applySettingButtonVisibility", chain -> {
+                    Object res = chain.proceed();
+                    View header = (View) chain.getThisObject();
+                    settings.accept(header.getContext());
+                    if (shouldReplace(header)) {
+                        View sBtn = (View) settingButton.get(header);
+                        if (sBtn != null && sBtn.getVisibility() != View.GONE) sBtn.setVisibility(View.GONE);
+                    }
+                    return res;
+                });
+            } catch (NoSuchMethodException ignored) {}
+        }
         deoptimize.accept(headerType.getDeclaredMethod("updateResources"));
     }
 
@@ -110,6 +139,10 @@ final class CombinedSettingsButtonHooks {
         if (replace) {
             if (nativeImageWritten || !original.replaced) image.setImageResource(settingsIcon);
             image.setContentDescription(header.getResources().getString(settingsDescription));
+            if (stepOsHeader) {
+                View sBtn = (View) settingButton.get(header);
+                if (sBtn != null && sBtn.getVisibility() != View.GONE) sBtn.setVisibility(View.GONE);
+            }
         } else if (original.replaced) {
             if (!nativeImageWritten) image.setImageDrawable(original.drawable);
             image.setContentDescription(original.description);

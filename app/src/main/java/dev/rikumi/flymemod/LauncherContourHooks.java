@@ -34,6 +34,8 @@ final class LauncherContourHooks {
     private final Class<?> folderIcon, bubbleTextView, floatingIconView, pressedWidget, widgetTitle;
     private final Method pressedWidgetBounds;
     private final Object customWidgetTag;
+    private final String orientAboutVendorMethod;
+    private final boolean hasShowArrow;
     private final Map<Drawable, IconMask> iconMasks = new WeakHashMap<>();
     private final Map<View, LauncherContourRenderer> renderers = new WeakHashMap<>();
     private final Map<View, SmoothShape> smoothShapes = new WeakHashMap<>();
@@ -63,8 +65,13 @@ final class LauncherContourHooks {
         pressedWidget = loader.loadClass("com.meizu.flyme.launcher.widget.FlymeLauncherAppWidgetHostView");
         pressedWidgetBounds = pressedWidget.getMethod("getIconBounds", View.class, Rect.class);
         widgetTitle = loader.loadClass("com.meizu.flyme.launcher.widget.view.FlymeWidgetTitleContainer");
-        customWidgetTag = loader.loadClass("com.meizu.flyme.launcher.utils.FlymeWidgetUtils")
-                .getField("TAG_FLYME_WIDGET_CUSTOM_VIEW").get(null);
+        Object widgetTag = null;
+        try {
+            Class<?> widgetUtils = loader.loadClass("com.meizu.flyme.launcher.utils.FlymeWidgetUtils");
+            widgetTag = StepOsCompat.field(widgetUtils,
+                    "TAG_FLYME_WIDGET_CUSTOM_VIEW", "TAG_STEPOS_WIDGET_CUSTOM_VIEW").get(null);
+        } catch (ReflectiveOperationException ignored) {}
+        customWidgetTag = widgetTag;
         folderIcon = loader.loadClass("com.android.launcher3.folder.FolderIcon");
         folderPreview = folderIcon.getMethod("getFolderBackground");
         bubbleTextView = loader.loadClass("com.android.launcher3.BubbleTextView");
@@ -75,7 +82,8 @@ final class LauncherContourHooks {
         iconPixels = field(loader.loadClass("com.android.launcher3.icons.BitmapInfo"), "icon");
         anchorView = a.getMethod("getAnchorView"); leftAligned = field(a, "mIsLeftAligned");
         reorient = a.getDeclaredMethod("orientAboutObject"); reorient.setAccessible(true);
-        a.getDeclaredMethod("flymeOrientAboutObject", boolean.class, boolean.class);
+        orientAboutVendorMethod = StepOsCompat.declaredMethod(a,
+                "flymeOrientAboutObject", "steposOrientAboutObject", boolean.class, boolean.class).getName();
         Class<?> spring = loader.loadClass(SPRING);
         springPopup = field(spring, "mPopupView");
         spring.getDeclaredMethod("animateOpen");
@@ -91,7 +99,12 @@ final class LauncherContourHooks {
                 float.class, float.class, float.class, float.class, float.class, float.class, boolean.class);
         blurAlpha = field(b, "mAlpha"); blurVisible = field(b, "mVisible");
         arrow = field(a, "mArrow"); menuRadius = field(a, "mOutlineRadius");
-        a.getMethod("showArrow", boolean.class);
+        boolean showArrowFound = false;
+        try {
+            a.getMethod("showArrow", boolean.class);
+            showArrowFound = true;
+        } catch (NoSuchMethodException ignored) {}
+        hasShowArrow = showArrowFound;
         p.getDeclaredMethod("drawBackground", Canvas.class); w.getDeclaredMethod("draw", Canvas.class);
         a.getDeclaredMethod("onLayout", boolean.class, int.class, int.class, int.class, int.class);
     }
@@ -171,11 +184,13 @@ final class LauncherContourHooks {
             if (alignment.getAsBoolean()) alignFolderMenu(host);
             return result;
         }, boolean.class, int.class, int.class, int.class, int.class);
-        installer.hook(POPUP, "showArrow", chain -> {
-            Object result = chain.proceed();
-            suppressArrow((View) chain.getThisObject(), true);
-            return result;
-        }, boolean.class);
+        if (hasShowArrow) {
+            installer.hook(POPUP, "showArrow", chain -> {
+                Object result = chain.proceed();
+                suppressArrow((View) chain.getThisObject(), true);
+                return result;
+            }, boolean.class);
+        }
         installer.hook(SPRING, "animateOpen", chain -> {
             Object result = chain.proceed();
             View popup = (View) springPopup.get(chain.getThisObject());
@@ -188,7 +203,7 @@ final class LauncherContourHooks {
             suppressArrow((View) chain.getThisObject(), true);
             return result;
         });
-        installer.hook(POPUP, "flymeOrientAboutObject", chain -> {
+        installer.hook(POPUP, orientAboutVendorMethod, chain -> {
             Object result = chain.proceed();
             View popup = (View) chain.getThisObject(); track(popup);
             if (alignment.getAsBoolean()) alignFolderMenu(popup);
@@ -214,7 +229,11 @@ final class LauncherContourHooks {
             catch (Exception | LinkageError error) { report(host, error); }
             return result;
         }, Canvas.class);
-        new LauncherIconSurfaceContourHooks(loader, settings, icon, log).install(installer, deoptimize);
+        try {
+            new LauncherIconSurfaceContourHooks(loader, settings, icon, log).install(installer, deoptimize);
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError error) {
+            log.accept("Optional launcher floating-surface icon contour hooks unavailable", error);
+        }
         Class<?> drag = loader.loadClass("com.android.launcher3.dragndrop.DragView");
         Field dragMask = field(drag, "mScaledMaskPath");
         Method dragDraw = drag.getDeclaredMethod("draw", Canvas.class);
@@ -254,7 +273,7 @@ final class LauncherContourHooks {
         deoptimizeByName(loader, deoptimize, WIDGET, "dispatchDraw", "draw", "onLayout", "updateAppWidget");
         deoptimizeByName(loader, deoptimize, "com.android.launcher3.widget.LauncherAppWidgetHostView", "dispatchDraw", "draw", "onLayout", "updateAppWidget");
         deoptimizeByName(loader, deoptimize, "com.meizu.flyme.launcher.widget.FlymeLauncherAppWidgetHostView", "dispatchDraw", "draw", "onLayout", "updateAppWidget");
-        deoptimizeByName(loader, deoptimize, POPUP, "onLayout", "showArrow", "addArrow", "flymeOrientAboutObject", "orientAboutObject");
+        deoptimizeByName(loader, deoptimize, POPUP, "onLayout", "showArrow", "addArrow", orientAboutVendorMethod, "orientAboutObject");
         deoptimizeByName(loader, deoptimize, "com.android.launcher3.popup.PopupContainerWithArrow", "onLayout", "showArrow", "addArrow", "orientAboutObject");
         deoptimizeByName(loader, deoptimize, SPRING, "animateOpen");
         deoptimizeByName(loader, deoptimize, "com.meizu.flyme.launcher.popup.PopupContainerSpringAnimationSet$$ExternalSyntheticLambda0", "run", "onAnimationStart", "onAnimationEnd");
@@ -516,7 +535,7 @@ final class LauncherContourHooks {
                 // Flyme drawChild applies this scale outside the child View matrix.
                 View content = target;
                 while (content.getParent() instanceof View parent && parent != host) content = parent;
-                if (!widgetTitle.isInstance(content) && !customWidgetTag.equals(content.getTag())) {
+                if (!widgetTitle.isInstance(content) && (customWidgetTag == null || !customWidgetTag.equals(content.getTag()))) {
                     pressedWidgetBounds.invoke(host, content, scratchRect);
                     float scale = ((Number)widgetScale.invoke(host)).floatValue();
                     canvas.scale(scale, scale, scratchRect.exactCenterX(), scratchRect.exactCenterY());

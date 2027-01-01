@@ -36,7 +36,8 @@ final class SplitNetworkCardHooks {
     private final Field wifiTextContainerField, bluetoothTextContainerField;
     private final Field wifiIconField, bluetoothIconField, wifiChevronField, bluetoothChevronField;
     private final Field lastWifiSnapshotField, lastBluetoothSnapshotField;
-    private final Field iconGlyphField, iconCircleBgField;
+    private final Field iconGlyphField, iconCircleBgField, cardGlassField;
+    private final Method glassSuspendMethod, glassReleaseMethod, glassResumeMethod;
     private volatile Field snapshotStateField, snapshotShowSideViewField;
     private int verticalGapDimenId = -1, horizontalGapDimenId = -1;
     private int tileBgDrawableId = -1, bgLayerId = -1, cornerRadiusDimenId = -1;
@@ -97,11 +98,29 @@ final class SplitNetworkCardHooks {
         circleColor = icon.getMethod("getCircleIconBgColor", String.class, int.class);
         circleTint = icon.getMethod("setCircleIconBg", int.class);
         iconColor = icon.getMethod("getIconColorForState", int.class);
-        Class<?> smooth = loader.loadClass("com.android.systemui.qs.CustomSmoothCornerDrawable");
-        smoothDrawable = smooth.getConstructor();
-        smoothRadius = smooth.getMethod("setRadius", float.class);
+        Class<?> smooth = StepOsCompat.tryLoadClass(loader, "com.android.systemui.qs.CustomSmoothCornerDrawable");
+        if (smooth != null) {
+            smoothDrawable = smooth.getConstructor();
+            smoothRadius = smooth.getMethod("setRadius", float.class);
+        } else {
+            smoothDrawable = null;
+            smoothRadius = null;
+        }
         smoothOutline = loader.loadClass("com.flyme.systemui.utils.SystemUICommonUtils")
                 .getMethod("setViewSmoothCorner", View.class, float.class);
+        Field gf = null;
+        Method gSuspend = null, gRelease = null, gResume = null;
+        try {
+            gf = StepOsCompat.declaredField(network, "glass", null);
+            Class<?> gCls = gf.getType();
+            gSuspend = gCls.getMethod("suspendEffect");
+            gRelease = gCls.getMethod("releaseNow");
+            gResume = gCls.getMethod("resumeEffect");
+        } catch (ReflectiveOperationException ignored) {}
+        cardGlassField = gf;
+        glassSuspendMethod = gSuspend;
+        glassReleaseMethod = gRelease;
+        glassResumeMethod = gResume;
     }
 
     void install(SignalHooks.Installer installer) {
@@ -185,6 +204,7 @@ final class SplitNetworkCardHooks {
         if (wifi == null || mobile == null || bt == null || !(wifi.getParent() instanceof View wrapper)) return;
         if (style.getAsInt() == 0) {
             restore(card); restore(wrapper); restore(wifi); restore(bt); restore(mobile);
+            toggleCardGlass(card, true);
             horizontalCards.remove(card);
             for (int idx = 0; idx < 2; idx++) {
                 boolean isWifi = idx == 0;
@@ -204,8 +224,13 @@ final class SplitNetworkCardHooks {
             return;
         }
         remember(card); remember(wrapper); remember(wifi); remember(bt); remember(mobile);
+        toggleCardGlass(card, false);
         if (!(card.getBackground() instanceof ColorDrawable drawable) || drawable.getColor() != Color.TRANSPARENT) {
             card.setBackground(new ColorDrawable(Color.TRANSPARENT));
+        }
+        if (card.getClipToOutline()) {
+            card.setClipToOutline(false);
+            card.setOutlineProvider(ViewOutlineProvider.BACKGROUND);
         }
         if (wrapper.getPaddingTop() != 0 || wrapper.getPaddingBottom() != 0) {
             wrapper.setPadding(wrapper.getPaddingLeft(), 0, wrapper.getPaddingRight(), 0);
@@ -352,31 +377,65 @@ final class SplitNetworkCardHooks {
             bgId = card.getResources().getIdentifier("background", "id", "com.android.systemui");
             bgLayerId = bgId;
         }
-        if (!(row.getBackground() instanceof LayerDrawable)) {
+        if (!(row.getBackground() instanceof LayerDrawable)
+                && !(row.getBackground() instanceof android.graphics.drawable.GradientDrawable)) {
             int id = tileBgDrawableId;
             if (id < 0) {
                 id = card.getResources().getIdentifier("qs_tile_background", "drawable", "com.android.systemui");
                 tileBgDrawableId = id;
             }
             if (id != 0) {
-                LayerDrawable layers = (LayerDrawable) card.getContext().getDrawable(id).mutate();
                 int radiusId = cornerRadiusDimenId;
                 if (radiusId < 0) {
                     radiusId = card.getResources().getIdentifier("qs_corner_radius", "dimen", "com.android.systemui");
                     cornerRadiusDimenId = radiusId;
                 }
                 float radius = card.getResources().getDimensionPixelSize(radiusId);
-                Drawable surface = (Drawable) smoothDrawable.newInstance();
-                smoothRadius.invoke(surface, radius);
-                layers.setDrawableByLayerId(bgId, surface);
-                row.setBackground(layers);
-                smoothOutline.invoke(null, row, radius);
+                if (smoothDrawable != null) {
+                    LayerDrawable layers = (LayerDrawable) card.getContext().getDrawable(id).mutate();
+                    Drawable surface = (Drawable) smoothDrawable.newInstance();
+                    smoothRadius.invoke(surface, radius);
+                    layers.setDrawableByLayerId(bgId, surface);
+                    row.setBackground(layers);
+                    smoothOutline.invoke(null, row, radius);
+                } else {
+                    // On StepAOS, qs_tile_background contains nested layers with fixed radii that
+                    // cause double-corner artifacts when combined with TileCornerHooks; use a single
+                    // clean GradientDrawable clipped with smoothOutline so natural corners match StepAOS 50%.
+                    float stepOsRadius = (row.getWidth() > 0 && row.getHeight() > 0)
+                            ? Math.min(row.getWidth(), row.getHeight()) / 2f : radius;
+                    android.graphics.drawable.GradientDrawable gd = new android.graphics.drawable.GradientDrawable();
+                    gd.setShape(android.graphics.drawable.GradientDrawable.RECTANGLE);
+                    gd.setCornerRadius(0f);
+                    gd.setColor(color);
+                    row.setBackground(gd);
+                    smoothOutline.invoke(null, row, stepOsRadius);
+                    row.setClipToOutline(true);
+                }
             }
         }
         if (row.getBackground() instanceof LayerDrawable layers) {
             Drawable surface = layers.findDrawableByLayerId(bgId);
             if (surface != null) surface.setTint(color);
+        } else if (row.getBackground() instanceof android.graphics.drawable.GradientDrawable gd) {
+            gd.mutate();
+            gd.setColor(color);
         }
+    }
+
+    private void toggleCardGlass(View card, boolean enable) {
+        if (cardGlassField == null) return;
+        try {
+            Object glass = cardGlassField.get(card);
+            if (glass == null) return;
+            if (enable) {
+                if (glassResumeMethod != null) glassResumeMethod.invoke(glass);
+            } else {
+                // releaseNow() clears suspended=false, so call releaseNow() first and suspendEffect() second.
+                if (glassReleaseMethod != null) glassReleaseMethod.invoke(glass);
+                if (glassSuspendMethod != null) glassSuspendMethod.invoke(glass);
+            }
+        } catch (ReflectiveOperationException | RuntimeException ignored) {}
     }
 
     private boolean snapshotShowSideView(Object snapshot) throws ReflectiveOperationException {

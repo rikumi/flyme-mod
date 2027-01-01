@@ -89,7 +89,7 @@ final class HeaderSingleLineLayout {
     private static void alignBaseline(TextView clock, TextView date, View container) {
         if (clock.getHeight() <= 0 || date.getHeight() <= 0 || date.getBaseline() < 0) return;
         float baseline = clock.getBaseline();
-        if (clock.getClass().getName().equals("com.flyme.systemui.statusbar.phone.MzTextClockAlignBottom")) {
+        if (StepOsCompat.matchesClass(clock, "com.flyme.systemui.statusbar.phone.MzTextClockAlignBottom")) {
             android.text.Layout layout = clock.getLayout();
             if (layout == null || layout.getLineCount() == 0) return;
             baseline = (clock.getHeight() - layout.getHeight()) / 2f + layout.getLineBaseline(0);

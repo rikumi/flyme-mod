@@ -39,14 +39,27 @@ final class AddPanelHooks {
             return chain.proceed();
         }, Context.class, String.class, boolean.class);
 
-        installer.hook(PANEL, "createTileView", chain -> {
-            View view = (View) chain.getThisObject();
-            settings.accept(view.getContext());
-            Boolean previous = labelScope.get();
-            labelScope.set(true);
-            try { return chain.proceed(); }
-            finally { restoreScope(previous); }
-        }, record);
+        try {
+            panel.getDeclaredMethod("createTileView", record);
+            installer.hook(PANEL, "createTileView", chain -> {
+                View view = (View) chain.getThisObject();
+                settings.accept(view.getContext());
+                Boolean previous = labelScope.get();
+                labelScope.set(true);
+                try { return chain.proceed(); }
+                finally { restoreScope(previous); }
+            }, record);
+        } catch (NoSuchMethodException ignored) {
+            panel.getDeclaredMethod("createQsTileView", String.class);
+            installer.hook(PANEL, "createQsTileView", chain -> {
+                View view = (View) chain.getThisObject();
+                settings.accept(view.getContext());
+                Boolean previous = labelScope.get();
+                labelScope.set(true);
+                try { return chain.proceed(); }
+                finally { restoreScope(previous); }
+            }, String.class);
+        }
 
         for (String method : new String[]{"onAttachedToWindow", "updateLabelVisibility", "onInit"}) {
             boolean syncAfter = !"onInit".equals(method);

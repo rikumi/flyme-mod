@@ -130,7 +130,7 @@ final class StatusBarSignalDrawable extends Drawable implements Drawable.Callbac
         try {
             if (offset != 0f) canvas.translate(-offset, 0);
             if (signal.wifi() && style != StatusBarIconStyle.DEFAULT)
-                canvas.translate(.5f * density, -.5f * density);
+                canvas.translate(.5f * density, colorOs() ? 0f : -.5f * density);
             artwork.draw(canvas);
         } finally {
             canvas.restoreToCount(saved);

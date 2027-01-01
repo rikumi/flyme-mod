@@ -15,7 +15,7 @@ final class RecentsCornerHooks {
     private static final String PARAMS = "com.android.quickstep.FullscreenDrawParams";
     private static final String TASK = "com.android.quickstep.views.TaskView";
     private final Class<?> paramsClass;
-    private final Field taskRadius, windowRadius, currentRadius, noScaleRadius;
+    private final Field taskRadius, windowRadius, currentRadius, noScaleRadius, taskParamsField;
     private final Method setProgress, updateTask, taskParams, container, deviceProfile;
     private final Field profileWidth, simulatorProfile, simulatorTaskBounds;
     private final Field simulatorParams, simulatorContext;
@@ -37,7 +37,16 @@ final class RecentsCornerHooks {
         setProgress=paramsClass.getDeclaredMethod("setProgress",float.class,float.class,float.class);
         Class<?> task=loader.loadClass(TASK);
         task.getDeclaredMethod("onAttachedToWindow");
-        taskParams=task.getDeclaredMethod("getThumbnailFullscreenParams"); taskParams.setAccessible(true);
+        Method paramsGetter = null;
+        Field paramsField = null;
+        try {
+            paramsGetter = task.getDeclaredMethod("getThumbnailFullscreenParams");
+            paramsGetter.setAccessible(true);
+        } catch (NoSuchMethodException ignored) {
+            paramsField = field(task, "thumbnailFullscreenParams");
+        }
+        taskParams = paramsGetter;
+        taskParamsField = paramsField;
         container=task.getDeclaredMethod("getContainer"); container.setAccessible(true);
         deviceProfile=container.getReturnType().getMethod("getDeviceProfile");
         profileWidth=loader.loadClass("com.android.launcher3.DeviceProfile").getField("widthPx");
@@ -87,7 +96,9 @@ final class RecentsCornerHooks {
         },float.class,float.class,float.class);
         installer.hook(TASK,"onAttachedToWindow",chain -> {
             View card=(View)chain.getThisObject();
-            settings.accept(card.getContext()); trackOwner(taskParams.invoke(card),card.getContext(),card,false);
+            settings.accept(card.getContext());
+            Object paramsObj = taskParams != null ? taskParams.invoke(card) : taskParamsField.get(card);
+            trackOwner(paramsObj,card.getContext(),card,false);
             Object result=chain.proceed(); synchronized(cards) { cards.put(card,true); }
             if(enabled.getAsBoolean()) updateTask.invoke(card);
             return result;

@@ -98,22 +98,38 @@ final class SmallWindowInputHooks {
         show = accessible(consumer.getDeclaredMethod("show", transaction, int.class));
         for (Method method : new Method[]{count, child, asTask, taskArea, visible, windowRoot, position})
             method.setAccessible(true);
-        Class<?> inject = loader.loadClass(WM + "FlymeWindowManagerInjectImpl");
-        Class<?> result = loader.loadClass("flyme.hook.Inject$ResultOne");
-        Field arg1 = result.getField("arg1");
-        Method accept = inject.getDeclaredMethod("injectInputMonitorAcceptWindow", result, consumer, transaction, window);
-        installer.hook(inject.getName(), accept.getName(), chain -> {
-            // The native consumer is above all task surfaces; exclude expanded windows.
-            boolean pending = Boolean.TRUE.equals(arg1.get(chain.getArg(0)));
-            Object value = chain.proceed();
-            if (enabled() && pending && Boolean.FALSE.equals(arg1.get(chain.getArg(0)))) {
-                try {
-                    Object root = windowRoot.invoke(chain.getArg(3));
-                    if (root != null) updateRegion(chain.getArg(1), chain.getArg(2), taskArea.invoke(root));
-                } catch (ReflectiveOperationException | RuntimeException error) { report(error); }
-            }
-            return value;
-        }, result, consumer, transaction, window);
+        Class<?> stepOsInputExt = StepOsCompat.tryLoadClass(loader, WM + "StepOSInputMonitorExtImpl");
+        Method accept;
+        if (stepOsInputExt != null) {
+            accept = stepOsInputExt.getDeclaredMethod("injectInputMonitorAcceptWindow", consumer, transaction, window);
+            installer.hook(stepOsInputExt.getName(), accept.getName(), chain -> {
+                Object value = chain.proceed();
+                if (enabled() && Boolean.FALSE.equals(value)) {
+                    try {
+                        Object root = windowRoot.invoke(chain.getArg(2));
+                        if (root != null) updateRegion(chain.getArg(0), chain.getArg(1), taskArea.invoke(root));
+                    } catch (ReflectiveOperationException | RuntimeException error) { report(error); }
+                }
+                return value;
+            }, consumer, transaction, window);
+        } else {
+            Class<?> inject = loader.loadClass(WM + "FlymeWindowManagerInjectImpl");
+            Class<?> result = loader.loadClass("flyme.hook.Inject$ResultOne");
+            Field arg1 = result.getField("arg1");
+            accept = inject.getDeclaredMethod("injectInputMonitorAcceptWindow", result, consumer, transaction, window);
+            installer.hook(inject.getName(), accept.getName(), chain -> {
+                // The native consumer is above all task surfaces; exclude expanded windows.
+                boolean pending = Boolean.TRUE.equals(arg1.get(chain.getArg(0)));
+                Object value = chain.proceed();
+                if (enabled() && pending && Boolean.FALSE.equals(arg1.get(chain.getArg(0)))) {
+                    try {
+                        Object root = windowRoot.invoke(chain.getArg(3));
+                        if (root != null) updateRegion(chain.getArg(1), chain.getArg(2), taskArea.invoke(root));
+                    } catch (ReflectiveOperationException | RuntimeException error) { report(error); }
+                }
+                return value;
+            }, result, consumer, transaction, window);
+        }
         Class<?> pin = loader.loadClass(WM + "FlymePinWindowControllerImpl");
         Method input = pin.getDeclaredMethod("onInputEvent", InputEvent.class);
         installer.hook(pin.getName(), input.getName(), chain -> {

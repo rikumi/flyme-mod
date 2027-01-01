@@ -489,7 +489,7 @@ final class SignalHooks {
         return view.getResources().getIdentifier(name, "id", "com.android.systemui");
     }
 
-    private Class<?> type(String name) throws ClassNotFoundException { return Class.forName(name, false, loader); }
+    private Class<?> type(String name) throws ClassNotFoundException { return loader.loadClass(name); }
 
     private static final class Mobile {
         final ViewGroup root;

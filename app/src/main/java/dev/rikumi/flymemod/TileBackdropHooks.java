@@ -249,9 +249,15 @@ final class TileBackdropHooks {
         Class<?> region = loader.loadClass("com.android.internal.graphics.drawable.FlymeEffectDrawable$FlymeEffectRegion");
         regionArray = Array.newInstance(region,0).getClass();
         regionId = region.getField("flymeEffectId"); regionRect = region.getField("rect"); regionAlpha = region.getField("alpha");
-        Class<?> smooth = loader.loadClass("com.android.systemui.qs.CustomSmoothCornerDrawable");
+        Class<?> smooth = StepOsCompat.tryLoadClass(loader, "com.android.systemui.qs.CustomSmoothCornerDrawable");
         smoothDrawable = smooth;
-        smoothRadius = smooth.getField("radius"); smoothness = smooth.getField("smoothness");
+        if (smooth != null) {
+            smoothRadius = smooth.getField("radius");
+            smoothness = smooth.getField("smoothness");
+        } else {
+            smoothRadius = null;
+            smoothness = null;
+        }
         tileBackground = loader.loadClass("com.android.systemui.qs.tileimpl.QSTileViewImpl").getField("backgroundDrawable");
         customTileBackground = loader.loadClass("com.flyme.systemui.qs.tileimpl.FlymeCustomQSTileView").getField("backgroundDrawable");
         Class<?> curve = loader.loadClass("com.meizu.common.util.SmoothCornerPathGenerator$BezierCurve");
@@ -407,7 +413,7 @@ final class TileBackdropHooks {
             }
             return; // The owner is bound after inflation; its outline clips the complete slider.
         }
-        int role = NETWORK.equals(view.getClass().getName()) ? 1 : 0;
+        int role = StepOsCompat.matchesClass(view, NETWORK) ? 1 : 0;
         observe(view, role);
         if (role == 1) observeNetworkRows(view);
     }
@@ -725,7 +731,13 @@ final class TileBackdropHooks {
                     Drawable surface = layers.findDrawableByLayerId(backgroundId);
                     if (surface != null) background = surface;
                 }
-                boolean smooth = smoothDrawable.isInstance(background);
+                boolean smooth = smoothDrawable != null && smoothDrawable.isInstance(background);
+                if (!smooth && smoothDrawable == null && !notification && !media && networkRole != 3
+                        && !StepOsCompat.matchesClass(view, "com.flyme.systemui.qs.tileimpl.SquareQSTileViewImpl")) {
+                    try {
+                        smooth = smoothCornersEnabled.getBoolean(null);
+                    } catch (IllegalAccessException | RuntimeException ignored) {}
+                }
                 float radius = 0, smoothing = 0;
                 int cachedNotificationActualHeight = -1;
                 if (notification) {
@@ -745,22 +757,57 @@ final class TileBackdropHooks {
                 } else if (slider) {
                     // The rectangular progress drawable is clipped by the owner's natural curve.
                     bounds.set(0, 0, view.getWidth(), view.getHeight());
-                    radius = view.getResources().getDimension(radiusId);
-                    smooth = smoothCornersEnabled.getBoolean(null);
-                    if (smooth) {
-                        smoothing = 0.2f;
-                        // Same limit as SmoothCornerPathGenerator.getSmoothnessRadiusLimit.
-                        radius = Math.min(radius, Math.min(bounds.width(), bounds.height()) / (2f*(1f+smoothing)));
+                    if (smoothDrawable == null && corners != null && corners.isActive()) {
+                        radius = corners.radius(view, bounds.width(), bounds.height());
+                        smoothing = corners.smoothing(radius, bounds.width(), bounds.height());
+                        smooth = smoothing > 0f;
+                    } else {
+                        radius = view.getResources().getDimension(radiusId);
+                        smooth = smoothCornersEnabled.getBoolean(null);
+                        if (smooth) {
+                            smoothing = 0.2f;
+                            // Same limit as SmoothCornerPathGenerator.getSmoothnessRadiusLimit.
+                            radius = Math.min(radius, Math.min(bounds.width(), bounds.height()) / (2f*(1f+smoothing)));
+                        }
                     }
-                } else if (smooth) {
+                } else if (smooth && smoothDrawable != null && smoothDrawable.isInstance(background)) {
                     bounds.set(background.getBounds());
                     radius = smoothRadius.getFloat(background); smoothing = smoothness.getFloat(background);
+                } else if (smoothDrawable == null && corners != null && corners.isActive()
+                        && view.getWidth() > 0 && view.getHeight() > 0 && networkRole != 3) {
+                    bounds.set(0, 0, view.getWidth(), view.getHeight());
+                    radius = corners.radius(view, bounds.width(), bounds.height());
+                    smoothing = corners.smoothing(radius, bounds.width(), bounds.height());
+                    smooth = smoothing > 0f;
                 } else {
                     if (background != null) background.getOutline(outline);
                     if (!outline.getRect(bounds) && view.getOutlineProvider() != null)
                         view.getOutlineProvider().getOutline(view, outline);
-                    if (!outline.getRect(bounds)) { remove(view); return; }
-                    radius = Math.max(0, outline.getRadius());
+                    if (!outline.getRect(bounds)) {
+                        if (view.getWidth() > 0 && view.getHeight() > 0 && smoothDrawable == null) {
+                            bounds.set(0, 0, view.getWidth(), view.getHeight());
+                            if (StepOsCompat.matchesClass(view, "com.flyme.systemui.qs.tileimpl.SquareQSTileViewImpl")) {
+                                radius = Math.min(bounds.width(), bounds.height()) / 2f;
+                            } else if (corners != null && corners.isEnabled()) {
+                                radius = corners.radius(view, bounds.width(), bounds.height());
+                            } else {
+                                int rid = view.getResources().getIdentifier("qs_corner_radius", "dimen", "com.android.systemui");
+                                radius = rid != 0 ? view.getResources().getDimension(rid) : 22f * view.getResources().getDisplayMetrics().density;
+                            }
+                        } else {
+                            remove(view); return;
+                        }
+                    } else {
+                        radius = Math.max(0, outline.getRadius());
+                        if (radius <= 0f && smooth && smoothDrawable == null) {
+                            int rid = view.getResources().getIdentifier("qs_corner_radius", "dimen", "com.android.systemui");
+                            radius = rid != 0 ? view.getResources().getDimension(rid) : 22f * view.getResources().getDisplayMetrics().density;
+                        }
+                    }
+                    if (smooth) {
+                        smoothing = 0.2f;
+                        radius = Math.min(radius, Math.min(bounds.width(), bounds.height()) / (2f * (1f + smoothing)));
+                    }
                 }
                 if (bounds.isEmpty()) { remove(view); return; }
                 boolean motion = ShadeMotionBudget.isAnimating();

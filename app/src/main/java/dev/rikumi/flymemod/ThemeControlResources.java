@@ -4,7 +4,8 @@ final class ThemeControlResources {
     static boolean spectralSlider(String pkg, Class<?> type) {
         if (!"com.android.settings".equals(pkg)) return false;
         for (; type != null; type = type.getSuperclass())
-            if ("com.meizu.settings.coloradjust.MzBreakerSeekbar".equals(type.getName())) return true;
+            if ("com.meizu.settings.coloradjust.MzBreakerSeekbar".equals(type.getName())
+                    || "com.stepos.settings.coloradjust.StepOSBreakerSeekbar".equals(type.getName())) return true;
         return false;
     }
     static boolean inputView(Class<?> type) {
@@ -14,14 +15,15 @@ final class ThemeControlResources {
     }
 
     static boolean iconStyleBorder(String pkg,String id) {
-        return "com.meizu.flyme.launcher".equals(pkg) && "icon_pack_item_bg".equals(id);
+        return StepOsCompat.isLauncherPackageName(pkg) && "icon_pack_item_bg".equals(id);
     }
 
     static boolean sliderView(Class<?> type) {
         for(;type!=null;type=type.getSuperclass()) {
             String name=type.getName();
             if("android.widget.AbsSeekBar".equals(name)
-                    ||"com.meizu.common.widget.AbsSeekBar".equals(name))return true;
+                    ||"com.meizu.common.widget.AbsSeekBar".equals(name)
+                    ||"com.stepos.common.widget.AbsSeekBar".equals(name))return true;
         }
         return false;
     }

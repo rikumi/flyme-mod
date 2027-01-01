@@ -18,7 +18,7 @@ final class GestureBarWidthHooks {
     private final Consumer<Context> settings;
     private final BooleanSupplier enabled;
     private final IntSupplier widthDp;
-    private final Field mbackRadius, mbackPaint, handleRadius, handlePaint, bottom, progress, shrink,
+    private final Field mbackRadius, mbackPaint, mbackBottom, handleRadius, handlePaint, bottom, progress, shrink,
             shrinkWidth, additionalWidth, additionalHeight;
     private final Set<View> views = Collections.newSetFromMap(new WeakHashMap<>());
 
@@ -27,6 +27,9 @@ final class GestureBarWidthHooks {
         this.settings=settings; this.enabled=enabled; this.widthDp=widthDp;
         Class<?> mback=loader.loadClass(MBACK), handle=loader.loadClass(HANDLE);
         mbackRadius=mback.getField("mRadius"); mbackPaint=mback.getField("mPaint");
+        Field mbBottom = null;
+        try { mbBottom = mback.getField("mBottom"); } catch (NoSuchFieldException ignored) {}
+        mbackBottom = mbBottom;
         handleRadius=handle.getField("mRadius"); handlePaint=handle.getField("mPaint");
         bottom=handle.getField("mBottom"); progress=handle.getField("mPulseAnimationProgress");
         shrink=handle.getField("mShrink"); shrinkWidth=handle.getField("mShrinkWidthForAnimation");
@@ -40,8 +43,9 @@ final class GestureBarWidthHooks {
             View view=(View)chain.getThisObject(); views.add(view); settings.accept(view.getContext());
             if(!enabled.getAsBoolean())return chain.proceed();
             float radius=mbackRadius.getInt(view), width=length(view), left=(view.getWidth()-width)/2f;
-            // Match the native integer center calculation, including odd pixel heights.
-            float top=view.getHeight()/2-radius;
+            float top = mbackBottom != null
+                    ? view.getHeight() - radius * 2f - mbackBottom.getInt(view)
+                    : view.getHeight() / 2 - radius;
             ((Canvas)chain.getArg(0)).drawRoundRect(left,top,left+width,top+radius*2f,
                     radius,radius,(Paint)mbackPaint.get(view));
             return null;

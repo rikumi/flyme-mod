@@ -36,11 +36,18 @@ final class CircleTileHooks {
         background = tile.getField("backgroundDrawable");
         ripple = tile.getField("qsTileBackground");
         press = tile.getField("drawableForDisplayPressState");
-        smoothClass = loader.loadClass("com.android.systemui.qs.CustomSmoothCornerDrawable");
-        radius = smoothClass.getField("radius");
-        smoothness = smoothClass.getField("smoothness");
-        setRadius = smoothClass.getMethod("setRadius", float.class);
-        updatePath = smoothClass.getMethod("updatePathAndBitmap");
+        smoothClass = StepOsCompat.tryLoadClass(loader, "com.android.systemui.qs.CustomSmoothCornerDrawable");
+        if (smoothClass != null) {
+            radius = smoothClass.getField("radius");
+            smoothness = smoothClass.getField("smoothness");
+            setRadius = smoothClass.getMethod("setRadius", float.class);
+            updatePath = smoothClass.getMethod("updatePathAndBitmap");
+        } else {
+            radius = null;
+            smoothness = null;
+            setRadius = null;
+            updatePath = null;
+        }
     }
 
     void install(SignalHooks.Installer installer) {
@@ -109,7 +116,7 @@ final class CircleTileHooks {
                     changed = true;
                 }
             }
-        } else if (smoothClass.isInstance(drawable)) {
+        } else if (smoothClass != null && smoothClass.isInstance(drawable)) {
             Shape saved = originals.get(drawable);
             if (circle && saved == null) {
                 saved = new Shape(radius.getFloat(drawable), smoothness.getFloat(drawable), null);

@@ -14,6 +14,7 @@ internal object OneClickPreset {
 
         // Contour switches are left disabled by default.
         ModuleSettings.TILES_CONTOUR,
+        ModuleSettings.LOCKSCREEN_DISABLE_STEPOS_LIGHTING,
         ModuleSettings.EXPERIMENTAL_LIQUID_GLASS,
         ModuleSettings.NOTIFICATION_CONTOUR,
         ModuleSettings.NOTIFICATION_EXPERIMENTAL_LIQUID_GLASS,
@@ -172,9 +173,12 @@ internal object OneClickPreset {
                 !preferences.getStringSet(ModuleSettings.LANDSCAPE_GAME_PACKAGES, emptySet()).isNullOrEmpty()) ||
             modeKeys.any { preferences.getInt(it, if (it == ModuleSettings.STATUS_BAR_CHARGING_INFO) ModuleSettings.STATUS_BAR_CHARGING_INFO_DEFAULT else 0) != 0 }
 
-    fun apply(editor: SharedPreferences.Editor, enabled: Boolean) {
+    fun apply(editor: SharedPreferences.Editor, enabled: Boolean, stepOsInstalled: Boolean = false) {
         if (enabled) {
-            switches.forEach { (key, value) -> editor.putBoolean(key, value) }
+            switches.forEach { (key, value) ->
+                val effective = if (key == ModuleSettings.STEPOS_MBACK_SUPPORT) stepOsInstalled else value
+                editor.putBoolean(key, effective)
+            }
             // Presentation override and advanced camera pipeline modes stay at default in the developer preset.
             editor.putInt(ModuleSettings.TICKER_DISPLAY_MODE, 0)
             editor.putInt(ModuleSettings.CAMERA_COLOR_SPACE_MODE, ModuleSettings.CAMERA_COLOR_SPACE_DEFAULT)

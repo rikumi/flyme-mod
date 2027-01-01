@@ -172,9 +172,12 @@ class MainActivity : ComponentActivity() {
 }
 
 private fun openLauncherHiddenApps(context: android.content.Context, migrateLegacy: Boolean = false) {
+    val launcherPkg = listOf("com.meizu.flyme.launcher", "com.android.launcher3").firstOrNull { pkg ->
+        runCatching { context.packageManager.getPackageInfo(pkg, 0); true }.getOrDefault(false)
+    } ?: "com.meizu.flyme.launcher"
     val intent = android.content.Intent(android.content.Intent.ACTION_MAIN)
         .addCategory(android.content.Intent.CATEGORY_HOME)
-        .setPackage("com.meizu.flyme.launcher")
+        .setPackage(launcherPkg)
         .putExtra(ModuleSettings.LAUNCHER_OPEN_HIDDEN_APPS_EXTRA, true)
         .putExtra(ModuleSettings.LAUNCHER_MIGRATE_HIDDEN_APPS_EXTRA, migrateLegacy)
         .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -484,9 +487,29 @@ private fun CategoryScreen(
                 .fluixOverscroll(listState, overscrollOffset)
                 .verticalScroll(listState),
         ) {
+            val ctx = LocalContext.current
+            val stepOsSystemUi = remember(ctx) { StepOsCompat.isStepOsSystemUiInstalled(ctx) }
             SETTINGS_GROUPS[category.id].orEmpty().map { group ->
-                val filtered = group.items.filter {
-                    it.key != ModuleSettings.LAUNCHER_EXTRA_ROW || extraRowSupported
+                val filtered = group.items.filter { item ->
+                    when (item.key) {
+                        ModuleSettings.LAUNCHER_EXTRA_ROW -> extraRowSupported
+                        ModuleSettings.STEPOS_MBACK_SUPPORT -> stepOsSystemUi
+                        ModuleSettings.LOCKSCREEN_DISABLE_STEPOS_LIGHTING -> stepOsSystemUi
+                        ModuleSettings.EXPERIMENTAL_LIQUID_GLASS -> !stepOsSystemUi
+                        ModuleSettings.CONTROL_CENTER_BUTTONS_UP -> !stepOsSystemUi
+                        ModuleSettings.LOCK_CLOCK_FONT,
+                        ModuleSettings.LOCK_CLOCK_MONOSPACE,
+                        ModuleSettings.LOCK_CLOCK_SPACING_ENABLED,
+                        ModuleSettings.CLOCK_FONT_WEIGHT -> !stepOsSystemUi
+                        else -> true
+                    }
+                }.map { item ->
+                    when {
+                        category.id == "quick_settings" && stepOsSystemUi
+                            && item is SwitchItem && item.key == ModuleSettings.TILES_CONTOUR ->
+                            item.copy(title = "关闭 StepAOS 轮廓光效果")
+                        else -> item
+                    }
                 }
                 if (category.id == "hidden_apps" && !needsHiddenAppsMigration && group.title == "隐藏应用") {
                     group.copy(
