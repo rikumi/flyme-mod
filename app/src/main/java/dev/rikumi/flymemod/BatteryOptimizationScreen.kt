@@ -93,24 +93,16 @@ private data class BatterySnapshot(
     val scanAndWakeupOptimized: Boolean get() = !wifiScanAlways && !bleScanAlways && !wifiWakeupOn
     val aodPowerSaving: Boolean get() = !dozeAlwaysOn || aodDisplayMode == 2 || aodDisplayMode == 3
     val mobileDataOptimized: Boolean get() = !mobileDataAlwaysOn
-    val gmsOptimized: Boolean
-        get() = if (gmsInstalled) {
-            gmsRunningBloatCount == 0 && gmsDisabledBloatCount >= 12 && networkRecDisabled
-        } else {
-            networkRecDisabled
-        }
     val dozeOptimized: Boolean get() = dozeSystemBloatCount == 0
     val logsOptimized: Boolean get() = logSpamUnsilencedCount == 0
     val raiseFlipDisabled: Boolean get() = !raiseWakeupOn && !flipWakeupOn
-    val allBasicEnabled: Boolean
-        get() = scanAndWakeupOptimized && aodPowerSaving && mobileDataOptimized &&
-            cachedAppsFreezer && gmsOptimized && dozeOptimized && logsOptimized
 }
 
 private const val PREF_BAT_SCAN = "bat_persist_scan"
 private const val PREF_BAT_AOD = "bat_persist_aod"
 private const val PREF_BAT_MOBILE_DATA = "bat_persist_mobile_data"
 private const val PREF_BAT_FREEZER = "bat_persist_freezer"
+private const val PREF_BAT_NETREC = "bat_persist_netrec"
 private const val PREF_BAT_GMS = "bat_persist_gms"
 private const val PREF_BAT_DOZE_TRIM = "bat_persist_doze_trim"
 private const val PREF_BAT_LOGS = "bat_persist_logs"
@@ -175,12 +167,15 @@ private val GMS_BLOAT_MATCH_KEYS = listOf(
 
 private val DOZE_TRIM_PACKAGES = listOf(
     "com.meizu.pps",
+    "com.stepos.pps",
     "com.meizu.cloud",
     "com.meizu.account",
+    "com.stepos.account",
     "com.meizu.location",
     "com.meizu.netcontactservice",
     "com.flyme.aicymanager",
     "com.flyme.linkUnion",
+    "com.stepos.datacenter",
     "com.qualcomm.qti.workloadclassifier",
     "com.google.android.gms",
     "com.android.vending",
@@ -553,72 +548,52 @@ private fun buildBatteryScanItems(s: BatterySnapshot): List<BatteryScanItem> {
     return items
 }
 
-private fun buildScanAndWakeupDisableCmd(enable: Boolean): String = if (enable) {
-    """
+private fun buildScanAndWakeupDisableCmd(): String = """
     settings put global wifi_scan_always_enabled 0
     settings put global ble_scan_always_enabled 0
     settings put global wifi_wakeup_enabled 0
-    """.trimIndent()
-} else {
-    """
-    settings put global wifi_scan_always_enabled 1
-    settings put global ble_scan_always_enabled 1
-    settings put global wifi_wakeup_enabled 1
-    """.trimIndent()
-}
+""".trimIndent()
 
-private fun buildAodPowerSavingCmd(enable: Boolean): String = if (enable) {
+private fun buildAodPowerSavingCmd(): String =
     "settings put system aod_display_mode 2"
-} else {
-    "settings put system aod_display_mode 1"
-}
 
-private fun buildMobileDataAlwaysOnCmd(enable: Boolean): String = if (enable) {
+private fun buildMobileDataDisableCmd(): String =
     "settings put global mobile_data_always_on 0"
-} else {
-    "settings put global mobile_data_always_on 1"
-}
 
-private fun buildFreezerCmd(enable: Boolean): String = if (enable) {
+private fun buildFreezerEnableCmd(): String =
     "settings put global cached_apps_freezer enabled"
-} else {
-    "settings put global cached_apps_freezer default"
-}
 
-private fun buildNetRecCmd(disable: Boolean): String =
-    "settings put global network_recommendations_enabled ${if (disable) -1 else 0}"
+private fun buildNetRecDisableCmd(): String =
+    "settings put global network_recommendations_enabled -1"
 
-private fun buildGmsBloatCmd(disable: Boolean): String {
-    val action = if (disable) "disable" else "enable"
+private fun buildGmsBloatDisableCmd(): String {
     val svcs = GMS_BLOAT_SERVICES.joinToString(" ")
     return """
-        ${buildNetRecCmd(disable)}
+        ${buildNetRecDisableCmd()}
         if pm path com.google.android.gms >/dev/null 2>&1; then
           for s in $svcs; do
-            pm $action "${'$'}s" >/dev/null 2>&1 || true
+            pm disable "${'$'}s" >/dev/null 2>&1 || true
           done
         fi
     """.trimIndent()
 }
 
-private fun buildDozeTrimCmd(trim: Boolean): String {
-    val op = if (trim) "-" else "+"
+private fun buildDozeTrimCmd(): String {
     val pkgs = DOZE_TRIM_PACKAGES.joinToString(" ")
     return """
         for p in $pkgs; do
-          dumpsys deviceidle whitelist ${op}"${'$'}p" >/dev/null 2>&1 || true
-          cmd deviceidle sys-whitelist ${op}"${'$'}p" >/dev/null 2>&1 || true
+          dumpsys deviceidle whitelist -"${'$'}p" >/dev/null 2>&1 || true
+          cmd deviceidle sys-whitelist -"${'$'}p" >/dev/null 2>&1 || true
         done
     """.trimIndent()
 }
 
-private fun buildLogSilenceCmd(silence: Boolean): String {
-    val valStr = if (silence) "S" else "I"
+private fun buildLogSilenceCmd(): String {
     val tags = HIGH_FREQ_LOG_TAGS.joinToString(" ")
     return """
         for t in $tags; do
-          setprop "persist.log.tag.${'$'}t" $valStr 2>/dev/null || true
-          setprop "log.tag.${'$'}t" $valStr 2>/dev/null || true
+          setprop "persist.log.tag.${'$'}t" S 2>/dev/null || true
+          setprop "log.tag.${'$'}t" S 2>/dev/null || true
         done
     """.trimIndent()
 }
@@ -643,17 +618,18 @@ internal fun buildPersistedBatteryShell(ctx: Context, delayedOnly: Boolean = fal
     val prefs = optPersistPrefs(ctx)
     val cmds = mutableListOf<String>()
     if (!delayedOnly) {
-        if (prefs.getBoolean(PREF_BAT_SCAN, false)) cmds += buildScanAndWakeupDisableCmd(true)
-        if (prefs.getBoolean(PREF_BAT_AOD, false)) cmds += buildAodPowerSavingCmd(true)
-        if (prefs.getBoolean(PREF_BAT_MOBILE_DATA, false)) cmds += buildMobileDataAlwaysOnCmd(true)
-        if (prefs.getBoolean(PREF_BAT_FREEZER, false)) cmds += buildFreezerCmd(true)
-        if (prefs.getBoolean(PREF_BAT_LOGS, false)) cmds += buildLogSilenceCmd(true)
+        if (prefs.getBoolean(PREF_BAT_SCAN, false)) cmds += buildScanAndWakeupDisableCmd()
+        if (prefs.getBoolean(PREF_BAT_AOD, false)) cmds += buildAodPowerSavingCmd()
+        if (prefs.getBoolean(PREF_BAT_MOBILE_DATA, false)) cmds += buildMobileDataDisableCmd()
+        if (prefs.getBoolean(PREF_BAT_FREEZER, false)) cmds += buildFreezerEnableCmd()
+        if (prefs.getBoolean(PREF_BAT_NETREC, false)) cmds += buildNetRecDisableCmd()
         if (prefs.getBoolean(PREF_BAT_RAISE_FLIP, false)) cmds += buildRaiseFlipDisableCmd(true)
         if (prefs.getBoolean(PREF_BAT_AGG_DOZE, false)) cmds += buildAggressiveDozeCmd(true)
         if (prefs.getBoolean(PREF_BAT_AGG_STANDBY, false)) cmds += buildForcedStandbyCmd(true)
     }
-    if (prefs.getBoolean(PREF_BAT_GMS, false)) cmds += buildGmsBloatCmd(true)
-    if (prefs.getBoolean(PREF_BAT_DOZE_TRIM, false)) cmds += buildDozeTrimCmd(true)
+    if (prefs.getBoolean(PREF_BAT_LOGS, false)) cmds += buildLogSilenceCmd()
+    if (prefs.getBoolean(PREF_BAT_GMS, false)) cmds += buildGmsBloatDisableCmd()
+    if (prefs.getBoolean(PREF_BAT_DOZE_TRIM, false)) cmds += buildDozeTrimCmd()
     return cmds.joinToString("\n")
 }
 
@@ -765,39 +741,45 @@ internal fun BatteryOptimizationScreen(onBack: () -> Unit) {
                                             runOptRoot("settings put global adb_wifi_enabled 0") != null
                                         }
                                         BatteryQuickFix.FIX_AOD -> runAction("aod") {
-                                            val ok = runOptRoot(buildAodPowerSavingCmd(true)) != null
+                                            val ok = runOptRoot(buildAodPowerSavingCmd()) != null
                                             if (ok) setBatteryPersistFlag(ctx, PREF_BAT_AOD, true)
                                             ok
                                         }
                                         BatteryQuickFix.FIX_SCAN_AND_WAKEUP -> runAction("scan") {
-                                            val ok = runOptRoot(buildScanAndWakeupDisableCmd(true)) != null
+                                            val ok = runOptRoot(buildScanAndWakeupDisableCmd()) != null
                                             if (ok) setBatteryPersistFlag(ctx, PREF_BAT_SCAN, true)
                                             ok
                                         }
                                         BatteryQuickFix.FIX_MOBILE_DATA -> runAction("mobile_data") {
-                                            val ok = runOptRoot(buildMobileDataAlwaysOnCmd(true)) != null
+                                            val ok = runOptRoot(buildMobileDataDisableCmd()) != null
                                             if (ok) setBatteryPersistFlag(ctx, PREF_BAT_MOBILE_DATA, true)
                                             ok
                                         }
                                         BatteryQuickFix.FIX_FREEZER_AND_NETREC -> runAction("freezer_netrec") {
                                             val ok = runOptRoot(
-                                                buildFreezerCmd(true) + "\n" + buildNetRecCmd(true),
+                                                buildFreezerEnableCmd() + "\n" + buildNetRecDisableCmd(),
                                             ) != null
-                                            if (ok) setBatteryPersistFlag(ctx, PREF_BAT_FREEZER, true)
+                                            if (ok) {
+                                                setBatteryPersistFlag(ctx, PREF_BAT_FREEZER, true)
+                                                setBatteryPersistFlag(ctx, PREF_BAT_NETREC, true)
+                                            }
                                             ok
                                         }
                                         BatteryQuickFix.FIX_GMS_BLOAT -> runAction("gms") {
-                                            val ok = runOptRoot(buildGmsBloatCmd(true)) != null
-                                            if (ok) setBatteryPersistFlag(ctx, PREF_BAT_GMS, true)
+                                            val ok = runOptRoot(buildGmsBloatDisableCmd()) != null
+                                            if (ok) {
+                                                setBatteryPersistFlag(ctx, PREF_BAT_GMS, true)
+                                                setBatteryPersistFlag(ctx, PREF_BAT_NETREC, true)
+                                            }
                                             ok
                                         }
                                         BatteryQuickFix.FIX_DOZE_TRIM -> runAction("doze") {
-                                            val ok = runOptRoot(buildDozeTrimCmd(true)) != null
+                                            val ok = runOptRoot(buildDozeTrimCmd()) != null
                                             if (ok) setBatteryPersistFlag(ctx, PREF_BAT_DOZE_TRIM, true)
                                             ok
                                         }
                                         BatteryQuickFix.FIX_VERBOSE_LOGS -> runAction("logs") {
-                                            val ok = runOptRoot(buildLogSilenceCmd(true)) != null
+                                            val ok = runOptRoot(buildLogSilenceCmd()) != null
                                             if (ok) setBatteryPersistFlag(ctx, PREF_BAT_LOGS, true)
                                             ok
                                         }
@@ -810,139 +792,6 @@ internal fun BatteryOptimizationScreen(onBack: () -> Unit) {
                         )
                     }
                 }
-            }
-
-            FluixSmallTitle(text = "常规耗电优化")
-            FluixCard {
-                FluixSwitchPreference(
-                    checked = current?.allBasicEnabled == true,
-                    onCheckedChange = { enable ->
-                        runAction("all_basic") {
-                            val cmds = listOf(
-                                buildScanAndWakeupDisableCmd(enable),
-                                buildAodPowerSavingCmd(enable),
-                                buildMobileDataAlwaysOnCmd(enable),
-                                buildFreezerCmd(enable),
-                                buildGmsBloatCmd(enable),
-                                buildDozeTrimCmd(enable),
-                                buildLogSilenceCmd(enable),
-                            ).joinToString("\n")
-                            val ok = runOptRoot(cmds) != null
-                            if (ok) {
-                                listOf(
-                                    PREF_BAT_SCAN, PREF_BAT_AOD, PREF_BAT_MOBILE_DATA,
-                                    PREF_BAT_FREEZER, PREF_BAT_GMS, PREF_BAT_DOZE_TRIM,
-                                    PREF_BAT_LOGS,
-                                ).forEach { setBatteryPersistFlag(ctx, it, enable) }
-                            }
-                            ok
-                        }
-                    },
-                    title = "一键启用全部常规优化",
-                    subtitle = "不影响后台加锁应用接收通知",
-                    enabled = interactive,
-                )
-                FluixItemDivider()
-                FluixSwitchPreference(
-                    checked = current?.aodPowerSaving == true,
-                    onCheckedChange = { enable ->
-                        runAction("aod") {
-                            val ok = runOptRoot(buildAodPowerSavingCmd(enable)) != null
-                            if (ok) setBatteryPersistFlag(ctx, PREF_BAT_AOD, enable)
-                            ok
-                        }
-                    },
-                    title = "息屏显示改为轻触省电模式",
-                    subtitle = "保留原有息屏样式，仅改为轻触显示",
-                    enabled = interactive,
-                )
-                FluixItemDivider()
-                FluixSwitchPreference(
-                    checked = current?.scanAndWakeupOptimized == true,
-                    onCheckedChange = { enable ->
-                        runAction("scan") {
-                            val ok = runOptRoot(buildScanAndWakeupDisableCmd(enable)) != null
-                            if (ok) setBatteryPersistFlag(ctx, PREF_BAT_SCAN, enable)
-                            ok
-                        }
-                    },
-                    title = "关闭 WLAN/蓝牙扫描与 Wi-Fi 自动唤醒",
-                    enabled = interactive,
-                )
-                FluixItemDivider()
-                FluixSwitchPreference(
-                    checked = current?.mobileDataOptimized == true,
-                    onCheckedChange = { enable ->
-                        runAction("mobile_data") {
-                            val ok = runOptRoot(buildMobileDataAlwaysOnCmd(enable)) != null
-                            if (ok) setBatteryPersistFlag(ctx, PREF_BAT_MOBILE_DATA, enable)
-                            ok
-                        }
-                    },
-                    title = "关闭 Wi-Fi 下保持移动数据激活",
-                    enabled = interactive,
-                )
-                FluixItemDivider()
-                FluixSwitchPreference(
-                    checked = current?.cachedAppsFreezer == true,
-                    onCheckedChange = { enable ->
-                        runAction("freezer") {
-                            val ok = runOptRoot(buildFreezerCmd(enable)) != null
-                            if (ok) setBatteryPersistFlag(ctx, PREF_BAT_FREEZER, enable)
-                            ok
-                        }
-                    },
-                    title = "启用后台缓存应用自动冻结",
-                    enabled = interactive,
-                )
-                FluixItemDivider()
-                FluixSwitchPreference(
-                    checked = current?.gmsOptimized == true,
-                    onCheckedChange = { enable ->
-                        runAction("gms") {
-                            val ok = runOptRoot(buildGmsBloatCmd(enable)) != null
-                            if (ok) setBatteryPersistFlag(ctx, PREF_BAT_GMS, enable)
-                            ok
-                        }
-                    },
-                    title = if (current?.gmsInstalled == false) {
-                        "停用系统网络评分推荐"
-                    } else {
-                        "停用 GMS 冗余常驻服务与网络评分"
-                    },
-                    subtitle = if (current?.gmsInstalled == false) {
-                        null
-                    } else {
-                        "保留 FCM 推送与 Play 商店，停用统计/信标/紧急安全"
-                    },
-                    enabled = interactive,
-                )
-                FluixItemDivider()
-                FluixSwitchPreference(
-                    checked = current?.dozeOptimized == true,
-                    onCheckedChange = { enable ->
-                        runAction("doze") {
-                            val ok = runOptRoot(buildDozeTrimCmd(enable)) != null
-                            if (ok) setBatteryPersistFlag(ctx, PREF_BAT_DOZE_TRIM, enable)
-                            ok
-                        }
-                    },
-                    title = "精简系统 Doze 电池白名单",
-                    enabled = interactive,
-                )
-                FluixItemDivider()
-                FluixSwitchPreference(
-                    checked = current?.logsOptimized == true,
-                    onCheckedChange = { enable ->
-                        runAction("logs") {
-                            val ok = runOptRoot(buildLogSilenceCmd(enable)) != null
-                            if (ok) setBatteryPersistFlag(ctx, PREF_BAT_LOGS, enable)
-                            ok
-                        }
-                    },
-                    title = "静音高频系统调试日志",
-                    enabled = interactive,
-                )
             }
 
             FluixSmallTitle(text = "强力省电方案（慎用）")

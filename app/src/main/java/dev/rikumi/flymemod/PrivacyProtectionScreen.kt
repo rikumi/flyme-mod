@@ -60,9 +60,14 @@ private val VENDOR_TELEMETRY_PACKAGES = listOf(
     "com.meizu.commdiagnostic",
     "com.meizu.logreport",
     "com.meizu.dataservice",
+    "com.stepos.dataservice",
+    "com.stepos.datacenter",
+    "com.stepos.ems",
     "com.meizu.feedback",
+    "com.stepos.feedback",
     "com.meizu.suggestion",
     "com.meizu.flyme.update",
+    "com.stepos.update",
     "com.qti.qcc",
     "com.qualcomm.qti.devicestatisticsservice",
     "com.qualcomm.qti.workloadclassifier",
@@ -75,17 +80,23 @@ private val PERSISTENT_TELEMETRY_PACKAGES = listOf(
 
 private val VENDOR_BG_SUPPRESS_PACKAGES = listOf(
     "com.meizu.alphame",
+    "com.stepos.alphame",
     "com.meizu.pps",
+    "com.stepos.pps",
     "com.meizu.mstore",
+    "com.stepos.appstore",
     "com.meizu.mzsyncservice",
     "com.meizu.location",
+    "com.stepos.pushservice",
 )
 
 private val VENDOR_AD_TRACKER_COMPONENTS = listOf(
     "com.meizu.cloud/.ad.AdService",
     "com.meizu.cloud/.tracker.PushTrackerService",
     "com.android.settings/com.meizu.settings.utils.burypoint.services.BuryPointServices",
+    "com.android.settings/com.stepos.settings.utils.burypoint.services.BuryPointServices",
     "com.android.permissioncontroller/com.meizu.safe.newpermission.ReportJobService",
+    "com.android.permissioncontroller/com.stepos.safe.newpermission.ReportJobService",
 )
 
 private enum class PrivacyQuickFix {
@@ -94,7 +105,6 @@ private enum class PrivacyQuickFix {
     DISABLE_VENDOR_TELEMETRY,
     SUPPRESS_VENDOR_BG,
     DISABLE_SYSTEM_TELEMETRY,
-    ENABLE_PRIVACY_HOSTS,
 }
 
 private data class PrivacyScanItem(
@@ -112,17 +122,13 @@ private data class PrivacySnapshot(
     val vendorBgAllowCount: Int,
     val vendorAdComponentEnabledCount: Int,
     val systemTelemetryOpenCount: Int,
-    val hostsModuleInstalled: Boolean,
     val hostsActive: Boolean,
     val privateDnsHostname: Boolean,
     val bgLocationTightened: Boolean,
 ) {
-    val carrierDisabled: Boolean get() = carrierActiveCount == 0
     val vendorDisabled: Boolean get() = vendorActiveCount == 0
     val vendorBgSuppressed: Boolean get() = vendorBgAllowCount == 0 && vendorAdComponentEnabledCount == 0
     val systemTelemetryDisabled: Boolean get() = systemTelemetryOpenCount == 0
-    val allBasicEnabled: Boolean
-        get() = carrierDisabled && vendorDisabled && vendorBgSuppressed && systemTelemetryDisabled
 }
 
 private fun setPrivacyPersistFlag(ctx: Context, key: String, value: Boolean) {
@@ -194,18 +200,10 @@ private fun scanPrivacySnapshot(ctx: Context): PrivacySnapshot {
         [ "${'$'}pv" != "-1" ] && [ "${'$'}pv" != "0" ] && [ "${'$'}pv" != "null" ] && [ -n "${'$'}pv" ] && t_open=$((t_open + 1))
         echo "TELEM_OPEN=${'$'}t_open"
 
-        hosts_mod=0
         hosts_ok=0
-        for d in "$PRIVACY_HOSTS_MODDIR" "$PRIVACY_HOSTS_FALLBACK_DIR"; do
-          if [ -d "${'$'}d" ]; then
-            hosts_mod=1
-            break
-          fi
-        done
         if grep -qE 'flymemod_privacy_hosts|uxip\.meizu\.com' /etc/hosts 2>/dev/null; then
           hosts_ok=1
         fi
-        echo "HOSTS_MOD=${'$'}hosts_mod"
         echo "HOSTS_OK=${'$'}hosts_ok"
         echo "PDNS_MODE=$(settings get global private_dns_mode 2>/dev/null)"
 
@@ -226,7 +224,7 @@ private fun scanPrivacySnapshot(ctx: Context): PrivacySnapshot {
         return PrivacySnapshot(
             hasRoot = false, carrierInstalledCount = 0, carrierActiveCount = 0,
             vendorActiveCount = 0, vendorBgAllowCount = 0, vendorAdComponentEnabledCount = 0,
-            systemTelemetryOpenCount = 0, hostsModuleInstalled = false, hostsActive = false,
+            systemTelemetryOpenCount = 0, hostsActive = false,
             privateDnsHostname = false, bgLocationTightened = false,
         )
     }
@@ -244,7 +242,6 @@ private fun scanPrivacySnapshot(ctx: Context): PrivacySnapshot {
         vendorBgAllowCount = kv["VBG_ALLOW"]?.toIntOrNull() ?: 0,
         vendorAdComponentEnabledCount = kv["AD_COMP_ON"]?.toIntOrNull() ?: 0,
         systemTelemetryOpenCount = kv["TELEM_OPEN"]?.toIntOrNull() ?: 0,
-        hostsModuleInstalled = kv["HOSTS_MOD"] == "1",
         hostsActive = kv["HOSTS_OK"] == "1",
         privateDnsHostname = kv["PDNS_MODE"] == "hostname",
         bgLocationTightened = kv["LOC_OK"] == "1",
@@ -339,35 +336,29 @@ private fun buildPrivacyScanItems(s: PrivacySnapshot): List<PrivacyScanItem> {
     } else {
         PrivacyScanItem(
             title = "隐私域名拦截防护",
-            subtitle = if (s.hostsModuleInstalled) {
-                "隐私 Hosts 模块未启用，点击挂载"
-            } else {
-                "未检测到隐私 Hosts 或私人 DNS"
-            },
+            subtitle = "未检测到隐私 Hosts 或私人 DNS，可在下方启用",
             severity = OptScanSeverity.WARN,
-            quickFix = PrivacyQuickFix.ENABLE_PRIVACY_HOSTS,
         )
     }
     return items
 }
 
-private fun buildPackageDisableCmd(packages: List<String>, disable: Boolean): String {
+private fun buildPackageDisableCmd(packages: List<String>): String {
     val list = packages.joinToString(" ")
     val persistentList = PERSISTENT_TELEMETRY_PACKAGES.filter { it in packages }.joinToString(" ")
-    return if (disable) {
-        val persistentBlock = if (persistentList.isNotEmpty()) {
-            """
-            for p in $persistentList; do
-              pm disable "${'$'}p" >/dev/null 2>&1 || true
-              for pid in $(pidof "${'$'}p" 2>/dev/null); do
-                kill -9 "${'$'}pid" 2>/dev/null || true
-              done
-            done
-            """.trimIndent()
-        } else {
-            ""
-        }
+    val persistentBlock = if (persistentList.isNotEmpty()) {
         """
+        for p in $persistentList; do
+          pm disable "${'$'}p" >/dev/null 2>&1 || true
+          for pid in $(pidof "${'$'}p" 2>/dev/null); do
+            kill -9 "${'$'}pid" 2>/dev/null || true
+          done
+        done
+        """.trimIndent()
+    } else {
+        ""
+    }
+    return """
         for p in $list; do
           if pm list packages -e --user 0 2>/dev/null | grep -qx "package:${'$'}p"; then
             pm uninstall --user 0 "${'$'}p" >/dev/null 2>&1 || pm disable-user --user 0 "${'$'}p" >/dev/null 2>&1 || true
@@ -376,40 +367,26 @@ private fun buildPackageDisableCmd(packages: List<String>, disable: Boolean): St
         done
         $persistentBlock
         true
-        """.trimIndent()
-    } else {
-        """
-        for p in $list; do
-          if pm list packages -u 2>/dev/null | grep -qx "package:${'$'}p"; then
-            pm install-existing --user 0 "${'$'}p" >/dev/null 2>&1 || true
-            pm enable --user 0 "${'$'}p" >/dev/null 2>&1 || pm enable "${'$'}p" >/dev/null 2>&1 || true
-          fi
-        done
-        true
-        """.trimIndent()
-    }
+    """.trimIndent()
 }
 
-private fun buildVendorBgSuppressCmd(suppress: Boolean): String {
-    val mode = if (suppress) "ignore" else "allow"
-    val compAction = if (suppress) "disable" else "enable"
+private fun buildVendorBgSuppressCmd(): String {
     val pkgs = VENDOR_BG_SUPPRESS_PACKAGES.joinToString(" ")
     val comps = VENDOR_AD_TRACKER_COMPONENTS.joinToString(" ")
     return """
         for p in $pkgs; do
           if pm path "${'$'}p" >/dev/null 2>&1; then
-            cmd appops set "${'$'}p" RUN_IN_BACKGROUND $mode 2>/dev/null || true
-            cmd appops set "${'$'}p" RUN_ANY_IN_BACKGROUND $mode 2>/dev/null || true
+            cmd appops set "${'$'}p" RUN_IN_BACKGROUND ignore 2>/dev/null || true
+            cmd appops set "${'$'}p" RUN_ANY_IN_BACKGROUND ignore 2>/dev/null || true
           fi
         done
         for c in $comps; do
-          pm $compAction "${'$'}c" >/dev/null 2>&1 || true
+          pm disable "${'$'}c" >/dev/null 2>&1 || true
         done
     """.trimIndent()
 }
 
-private fun buildSystemTelemetryDisabledCmd(disable: Boolean): String = if (disable) {
-    """
+private fun buildSystemTelemetryDisableCmd(): String = """
     settings put system meizu_data_collection 0
     settings put system meizu_log_collection 0
     settings put system desktop_app_recommend 0
@@ -419,20 +396,7 @@ private fun buildSystemTelemetryDisabledCmd(disable: Boolean): String = if (disa
     settings put global activity_starts_logging_enabled 0
     settings put global upload_apk_enable 0
     settings put global package_verifier_user_consent -1
-    """.trimIndent()
-} else {
-    """
-    settings put system meizu_data_collection 1
-    settings put system meizu_log_collection 1
-    settings put system desktop_app_recommend 1
-    settings put system isSmartUpdateOn 1
-    settings put system meizu_perf_config_update 1
-    settings put global send_action_app_error 1
-    settings put global activity_starts_logging_enabled 1
-    settings put global upload_apk_enable 1
-    settings put global package_verifier_user_consent 1
-    """.trimIndent()
-}
+""".trimIndent()
 
 private fun applyBgLocationTightened(ctx: Context, tighten: Boolean): Boolean {
     val prefs = optPersistPrefs(ctx)
@@ -555,9 +519,9 @@ internal fun buildPersistedPrivacyShell(ctx: Context, delayedOnly: Boolean = fal
     val prefs = optPersistPrefs(ctx)
     val cmds = mutableListOf<String>()
     if (!delayedOnly) {
-        if (prefs.getBoolean(PREF_PRIV_SYS_TELEM, false)) cmds += buildSystemTelemetryDisabledCmd(true)
+        if (prefs.getBoolean(PREF_PRIV_SYS_TELEM, false)) cmds += buildSystemTelemetryDisableCmd()
     }
-    if (prefs.getBoolean(PREF_PRIV_VENDOR_BG, false)) cmds += buildVendorBgSuppressCmd(true)
+    if (prefs.getBoolean(PREF_PRIV_VENDOR_BG, false)) cmds += buildVendorBgSuppressCmd()
     if (prefs.getBoolean(PREF_PRIV_BG_LOC, false)) cmds += buildBgLocationTightenedCmd(true)
     return cmds.joinToString("\n")
 }
@@ -663,23 +627,20 @@ internal fun PrivacyProtectionScreen(onBack: () -> Unit) {
                                 {
                                     when (item.quickFix) {
                                         PrivacyQuickFix.DISABLE_CARRIER_TELEMETRY -> runAction("carrier") {
-                                            runOptRoot(buildPackageDisableCmd(CARRIER_TELEMETRY_PACKAGES, true)) != null
+                                            runOptRoot(buildPackageDisableCmd(CARRIER_TELEMETRY_PACKAGES)) != null
                                         }
                                         PrivacyQuickFix.DISABLE_VENDOR_TELEMETRY -> runAction("vendor") {
-                                            runOptRoot(buildPackageDisableCmd(VENDOR_TELEMETRY_PACKAGES, true)) != null
+                                            runOptRoot(buildPackageDisableCmd(VENDOR_TELEMETRY_PACKAGES)) != null
                                         }
                                         PrivacyQuickFix.SUPPRESS_VENDOR_BG -> runAction("vendor_bg") {
-                                            val ok = runOptRoot(buildVendorBgSuppressCmd(true)) != null
+                                            val ok = runOptRoot(buildVendorBgSuppressCmd()) != null
                                             if (ok) setPrivacyPersistFlag(ctx, PREF_PRIV_VENDOR_BG, true)
                                             ok
                                         }
                                         PrivacyQuickFix.DISABLE_SYSTEM_TELEMETRY -> runAction("sys_telem") {
-                                            val ok = runOptRoot(buildSystemTelemetryDisabledCmd(true)) != null
+                                            val ok = runOptRoot(buildSystemTelemetryDisableCmd()) != null
                                             if (ok) setPrivacyPersistFlag(ctx, PREF_PRIV_SYS_TELEM, true)
                                             ok
-                                        }
-                                        PrivacyQuickFix.ENABLE_PRIVACY_HOSTS -> runAction("hosts") {
-                                            applyPrivacyHosts(ctx, true)
                                         }
                                         PrivacyQuickFix.NONE -> Unit
                                     }
@@ -690,83 +651,6 @@ internal fun PrivacyProtectionScreen(onBack: () -> Unit) {
                         )
                     }
                 }
-            }
-
-            FluixSmallTitle(text = "常规隐私防护")
-            FluixCard {
-                FluixSwitchPreference(
-                    checked = current?.allBasicEnabled == true,
-                    onCheckedChange = { enable ->
-                        runAction("all_basic") {
-                            val cmds = listOf(
-                                buildPackageDisableCmd(CARRIER_TELEMETRY_PACKAGES, enable),
-                                buildPackageDisableCmd(VENDOR_TELEMETRY_PACKAGES, enable),
-                                buildVendorBgSuppressCmd(enable),
-                                buildSystemTelemetryDisabledCmd(enable),
-                            ).joinToString("\n")
-                            val ok = runOptRoot(cmds) != null
-                            if (ok) {
-                                setPrivacyPersistFlag(ctx, PREF_PRIV_VENDOR_BG, enable)
-                                setPrivacyPersistFlag(ctx, PREF_PRIV_SYS_TELEM, enable)
-                            }
-                            ok
-                        }
-                    },
-                    title = "一键启用全部常规防护",
-                    subtitle = "不含强力隐私保护分组",
-                    enabled = interactive,
-                )
-                if (current == null || current.carrierInstalledCount > 0) {
-                    FluixItemDivider()
-                    FluixSwitchPreference(
-                        checked = current?.carrierDisabled == true,
-                        onCheckedChange = { enable ->
-                            runAction("carrier") {
-                                runOptRoot(buildPackageDisableCmd(CARRIER_TELEMETRY_PACKAGES, enable)) != null
-                            }
-                        },
-                        title = "卸载运营商自注册与统计组件",
-                        enabled = interactive,
-                    )
-                }
-                FluixItemDivider()
-                FluixSwitchPreference(
-                    checked = current?.vendorDisabled == true,
-                    onCheckedChange = { enable ->
-                        runAction("vendor") {
-                            runOptRoot(buildPackageDisableCmd(VENDOR_TELEMETRY_PACKAGES, enable)) != null
-                        }
-                    },
-                    title = "停用系统统计、诊断与更新组件",
-                    enabled = interactive,
-                )
-                FluixItemDivider()
-                FluixSwitchPreference(
-                    checked = current?.vendorBgSuppressed == true,
-                    onCheckedChange = { enable ->
-                        runAction("vendor_bg") {
-                            val ok = runOptRoot(buildVendorBgSuppressCmd(enable)) != null
-                            if (ok) setPrivacyPersistFlag(ctx, PREF_PRIV_VENDOR_BG, enable)
-                            ok
-                        }
-                    },
-                    title = "限制厂商后台常驻并停用云广告",
-                    enabled = interactive,
-                )
-                FluixItemDivider()
-                FluixSwitchPreference(
-                    checked = current?.systemTelemetryDisabled == true,
-                    onCheckedChange = { enable ->
-                        runAction("sys_telem") {
-                            val ok = runOptRoot(buildSystemTelemetryDisabledCmd(enable)) != null
-                            if (ok) setPrivacyPersistFlag(ctx, PREF_PRIV_SYS_TELEM, enable)
-                            ok
-                        }
-                    },
-                    title = "关闭系统遥测、云控与崩溃上报",
-                    subtitle = "含体验收集、智能更新、性能云控与崩溃上报",
-                    enabled = interactive,
-                )
             }
 
             FluixSmallTitle(text = "强力隐私保护")
