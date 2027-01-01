@@ -173,6 +173,14 @@ jobs:
           git tag "v$VERSION"
           git push origin "v$VERSION"
 
+      - name: Collect extra release assets
+        if: ${{ steps.release.outputs.enabled == 'true' }}
+        run: |
+          mkdir -p extra-release-assets
+          if [ -d release-assets ]; then
+            find release-assets -maxdepth 1 -type f ! -name '.*' ! -name 'README.md' -exec cp {} extra-release-assets/ \;
+          fi
+
       - name: Create GitHub Release
         if: ${{ steps.release.outputs.enabled == 'true' }}
         uses: softprops/action-gh-release@v2
@@ -183,7 +191,8 @@ jobs:
           files: |
             app/build/outputs/apk/debug/*.apk
             app/build/outputs/apk/release/*.apk
-          fail_on_unmatched_files: true
+            extra-release-assets/*
+          fail_on_unmatched_files: false
 
       - name: Sync README to Xposed-Modules-Repo
         if: ${{ steps.release.outputs.enabled == 'true' }}
@@ -223,7 +232,8 @@ jobs:
           files: |
             app/build/outputs/apk/debug/*.apk
             app/build/outputs/apk/release/*.apk
-          fail_on_unmatched_files: true
+            extra-release-assets/*
+          fail_on_unmatched_files: false
 
       - name: Remove signing material
         if: always()

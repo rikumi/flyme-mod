@@ -41,3 +41,4 @@ __pycache__/
 /scripts/*
 !/scripts/verify-apk-signature.py
 !/README.md
+/release-assets/*.zip
