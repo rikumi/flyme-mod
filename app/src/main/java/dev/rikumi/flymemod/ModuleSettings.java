@@ -140,6 +140,7 @@ public final class ModuleSettings {
         return Math.max(CAMERA_QCOM_SATURATION_MIN, Math.min(CAMERA_QCOM_SATURATION_MAX, value));
     }
     public static final String CAMERA_ZERO_SHUTTER_LAG = "camera_zero_shutter_lag";
+    public static final String CAMERA_SPOT_METERING_OPTIMIZATION = "camera_spot_metering_optimization";
     public static final String APP_IMMERSIVE_NAVIGATION = "wechat_immersive_navigation";
     public static final String APP_IMMERSIVE_NAVIGATION_PACKAGES = "app_immersive_navigation_packages";
     public static final String LANDSCAPE_GAME_PACKAGES = "landscape_game_packages";

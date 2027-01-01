@@ -63,6 +63,7 @@ final class CameraHooks {
         new CameraLivePhotoHooks(preferences, log).install(loader, installer, deoptimize);
         new CameraColorPipelineHooks(preferences, log).install(loader, installer, deoptimize);
         new CameraZeroShutterLagHooks(preferences, log).install(loader, installer, deoptimize);
+        new CameraSpotMeteringHooks(preferences, log).install(loader, installer, deoptimize);
         log.accept("Camera hook registration completed", null);
     }
 

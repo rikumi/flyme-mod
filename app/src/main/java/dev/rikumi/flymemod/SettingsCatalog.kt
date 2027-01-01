@@ -526,6 +526,11 @@ internal val SETTINGS_GROUPS: Map<String, List<SettingsGroup>> = mapOf(
                 ModuleSettings.CAMERA_ZERO_SHUTTER_LAG,
                 "修复预览照片错帧",
             ),
+            SwitchItem(
+                ModuleSettings.CAMERA_SPOT_METERING_OPTIMIZATION,
+                "定点测光优化",
+                subtitle = "按点击点与全局亮度差调整曝光，不再强行提亮",
+            ),
             ActionItem("camera_advanced_pipeline", "高级管线设置") { it.onOpenCameraAdvancedPipeline() },
         )),
         SettingsGroup("系统设置", listOf(

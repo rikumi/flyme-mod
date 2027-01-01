@@ -88,6 +88,7 @@ public final class CameraSettingsBridge extends Application {
                 || ModuleSettings.CAMERA_QCOM_SATURATION_ENABLED.equals(key)
                 || ModuleSettings.CAMERA_QCOM_SATURATION.equals(key)
                 || ModuleSettings.CAMERA_ZERO_SHUTTER_LAG.equals(key)
+                || ModuleSettings.CAMERA_SPOT_METERING_OPTIMIZATION.equals(key)
                 || ModuleSettings.LAUNCHER_EXTRA_ROW.equals(key)
                 || ModuleSettings.APP_IMMERSIVE_NAVIGATION.equals(key)
                 || ModuleSettings.APP_IMMERSIVE_NAVIGATION_PACKAGES.equals(key)
@@ -234,6 +235,7 @@ public final class CameraSettingsBridge extends Application {
         desired.put(ModuleSettings.CAMERA_QCOM_SATURATION_ENABLED, local.getBoolean(ModuleSettings.CAMERA_QCOM_SATURATION_ENABLED, false));
         desired.put(ModuleSettings.CAMERA_QCOM_SATURATION, local.getInt(ModuleSettings.CAMERA_QCOM_SATURATION, ModuleSettings.CAMERA_QCOM_SATURATION_DEFAULT));
         desired.put(ModuleSettings.CAMERA_ZERO_SHUTTER_LAG, local.getBoolean(ModuleSettings.CAMERA_ZERO_SHUTTER_LAG, false));
+        desired.put(ModuleSettings.CAMERA_SPOT_METERING_OPTIMIZATION, local.getBoolean(ModuleSettings.CAMERA_SPOT_METERING_OPTIMIZATION, false));
         desired.put(ModuleSettings.APP_IMMERSIVE_NAVIGATION, local.getBoolean(ModuleSettings.APP_IMMERSIVE_NAVIGATION, false));
         desired.put(ModuleSettings.APP_IMMERSIVE_NAVIGATION_PACKAGES, ModuleSettings.navigationApplications(local));
         desired.put(ModuleSettings.LANDSCAPE_GAME_MODES, gameModes);
